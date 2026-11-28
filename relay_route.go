@@ -2,8 +2,10 @@ package nebula
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
+	"net/netip"
 	"slices"
 	"sync"
 )
@@ -161,6 +163,16 @@ func (n *Node) dialRelay(target PeerID, attempts int) error {
 		return ErrPathPolicy
 	}
 	n.mu.Unlock()
+	if p.automatic {
+		ctx, cancel := context.WithTimeout(n.ctx, n.o.DialTimeout)
+		defer cancel()
+		var path []PeerID
+		n.runLookup(ctx, netip.Addr{}, &target, func(reply lookupReply) bool { path = reply.path; return false })
+		if len(path) < 3 {
+			return ErrPeerUnavailable
+		}
+		return n.startCircuit(path)
+	}
 	distance := p.relayDistances(n.id, target)
 	if distance == nil {
 		return ErrPeerUnavailable

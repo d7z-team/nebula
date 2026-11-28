@@ -186,8 +186,8 @@ func TestWireJSON(t *testing.T) {
 			`{"seen":1700000000000000001,"observed":"[2001:db8::1]:4242","record":"+/8="}`,
 		},
 		{"empty hello", advert{}, `{"observed":"","record":null}`},
-		{"introduction", intro, `{"ipv4":"10.13.0.1","ipv6":"fd42::1","instance":"01000000000000000000000000000000","endpoints":[{"network":"udp","address":"[2001:db8::1]:4242"}],"routedPrefixes":["172.16.1.0/24"],"expires":"2026-01-02T03:04:05.123456789Z"}`},
-		{"member introduction", introduction{Addresses: addresses, Instance: InstanceID{1}, Expires: expiry}, `{"ipv4":"10.13.0.1","ipv6":"fd42::1","instance":"01000000000000000000000000000000","endpoints":null,"expires":"2026-01-02T03:04:05.123456789Z"}`},
+		{"introduction", intro, `{"instance":"01000000000000000000000000000000","endpoints":[{"network":"udp","address":"[2001:db8::1]:4242"}],"routedPrefixes":["172.16.1.0/24"],"expires":"2026-01-02T03:04:05.123456789Z"}`},
+		{"member introduction", introduction{Addresses: addresses, Instance: InstanceID{1}, Expires: expiry}, `{"instance":"01000000000000000000000000000000","endpoints":null,"expires":"2026-01-02T03:04:05.123456789Z"}`},
 		{"lookup", q, `{"id":"0123456789abcdef0123456789abcdef","ip":"10.13.0.1","origin":"+/8=","visited":["` + id.String() + `"],"budget":1234000000}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

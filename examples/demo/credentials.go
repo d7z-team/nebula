@@ -2,13 +2,18 @@
 package demo
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"time"
 
+	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/pki"
 )
 
@@ -59,4 +64,36 @@ func Enrollment(approved crypto.PublicKey, v4, v6 netip.Addr, routes []netip.Pre
 		Scope:     pki.Scope{Network: "demo", RoutedPrefixes: routes},
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(30 * time.Minute),
 	}, nil
+}
+
+// WriteCredentials writes freshly issued demo credentials under dir/pki.
+func WriteCredentials(dir string, auth nebula.AuthOptions) error {
+	dir = filepath.Join(dir, "pki")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(auth.Certificates.Node.PrivateKey)
+	if err != nil {
+		return err
+	}
+	for _, f := range []struct {
+		name, kind string
+		der        [][]byte
+	}{
+		{"root.pem", "CERTIFICATE", [][]byte{auth.RootCA.Raw}},
+		{"grant.pem", "CERTIFICATE", auth.Certificates.Grant},
+		{"node.pem", "CERTIFICATE", auth.Certificates.Node.Certificate},
+		{"node.key", "PRIVATE KEY", [][]byte{key}},
+	} {
+		var buf bytes.Buffer
+		for _, der := range f.der {
+			if err := pem.Encode(&buf, &pem.Block{Type: f.kind, Bytes: der}); err != nil {
+				return err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, f.name), buf.Bytes(), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }

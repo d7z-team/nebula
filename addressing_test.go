@@ -12,6 +12,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDownstreamRouteSelection(t *testing.T) {
+	f := newFixture(t, "", "")
+	exit, site := f.cfg.Members[0].ID, f.cfg.Members[1].ID
+	table, err := NewRouteTable(f.cluster, []Route{
+		{netip.MustParsePrefix("0.0.0.0/0"), exit},
+		{netip.MustParsePrefix("172.30.0.0/24"), site},
+	})
+	require.NoError(t, err)
+	for addr, want := range map[string]PeerID{"192.0.2.7": exit, "172.30.0.7": site} {
+		got, err := table.ResolveNextHop(netip.MustParseAddr(addr), nil)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	// Even a default gateway cannot claim an unknown member or an external VIP.
+	for _, addr := range []string{"10.13.0.42", "198.51.100.193"} {
+		ip := netip.MustParseAddr(addr)
+		_, err := table.ResolveNextHop(ip, nil)
+		require.ErrorIs(t, err, ErrNextHopRequired)
+		_, err = NewRouteTable(f.cluster, []Route{{netip.PrefixFrom(ip, 32), exit}})
+		require.Error(t, err)
+	}
+}
+
 func TestClusterGroupRecipients(t *testing.T) {
 	f := newFixture(t, "", "", "")
 	a := netip.MustParseAddr
@@ -167,7 +190,7 @@ func TestResolveNextHopWithTopologyChange(t *testing.T) {
 	require.ErrorIs(t, write(p, PeerID{}, netip.MustParseAddr("192.0.2.10"), ""), denied)
 	require.NoError(t, write(p, PeerID{}, first.Addresses().IPv4, "owned"))
 	require.NoError(t, write(p, PeerID{}, netip.MustParseAddr("239.1.1.3"), "empty group"))
-	require.ErrorIs(t, write(p, PeerID{}, netip.MustParseAddr("10.13.0.42"), ""), ErrPeerUnavailable)
+	require.NoError(t, write(p, PeerID{}, netip.MustParseAddr("10.13.0.42"), ""))
 	require.ErrorIs(t, write(p, second.id, first.Addresses().IPv4, ""), ErrAddressUnauthorized)
 	require.EqualValues(t, 2, calls.Load())
 	done := make(chan error, 1)
@@ -434,6 +457,8 @@ func BenchmarkPacketAuthorization(b *testing.B) {
 	instance.RoutedPrefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	cfg, err := f.cfg.compile(f.cluster)
 	require.NoError(b, err)
+	node := new(Node)
+	node.policy.Store(cfg)
 	source := f.cfg.Members[0]
 	from := pki.Identity{ID: source.ID, Addresses: source.addresses()}
 	to := pki.Identity{
@@ -449,7 +474,7 @@ func BenchmarkPacketAuthorization(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			ip := innerPacket{source: from.IPv4, destination: tc.dst}
 			for b.Loop() {
-				if !ip.authorizedOn(cfg, from, to) {
+				if !ip.authorizedOn(node, from, to) {
 					b.Fatal("authorized packet rejected")
 				}
 			}

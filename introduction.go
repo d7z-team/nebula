@@ -26,19 +26,26 @@ const (
 )
 
 type introduction struct {
-	pki.Addresses
-	Instance       InstanceID     `json:"instance"`
-	Endpoints      []Endpoint     `json:"endpoints"`
-	RoutedPrefixes []netip.Prefix `json:"routedPrefixes,omitempty"`
-	Expires        time.Time      `json:"expires"`
+	pki.Addresses   `json:"-"`     // Derived from the verified grant.
+	Instance        InstanceID     `json:"instance"`
+	Endpoints       []Endpoint     `json:"endpoints"`
+	AnycastIPs      []netip.Addr   `json:"anycastIPs,omitempty"`
+	MulticastGroups []netip.Addr   `json:"multicastGroups,omitempty"`
+	RoutedPrefixes  []netip.Prefix `json:"routedPrefixes,omitempty"`
+	Expires         time.Time      `json:"expires"`
 }
 
 type learnedIntroduction struct {
 	introduction
 	record              signedIntroduction
+	retryAfter          time.Time // Route selection cooldown after failed path establishment.
 	authorizedUntil     time.Time
 	grantHash, nodeHash [sha256.Size]byte
 	firstSeen, lastSeen time.Time
+}
+
+func (intro *learnedIntroduction) active(mode PathMode, now time.Time) bool {
+	return mode != Blocked && now.Before(intro.authorizedUntil)
 }
 
 type cachedIntroduction struct {
@@ -105,6 +112,13 @@ func (n *Node) introductionEndpoints(p *topologyView, includeObserved bool) ([]E
 
 func (n *Node) buildIntroduction(p *topologyView, id pki.Identity, endpoints []Endpoint, expires time.Time) introduction {
 	intro := introduction{Addresses: id.Addresses, Instance: n.instance, Endpoints: endpoints, Expires: expires.UTC()}
+	if p.automatic {
+		local := p.members[n.id]
+		intro.AnycastIPs = local.authorizedVIPs(id)
+		if p.multicast {
+			intro.MulticastGroups = local.MulticastGroups
+		}
+	}
 	seen := make(map[netip.Prefix]bool)
 	for _, active := range p.members[n.id].RoutedPrefixes {
 		for _, grant := range id.RoutedPrefixes {
@@ -126,13 +140,8 @@ func (n *Node) buildIntroduction(p *topologyView, id pki.Identity, endpoints []E
 
 type signedIntroduction []byte
 
-type introductionEnvelope struct {
-	Publisher PeerID       `json:"publisher"`
-	Value     introduction `json:"value"`
-}
-
 func (n *Node) signIntroduction(value introduction, signer tls.Certificate) (signedIntroduction, error) {
-	b, err := json.Marshal(introductionEnvelope{n.id, value})
+	b, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +160,7 @@ func (n *Node) checkLocalIntroductionBudget(p *topologyView, cred *credentials) 
 }
 
 func (n *Node) checkIntroductionSize(p *topologyView, signer tls.Certificate, intro introduction) error {
-	body, err := json.Marshal(introductionEnvelope{n.id, intro})
+	body, err := json.Marshal(intro)
 	if err != nil {
 		return err
 	}
@@ -214,20 +223,29 @@ func (n *Node) verifyIntroduction(ctx context.Context, p *topologyView, record s
 	if err != nil {
 		return identity, learnedIntroduction{}, err
 	}
-	var envelope introductionEnvelope
-	if json.Unmarshal(body, &envelope) != nil || envelope.Publisher != identity.ID {
+	intro := introduction{Addresses: identity.Addresses}
+	if json.Unmarshal(body, &intro) != nil {
 		return identity, learnedIntroduction{}, ErrPathPolicy
 	}
-	intro := envelope.Value
 	now := time.Now()
-	if intro.Addresses != identity.Addresses || intro.Instance == (InstanceID{}) || len(intro.Endpoints) > maxIntroductionEndpoints {
+	if intro.Instance == (InstanceID{}) || len(intro.Endpoints) > maxIntroductionEndpoints {
 		return identity, learnedIntroduction{}, ErrPathPolicy
 	}
 	if !now.Before(intro.Expires) || intro.Expires.After(now.Add(introductionLifetime+introductionClockSkew)) {
 		return identity, learnedIntroduction{}, ErrPathPolicy
 	}
-	if reply != nil && !intro.match(*reply, identity.ID, p.cluster.Subnet(reply.IP).IsValid()).IsValid() {
+	if reply != nil && !intro.match(*reply, identity.ID, p.cluster.Contains(reply.IP)).IsValid() {
 		return identity, learnedIntroduction{}, ErrPathPolicy
+	}
+	for _, vip := range intro.AnycastIPs {
+		if !p.cluster.ValidAnycast(vip) || !slices.Contains(identity.AnycastIPs, vip) {
+			return identity, learnedIntroduction{}, ErrPathPolicy
+		}
+	}
+	for _, group := range intro.MulticastGroups {
+		if !validGroup(group) {
+			return identity, learnedIntroduction{}, ErrPathPolicy
+		}
 	}
 	for _, prefix := range intro.RoutedPrefixes {
 		if !identity.AllowsRoute(prefix) {
@@ -288,6 +306,7 @@ func (n *Node) learnIntroduction(ctx context.Context, record signedIntroduction,
 	}
 	if old.Instance == intro.Instance && old.grantHash == intro.grantHash && old.nodeHash == intro.nodeHash {
 		intro.firstSeen = old.firstSeen
+		intro.retryAfter = old.retryAfter
 		if slices.Equal(old.record, record) {
 			intro.lastSeen = old.lastSeen
 		}

@@ -62,7 +62,7 @@ func (n *Node) unicastNextHopLocked(via PeerID, dst netip.Addr) (PeerID, error) 
 		if !configured && n.peers[via] == nil && !time.Now().Before(n.discovered[via].authorizedUntil) {
 			return PeerID{}, ErrPeerUnavailable
 		}
-		if !s.allowsAddress(via, dst, nil) {
+		if !n.allowsAddressLocked(via, dst, nil) {
 			return PeerID{}, ErrAddressUnauthorized
 		}
 		return via, nil
@@ -96,21 +96,38 @@ func (s *topologyView) allowsAddress(peer PeerID, addr netip.Addr, cert *pki.Ide
 	return slices.ContainsFunc(member.RoutedPrefixes, contains) && (cert == nil || slices.ContainsFunc(cert.RoutedPrefixes, contains))
 }
 
-func (s *topologyView) allowsDestination(from, to PeerID, dst netip.Addr, cert *pki.Identity) bool {
-	if peers, group, err := s.groupRecipients(dst); group {
-		_, subscribed := slices.BinarySearchFunc(peers, to, comparePeer)
-		return err == nil && from != to && subscribed
+func (n *Node) allowsAddressLocked(peer PeerID, addr netip.Addr, cert *pki.Identity) bool {
+	p := n.policy.Load()
+	if p.allowsAddress(peer, addr, cert) {
+		return true
 	}
-	return s.allowsAddress(to, dst, cert)
+	if !n.importsAddressLocked(peer, addr) {
+		return false
+	}
+	return cert == nil || slices.Contains(cert.AnycastIPs, addr) || !p.cluster.InAnycastPool(addr) && longestPrefix(addr, cert.RoutedPrefixes).IsValid()
+}
+
+func (n *Node) allowsDestinationLocked(from, to PeerID, dst netip.Addr, cert *pki.Identity) bool {
+	cfg := n.policy.Load()
+	if peers, group, err := cfg.groupRecipients(dst); group {
+		if err != nil || from == to {
+			return false
+		}
+		if _, subscribed := slices.BinarySearchFunc(peers, to, comparePeer); subscribed || !cfg.automatic {
+			return subscribed
+		}
+		intro := n.discovered[to]
+		return intro.subscribesToGroup(dst, n.modes[to], time.Now())
+	}
+	return n.allowsAddressLocked(to, dst, cert)
 }
 
 // authorizedBy checks a queued packet against the current topology.
 func (ip innerPacket) authorizedBy(n *Node, from, to PeerID) bool {
-	cfg := n.policy.Load()
-	return cfg.allowsAddress(from, ip.source, nil) && (n.ownerLocked(ip.destination) == to || cfg.allowsDestination(from, to, ip.destination, nil))
+	return n.allowsAddressLocked(from, ip.source, nil) && (n.ownerLocked(ip.destination) == to || n.allowsDestinationLocked(from, to, ip.destination, nil))
 }
 
 // authorizedOn also checks the grants carried by the actual session credentials.
-func (ip innerPacket) authorizedOn(cfg *topologyView, from, to pki.Identity) bool {
-	return cfg.allowsAddress(from.ID, ip.source, &from) && cfg.allowsDestination(from.ID, to.ID, ip.destination, &to)
+func (ip innerPacket) authorizedOn(n *Node, from, to pki.Identity) bool {
+	return n.allowsAddressLocked(from.ID, ip.source, &from) && n.allowsDestinationLocked(from.ID, to.ID, ip.destination, &to)
 }

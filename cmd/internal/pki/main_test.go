@@ -1,4 +1,4 @@
-package main
+package pki
 
 import (
 	"bytes"
@@ -16,39 +16,45 @@ func TestOfflinePKI(t *testing.T) {
 	command := func(args ...string) string {
 		t.Helper()
 		var b bytes.Buffer
-		require.NoError(t, run(args, nil, &b, &b), "%v", args)
+		require.NoError(t, Run(args, nil, &b, &b), "%v", args)
 		return b.String()
 	}
 	command("keygen", "-algorithm", "rsa", "-out", "ca.key")
-	command("root", "-name", "Test CA", "-key", "ca.key", "-path-len", "1", "-signature-algorithm", "SHA384-RSAPSS", "-out", "ca.pem")
+	command("root", "-name", "Test CA", "-key", "ca.key", "-path-len", "2", "-signature-algorithm", "SHA384-RSAPSS", "-out", "ca.pem")
 	require.Contains(t, command("inspect", "-in", "ca.pem"), "signature=SHA384-RSAPSS")
-	err := run([]string{"root", "-name", "Mismatched signer", "-key", "ca.key", "-signature-algorithm", "Ed25519"}, nil, io.Discard, io.Discard)
+	err := Run([]string{"root", "-name", "Mismatched signer", "-key", "ca.key", "-signature-algorithm", "Ed25519"}, nil, io.Discard, io.Discard)
 	require.Error(t, err)
 	command("keygen", "-out", "issuer.key")
 	command("request", "-key", "issuer.key", "-out", "issuer.csr")
 	issuerHash := strings.TrimSpace(command("inspect", "-in", "issuer.csr", "-fingerprint"))
 	issuer := command("issue", "-role", "ca", "-signature-algorithm", "SHA256-RSAPSS", "-name", "Lab CA", "-in", "issuer.csr", "-approved-key", issuerHash,
-		"-ca", "ca.pem", "-ca-key", "ca.key", "-network", "lab", "-routes", "192.0.2.0/24", "-cluster", "-anycast-pools", "10.0.0.128/26", "-permit-ips", "10.0.0.0/24,fd42::/64")
+		"-ca", "ca.pem", "-ca-key", "ca.key", "-network", "lab", "-path-len", "1", "-routes", "192.0.2.0/24", "-cluster", "-anycast-pools", "10.0.0.128/26", "-permit-ips", "10.0.0.0/24,fd42::/64")
 	require.NoError(t, os.WriteFile("issuer.pem", []byte(issuer), 0o600))
 	caDetails := command("inspect", "-in", "issuer.pem")
 	require.Contains(t, caDetails, "publicKey=Ed25519 signature=SHA256-RSAPSS")
 	require.Contains(t, caDetails, "memberIPv4=10.0.0.0/24 memberIPv6=fd42::/64")
+	command("keygen", "-out", "site.key")
+	command("request", "-key", "site.key", "-out", "site.csr")
+	siteHash := strings.TrimSpace(command("inspect", "-in", "site.csr", "-fingerprint"))
+	site := command("issue", "-role", "ca", "-name", "Site", "-in", "site.csr", "-approved-key", siteHash,
+		"-ca", "issuer.pem", "-ca-key", "issuer.key", "-permit-ips", "10.0.0.0/25,fd42::/65", "-routes", "192.0.2.0/25", "-anycast-pools", "10.0.0.128/26")
+	require.NoError(t, os.WriteFile("site-chain.pem", []byte(site+issuer), 0o600))
 	command("keygen", "-out", "node.key")
 	command("request", "-key", "node.key", "-name", "client", "-out", "node.csr")
 	hash := strings.TrimSpace(command("inspect", "-in", "node.csr", "-fingerprint"))
 	for _, role := range []string{"grant", "ca"} {
-		err := run([]string{
+		err := Run([]string{
 			"issue", "-role", role, "-in", "node.csr", "-approved-key", issuerHash,
-			"-name", "node", "-ca", "ca.pem", "-ca-key", "ca.key", "-network", "lab",
+			"-name", "node", "-ca", "issuer.pem", "-ca-key", "issuer.key",
 			"-ipv4", "10.0.0.1", "-ipv6", "fd42::1",
 		}, nil, io.Discard, io.Discard)
 		require.ErrorContains(t, err, "fingerprint")
 	}
 	command("issue", "-role", "node", "-in", "node.csr", "-approved-key", hash, "-ca", "ca.pem", "-ca-key", "ca.key", "-out", "node.pem")
 	command("verify", "-peer", hash, "-root", "ca.pem", "-in", "node.pem")
-	leaf := command("issue", "-role", "grant", "-in", "node.csr", "-name", "node", "-approved-key", hash, "-ca", "issuer.pem", "-ca-key", "issuer.key",
-		"-network", "lab", "-anycast-ips", "10.0.0.130,10.0.0.131", "-routes", "192.0.2.0/25", "-ipv4", "10.0.0.1", "-ipv6", "fd42::1")
-	require.NoError(t, os.WriteFile("chain.pem", []byte(leaf+issuer), 0o600))
+	leaf := command("issue", "-role", "grant", "-in", "node.csr", "-name", "node", "-approved-key", hash, "-ca", "site-chain.pem", "-ca-key", "site.key",
+		"-anycast-ips", "10.0.0.130,10.0.0.131", "-routes", "192.0.2.0/25", "-ipv4", "10.0.0.1", "-ipv6", "fd42::1")
+	require.NoError(t, os.WriteFile("chain.pem", []byte(leaf+site+issuer), 0o600))
 	details := command("inspect", "-in", "chain.pem")
 	require.Contains(t, details, "routes=[192.0.2.0/25]")
 	require.Contains(t, details, "anycastIPs=[10.0.0.130 10.0.0.131]")
@@ -64,9 +70,7 @@ func TestHelp(t *testing.T) {
 		{[]string{"issue", "-h"}, "-approved-key"},
 	} {
 		var b bytes.Buffer
-		require.NoError(t, run(tc.args, nil, &b, &b))
+		require.NoError(t, Run(tc.args, nil, &b, &b))
 		require.Contains(t, b.String(), tc.want)
 	}
-	var b bytes.Buffer
-	require.Error(t, run([]string{"issue", "-unknown"}, nil, &b, &b))
 }

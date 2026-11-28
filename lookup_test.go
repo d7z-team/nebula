@@ -524,3 +524,77 @@ func TestGatewayIntroductionBudget(t *testing.T) {
 		require.Equal(t, member.ID, matches[0].Peer)
 	}
 }
+
+func TestColdPrimaryDiscovery(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	f.startDiscovery(1, -1, 1)
+	client, server := f.nodes[0], f.nodes[2]
+	dst := server.Addresses().IPv4
+	_, known := client.LookupPeer(dst)
+	require.False(t, known)
+	require.NoError(t, client.ConnectPeer(t.Context(), dst))
+	id, known := client.LookupPeer(server.Addresses().IPv6)
+	require.True(t, known)
+	require.Equal(t, server.ID(), id)
+}
+
+func TestClosePortDuringPrimaryDiscovery(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	leaf := f.cfg.Members[2].ID
+	entered, release := make(chan struct{}), make(chan struct{})
+	var paused atomic.Bool
+	f.opts[0].Auth.CheckChain = func(ctx context.Context, c ChainCheck) (time.Time, error) {
+		if c.Member == leaf && c.Purpose == ClusterGrant && paused.CompareAndSwap(false, true) {
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return time.Time{}, ctx.Err()
+			case <-release:
+			}
+		}
+		return time.Time{}, nil
+	}
+	f.startDiscovery(1, -1, 1)
+	client, server := f.nodes[0], f.nodes[2]
+	dst := server.Addresses().IPv4
+	in := make(chan string, 4)
+	_, err := server.OpenIPPort(IPPortOptions{Deliver: func(_ PeerID, b []byte) { in <- string(b[20:]) }})
+	require.NoError(t, err)
+	port, err := client.OpenIPPort(IPPortOptions{Deliver: func(PeerID, []byte) {}})
+	require.NoError(t, err)
+	first := testIPv4(client.Addresses().IPv4, dst, "before detach")
+	require.NoError(t, port.WriteIP(PeerID{}, first))
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discovery did not reach verification")
+	}
+	for i := 1; i < maxTargetQueue; i++ {
+		require.NoError(t, port.WriteIP(PeerID{}, first))
+	}
+	require.ErrorIs(t, port.WriteIP(PeerID{}, first), ErrQueueFull)
+	require.Equal(t, maxTargetQueue, port.Stats().Queued)
+	port.Close()
+	require.Zero(t, port.Stats().Queued)
+	close(release)
+	next, err := client.OpenIPPort(IPPortOptions{Deliver: func(PeerID, []byte) {}})
+	require.NoError(t, err)
+	require.NoError(t, next.WriteIP(PeerID{}, testIPv4(client.Addresses().IPv4, dst, "after detach")))
+	select {
+	case got := <-in:
+		require.Equal(t, "after detach", got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first packet after reattachment did not arrive")
+	}
+}
+
+func TestPinnedContactChecksPeerBeforeDisclosure(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	f.opts[0].Auth.TrustedEntrypoints = []PeerID{f.cfg.Members[1].ID, f.cfg.Members[2].ID}
+	f.startDiscovery()
+	client, server := f.nodes[0], f.nodes[1]
+	ep := f.cfg.Members[1].Endpoints[0]
+	require.ErrorIs(t, client.ConnectPeerEndpoint(t.Context(), f.nodes[2].ID(), ep), ErrPathPolicy)
+	require.Empty(t, server.Paths())
+	require.NoError(t, client.ConnectPeerEndpoint(t.Context(), server.ID(), ep))
+}

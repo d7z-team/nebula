@@ -2,6 +2,7 @@ package nebula
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -75,7 +76,7 @@ func (n *Node) preferredSessionLocked(paths *peerPaths, direct bool, packet *inn
 		if s.closed.Load() || direct && len(s.path) > 0 || !n.sessionAllowedLocked(s) {
 			continue
 		}
-		if packet != nil && !packet.authorizedOn(n.policy.Load(), s.localIdentity, s.remoteIdentity) {
+		if packet != nil && !packet.authorizedOn(n, s.localIdentity, s.remoteIdentity) {
 			continue
 		}
 		cost := s.cost()
@@ -92,19 +93,29 @@ func (n *Node) preferredSessionLocked(paths *peerPaths, direct bool, packet *inn
 	return best
 }
 
+// EndpointDialNeeded reports whether to redial a configured physical contact.
+// Pass the last identity authenticated at that address. Existing outgoing paths
+// in the same family and transport take precedence when all slots are in use.
+func (n *Node) EndpointDialNeeded(peer PeerID, ep Endpoint) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	matched, outgoing := n.directEndpointLocked(peer, ep, true)
+	return matched == nil && outgoing < maxDirectPerFamily
+}
+
 // directEndpointLocked returns a reusable connection, or the number of usable
 // outgoing alternatives in the same transport and address family.
-func (n *Node) directEndpointLocked(peer PeerID, ep Endpoint) (*session, int) {
+func (n *Node) directEndpointLocked(peer PeerID, ep Endpoint, outgoingOnly bool) (*session, int) {
 	match := func(paths *peerPaths) (*session, int) {
 		outgoing := 0
 		for _, s := range paths.sessions {
 			if s.kind != ep.Network || s.closed.Load() || !n.sessionAllowedLocked(s) {
 				continue
 			}
-			remote := s.remoteEndpoint()
+			remote := s.contactEndpoint()
 			// A physical endpoint dial authenticates a server. An inbound QUIC
 			// path authenticated the remote client and can serve a known peer.
-			if remote == ep.Address && (s.outgoing || peer != (PeerID{}) && s.q != nil) {
+			if remote == ep.Address && (s.outgoing || !outgoingOnly && s.q != nil) {
 				return s, 0
 			}
 			if s.outgoing && remote.Addr().BitLen() == ep.Address.Addr().BitLen() {
@@ -226,7 +237,7 @@ func (n *Node) probeAlternatePaths(s *session, failures int) {
 			continue
 		}
 		n.mu.Lock()
-		matched, outgoing := n.directEndpointLocked(s.peer, ep)
+		matched, outgoing := n.directEndpointLocked(s.peer, ep, false)
 		if matched != nil || failures == 0 && outgoing >= maxDirectPerFamily {
 			n.mu.Unlock()
 			continue
@@ -234,7 +245,7 @@ func (n *Node) probeAlternatePaths(s *session, failures int) {
 		paths.nextEndpoint = (index + 1) % len(eps)
 		n.mu.Unlock()
 		hadCandidate = true
-		_, err := n.dialEndpoint(n.ctx, s.peer, ep)
+		_, err := n.dialEndpoint(n.ctx, s.peer, ep, false)
 		if err == errOutboundEndpointDenied {
 			continue
 		}
@@ -259,7 +270,7 @@ func (n *Node) probeAlternatePaths(s *session, failures int) {
 		}
 	}
 	n.mu.Unlock()
-	if relays < 2 {
+	if relays == 0 || relays == 1 && !n.policy.Load().automatic {
 		_ = n.dialRelay(s.peer, 1)
 	}
 }
@@ -287,8 +298,29 @@ func (n *Node) retryUDPAfterRendezvous(peer PeerID, failed Endpoint, previous []
 		}
 	}
 	if retry.Valid() {
-		_, _ = n.dialEndpoint(n.ctx, peer, retry)
+		_, _ = n.dialEndpoint(n.ctx, peer, retry, false)
 	}
+}
+
+const (
+	// DefaultMTU is the preferred link MTU for a mesh adapter.
+	DefaultMTU = 1300
+	// MinMTU is the smallest MTU for a dual-stack adapter.
+	MinMTU = 1280
+)
+
+// LinkMTU resolves a dual-stack adapter's MTU against this node's receive limit.
+func (n *Node) LinkMTU(mtu uint32) (uint32, error) {
+	if n == nil {
+		return 0, errors.New("node is required")
+	}
+	if mtu == 0 {
+		mtu = min(DefaultMTU, uint32(n.MaxIPSize()))
+	}
+	if mtu < MinMTU || mtu > uint32(n.MaxIPSize()) {
+		return 0, fmt.Errorf("MTU must be between 1280 and %d", n.MaxIPSize())
+	}
+	return mtu, nil
 }
 
 // RecommendedMTU returns a route MTU in bytes for the given inner address family.

@@ -1,0 +1,74 @@
+// Package localapi provides the Unix management client and service diagnostics.
+package localapi
+
+import (
+	"net/netip"
+	"time"
+
+	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/nebula/pki"
+)
+
+// Snapshot contains local node diagnostics.
+type Snapshot struct {
+	Revocations
+	Node            nebula.ControlStatus `json:"node"`
+	Addresses       pki.Addresses        `json:"addresses"`
+	DirectPaths     int                  `json:"direct_paths"`
+	DirectNeighbors int                  `json:"direct_neighbors"`
+	RelayPaths      int                  `json:"relay_paths"`
+	Relay           nebula.RelayStatus   `json:"relay"`
+	Forwards        []ForwardStatus      `json:"forwards,omitempty"`
+	Destination     *Destination         `json:"destination,omitempty"`
+}
+
+// ForwardStatus describes one bound listener, including its assigned port.
+// Direction is "host_to_mesh" or "mesh_to_host".
+type ForwardStatus struct {
+	Direction string         `json:"direction"`
+	Protocol  string         `json:"protocol"`
+	Listen    netip.AddrPort `json:"listen"`
+	Target    netip.AddrPort `json:"target"`
+}
+
+// Destination describes local observations for one address.
+type Destination struct {
+	IP           netip.Addr             `json:"ip"`
+	Kind         string                 `json:"kind"`
+	Gateway      *nebula.PeerID         `json:"gateway,omitempty"`
+	Owner        *nebula.PeerID         `json:"owner,omitempty"`
+	Path         *nebula.PathStatus     `json:"preferred_path,omitempty"`
+	Observations []nebula.IPObservation `json:"observations"`
+}
+
+// CRLStatus describes a subscription and its last accepted signed list.
+type CRLStatus struct {
+	Entries    int       `json:"entries"`
+	Issuer     string    `json:"issuer"`
+	URL        string    `json:"url"`
+	Via        string    `json:"via"`
+	State      string    `json:"state"`
+	LastError  string    `json:"last_error,omitempty"`
+	Number     string    `json:"number,omitempty"`
+	Accepted   time.Time `json:"accepted,omitzero"`
+	NextUpdate time.Time `json:"next_update,omitzero"`
+	Pending    bool      `json:"pending"`
+}
+
+// Revocations summarizes the policies loaded by the running process.
+type Revocations struct {
+	DeniedPeers        int         `json:"denied_peers"`
+	DeniedCertificates int         `json:"denied_certificates"`
+	CRLs               []CRLStatus `json:"crls,omitempty"`
+}
+
+// Report is the result of one serialized management operation.
+type Report struct {
+	Applied   []string `json:"applied,omitempty"`
+	Unchanged []string `json:"unchanged,omitempty"`
+	Failed    []string `json:"failed,omitempty"`
+	Restart   []string `json:"restart_required,omitempty"`
+	Started   int      `json:"crl_started,omitempty"`
+	Inflight  int      `json:"crl_inflight,omitempty"`
+	Revocations
+}

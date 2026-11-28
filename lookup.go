@@ -30,9 +30,10 @@ type IPMatch struct {
 type query struct {
 	ID      string             `json:"id"`
 	IP      netip.Addr         `json:"ip"`
-	Target  *PeerID            `json:"target,omitempty"` // Set only for live NAT rendezvous.
+	Target  *PeerID            `json:"target,omitempty"` // Peer sought by a rendezvous or a relay path query.
 	Origin  signedIntroduction `json:"origin"`
 	Visited []PeerID           `json:"visited"`
+	Route   bool               `json:"route,omitempty"` // Request the live path to Target.
 	Budget  time.Duration      `json:"budget"`
 }
 
@@ -47,7 +48,30 @@ type ipResolution struct {
 
 const maxLookupAnswers = 64
 
-// ResolveIP looks up a primary address or a downstream unicast destination over
+func (n *Node) resolvePrimary(ctx context.Context, ip netip.Addr) (PeerID, error) {
+	if err := ctx.Err(); err != nil {
+		return PeerID{}, err
+	}
+	if id, ok := n.LookupPeer(ip); ok {
+		return id, nil
+	}
+	if !n.Cluster().ValidPrimary(ip) {
+		return PeerID{}, ErrPeerUnavailable
+	}
+	hits, err := n.ResolveIP(ctx, ip)
+	if err != nil {
+		return PeerID{}, err
+	}
+	id, ok := n.LookupPeer(ip)
+	for _, hit := range hits {
+		if ok && hit.Peer == id && (hit.Addresses.IPv4 == ip || hit.Addresses.IPv6 == ip) {
+			return id, nil
+		}
+	}
+	return PeerID{}, ErrPeerUnavailable
+}
+
+// ResolveIP looks up a primary address, an automatic VIP, or a downstream destination over
 // existing neighbors. It returns current signed matches, most specific first.
 // Any cache hit returns immediately, even if another gateway advertises a more
 // specific prefix. Network results can also be partial. Discovery does not dial
@@ -56,7 +80,7 @@ func (n *Node) ResolveIP(ctx context.Context, ip netip.Addr) ([]IPMatch, error) 
 	return n.resolveIP(ctx, ip, false)
 }
 
-// RefreshIP queries existing neighbors for a downstream unicast address even
+// RefreshIP queries existing neighbors for a downstream address or automatic VIP even
 // when a cached route matches. It returns currently valid matches seen in the
 // bounded search, most specific first, including this node's own advertisement.
 // Neighbors may answer from their caches. Missing replies do not withdraw routes.
@@ -78,7 +102,7 @@ func (n *Node) resolveIP(ctx context.Context, ip netip.Addr, refresh bool) ([]IP
 	if !n.ready(p) {
 		return nil, ErrPathPolicy
 	}
-	if !p.discoveryAddress(ip) || refresh && p.cluster.Subnet(ip).IsValid() {
+	if !p.discoveryAddress(ip) || refresh && p.cluster.Subnet(ip).IsValid() && !p.cluster.ValidAnycast(ip) {
 		return nil, ErrInvalidPacketAddress
 	}
 	if !refresh {
@@ -144,7 +168,7 @@ func (n *Node) awaitResolution(ctx context.Context, ip netip.Addr, until time.Ti
 		call = &ipResolution{done: make(chan struct{}), cancel: cancel, deadline: until}
 		n.resolutions[ip] = call
 		n.wg.Go(func() {
-			call.answered = n.runLookup(search, ip, nil)
+			call.answered = n.runLookup(search, ip, nil, nil)
 			n.mu.Lock()
 			call.err = search.Err()
 			// Socket deadlines can wake the last branch before the context timer runs.
@@ -179,23 +203,23 @@ func (n *Node) awaitResolution(ctx context.Context, ip netip.Addr, until time.Ti
 }
 
 func (p *topologyView) discoveryAddress(ip netip.Addr) bool {
-	if ip.Zone() != "" || !isTunnelUnicast(ip) || p.cluster.InAnycastPool(ip) {
+	if ip.Zone() != "" || !isTunnelUnicast(ip) || p.cluster.InAnycastPool(ip) && (!p.automatic || !p.cluster.ValidAnycast(ip)) {
 		return false
 	}
 	return ip != p.directedBroadcast
 }
 
-func (i introduction) match(q query, id PeerID, clusterIP bool) netip.Prefix {
-	if q.Target != nil && *q.Target != id {
-		return netip.Prefix{}
-	}
+func (i introduction) match(q query, id PeerID, meshAddress bool) netip.Prefix {
 	if q.Target != nil {
+		if *q.Target != id {
+			return netip.Prefix{}
+		}
 		return netip.PrefixFrom(i.IPv4, 32)
 	}
-	if q.IP == i.IPv4 || q.IP == i.IPv6 {
+	if q.IP == i.IPv4 || q.IP == i.IPv6 || slices.Contains(i.AnycastIPs, q.IP) {
 		return netip.PrefixFrom(q.IP, q.IP.BitLen())
 	}
-	if clusterIP {
+	if meshAddress {
 		return netip.Prefix{}
 	}
 	return longestPrefix(q.IP, i.RoutedPrefixes)
@@ -224,10 +248,11 @@ func (n *Node) cachedAnswers(q query, peers map[PeerID]bool) []lookupAnswer {
 		return nil
 	}
 	p := n.policy.Load()
-	primary := p.cluster.Subnet(q.IP).IsValid()
+	primary := p.cluster.ValidPrimary(q.IP)
+	reserved := p.cluster.Contains(q.IP)
 	var local cachedIntroduction
 	addresses := n.Addresses()
-	localCandidate := q.Target != nil || q.IP == addresses.IPv4 || q.IP == addresses.IPv6 || !primary && len(p.members[n.id].RoutedPrefixes) > 0
+	localCandidate := q.Target != nil || q.IP == addresses.IPv4 || q.IP == addresses.IPv6 || slices.Contains(p.members[n.id].AnycastIPs, q.IP) || !reserved && len(p.members[n.id].RoutedPrefixes) > 0
 	if localCandidate && (peers == nil || peers[n.id]) {
 		local = n.localIntroduction(p)
 	}
@@ -239,10 +264,10 @@ func (n *Node) cachedAnswers(q query, peers map[PeerID]bool) []lookupAnswer {
 	now := time.Now()
 	var answers []lookupAnswer
 	add := func(id PeerID, intro learnedIntroduction) {
-		if len(intro.record) == 0 || !now.Before(intro.authorizedUntil) || n.modes[id] == Blocked {
+		if len(intro.record) == 0 || !intro.active(n.modes[id], now) {
 			return
 		}
-		if prefix := intro.match(q, id, primary); prefix.IsValid() {
+		if prefix := intro.match(q, id, reserved); prefix.IsValid() {
 			answers = append(answers, lookupAnswer{IPMatch{Peer: id, Prefix: prefix, Addresses: intro.Addresses, Endpoints: intro.Endpoints, ValidUntil: intro.authorizedUntil}, intro.record})
 		}
 	}
@@ -271,37 +296,62 @@ func (n *Node) cachedAnswers(q query, peers map[PeerID]bool) []lookupAnswer {
 	return answers
 }
 
-func (n *Node) runLookup(ctx context.Context, ip netip.Addr, target *PeerID) map[PeerID]bool {
+func (n *Node) runLookup(ctx context.Context, ip netip.Addr, target *PeerID, route func(lookupReply) bool) map[PeerID]bool {
 	origin := n.localIntroduction(n.policy.Load()).record
 	if len(origin) == 0 || ctx.Err() != nil {
 		return map[PeerID]bool{}
 	}
 	var nonce [16]byte
 	rand.Read(nonce[:])
-	q := query{ID: hex.EncodeToString(nonce[:]), IP: ip, Target: target, Origin: origin, Visited: []PeerID{n.id}}
-	return n.forwardLookup(ctx, q, nil)
+	q := query{ID: hex.EncodeToString(nonce[:]), IP: ip, Target: target, Route: route != nil, Origin: origin, Visited: []PeerID{n.id}}
+	return n.forwardLookup(ctx, q, route)
+}
+
+type lookupReply struct {
+	record signedIntroduction
+	path   []PeerID
+}
+
+// Route replies prefix the signed introduction with the live hop list.
+// The path is a hint; each circuit hop verifies its own authenticated legs.
+func (r lookupReply) frame() []byte {
+	if len(r.path) == 0 {
+		return r.record
+	}
+	body := make([]byte, 1, 1+len(r.path)*len(PeerID{})+len(r.record))
+	body[0] = byte(len(r.path))
+	for _, id := range r.path {
+		body = append(body, id[:]...)
+	}
+	return append(body, r.record...)
 }
 
 // Each branch streams bounded, individual CMS records so one large chain
 // cannot crowd other gateways out of the same control frame.
-func (n *Node) forwardLookup(ctx context.Context, q query, yield func(signedIntroduction) bool) map[PeerID]bool {
-	clusterIP := n.Cluster().Subnet(q.IP).IsValid()
+func (n *Node) forwardLookup(ctx context.Context, q query, yield func(lookupReply) bool) map[PeerID]bool {
+	cluster := n.Cluster()
+	primary := cluster.ValidPrimary(q.IP)
+	reserved := cluster.Contains(q.IP)
 	seen := make(map[PeerID]bool)
-	send := func(id PeerID, record signedIntroduction) bool {
+	send := func(id PeerID, reply lookupReply) bool {
 		if seen[id] {
 			return true
 		}
 		seen[id] = true
-		return (yield == nil || yield(record)) && !clusterIP && len(seen) < maxLookupAnswers
+		return (yield == nil || yield(reply)) && !primary && !q.Route && len(seen) < maxLookupAnswers
 	}
 	// At the origin, only our own advertisement can answer for a downstream
 	// prefix without a neighbor reply. Other cached routes remain available to ResolveIP.
 	var cachedPeers map[PeerID]bool
-	if yield == nil && !clusterIP {
+	if yield == nil && !primary {
 		cachedPeers = map[PeerID]bool{n.id: true}
 	}
 	for _, answer := range n.cachedAnswers(q, cachedPeers) {
-		if !send(answer.match.Peer, answer.record) {
+		reply := lookupReply{record: answer.record}
+		if q.Route {
+			reply.path = q.Visited
+		}
+		if !send(answer.match.Peer, reply) {
 			return seen
 		}
 	}
@@ -309,6 +359,10 @@ func (n *Node) forwardLookup(ctx context.Context, q query, yield func(signedIntr
 		return seen
 	}
 	n.mu.Lock()
+	if q.Route && n.id != q.Visited[0] && (!n.policy.Load().members[n.id].Transit || n.relay.Draining) {
+		n.mu.Unlock()
+		return seen
+	}
 	var neighbors []*session
 	for id, paths := range n.peers {
 		if slices.Contains(q.Visited, id) {
@@ -331,7 +385,7 @@ func (n *Node) forwardLookup(ctx context.Context, q query, yield func(signedIntr
 		jobs <- s
 	}
 	close(jobs)
-	results := make(chan signedIntroduction)
+	results := make(chan lookupReply)
 	var workers sync.WaitGroup
 	for range min(4, len(neighbors)) {
 		workers.Go(func() {
@@ -344,19 +398,20 @@ func (n *Node) forwardLookup(ctx context.Context, q query, yield func(signedIntr
 		})
 	}
 	go func() { workers.Wait(); close(results) }()
-	for record := range results {
+	for reply := range results {
 		if ctx.Err() != nil {
 			continue
 		}
-		id, ok := n.learnIntroduction(ctx, record, &q)
+		id, ok := n.learnIntroduction(ctx, reply.record, &q)
 		if !ok {
 			continue
 		}
 		n.mu.Lock()
 		i := n.discovered[id]
 		n.mu.Unlock()
-		if prefix := i.match(q, id, clusterIP); prefix.IsValid() && time.Now().Before(i.authorizedUntil) {
-			if !send(id, i.record) {
+		if prefix := i.match(q, id, reserved); prefix.IsValid() && time.Now().Before(i.authorizedUntil) {
+			reply.record = i.record
+			if !send(id, reply) {
 				cancel()
 			}
 		}
@@ -365,7 +420,7 @@ func (n *Node) forwardLookup(ctx context.Context, q query, yield func(signedIntr
 	return seen
 }
 
-func (n *Node) queryNeighbor(ctx context.Context, s *session, q query, results chan<- signedIntroduction) {
+func (n *Node) queryNeighbor(ctx context.Context, s *session, q query, results chan<- lookupReply) {
 	if !n.usable(s) {
 		return
 	}
@@ -387,8 +442,24 @@ func (n *Node) queryNeighbor(ctx context.Context, s *session, q query, results c
 		if err != nil || len(record) == 0 {
 			return
 		}
+		reply := lookupReply{record: record}
+		if q.Route {
+			count := int(record[0])
+			offset := 1 + count*len(PeerID{})
+			if count <= len(q.Visited) || count > maxCircuitNodes || offset >= len(record) {
+				return
+			}
+			reply.path = make([]PeerID, count)
+			for i := range reply.path {
+				copy(reply.path[i][:], record[1+i*len(PeerID{}):])
+			}
+			if !slices.Equal(reply.path[:len(q.Visited)], q.Visited) || reply.path[len(q.Visited)] != s.peer || reply.path[count-1] != *q.Target {
+				return
+			}
+			reply.record = record[offset:]
+		}
 		select {
-		case results <- record:
+		case results <- reply:
 		case <-ctx.Done():
 			return
 		}
@@ -401,6 +472,9 @@ func (n *Node) handleLookup(s *session, reply io.Writer, b []byte) {
 		return
 	}
 	if len(q.Visited) == 0 || len(q.Visited) >= maxCircuitNodes || q.Visited[len(q.Visited)-1] != s.peer || slices.Contains(q.Visited, n.id) {
+		return
+	}
+	if q.Route && (q.Target == nil || len(s.path) != 0 || !n.policy.Load().automatic) {
 		return
 	}
 	if q.Target == nil {
@@ -431,11 +505,11 @@ func (n *Node) handleLookup(s *session, reply io.Writer, b []byte) {
 	n.mu.Unlock()
 	// A probe to the origin would disclose our physical source address even
 	// when the signed introduction contains no endpoints.
-	if q.Target != nil && *q.Target == n.id && !n.o.Transport.HideEndpoints {
+	if q.Target != nil && *q.Target == n.id && !q.Route && !n.o.Transport.HideEndpoints {
 		n.punch(origin)
 	}
 	q.Visited = append(q.Visited, n.id)
-	n.forwardLookup(ctx, q, func(record signedIntroduction) bool {
-		return n.usable(s) && writeFrame(reply, record) == nil
+	n.forwardLookup(ctx, q, func(answer lookupReply) bool {
+		return n.usable(s) && writeFrame(reply, answer.frame()) == nil
 	})
 }

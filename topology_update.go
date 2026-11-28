@@ -51,7 +51,7 @@ func (n *Node) updateView(ctx context.Context, next *topologyView) error {
 		end, _ := n.credentialDeadline(ctx, p, creds)
 		if after, local := p.members[n.id]; next != nil && local {
 			before, existed := old.members[n.id]
-			if !existed || !slices.Equal(before.RoutedPrefixes, after.RoutedPrefixes) || !slices.Equal(before.Endpoints, after.Endpoints) {
+			if !existed || !slices.Equal(before.RoutedPrefixes, after.RoutedPrefixes) || !slices.Equal(before.Endpoints, after.Endpoints) || next.automatic != old.automatic || next.multicast != old.multicast || !slices.Equal(before.AnycastIPs, after.AnycastIPs) || !slices.Equal(before.MulticastGroups, after.MulticastGroups) {
 				if err := n.checkLocalIntroductionBudget(next, creds); err != nil {
 					return err
 				}

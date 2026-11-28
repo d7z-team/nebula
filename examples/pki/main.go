@@ -2,10 +2,12 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
 	"log"
+	"math/big"
 	"net/netip"
 	"time"
 
@@ -45,7 +47,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	siteIssuer := pki.Issuer{Chain: []*x509.Certificate{site, clusterCA}, Signer: siteKey}
+	siteIssuer := pki.Issuer{Chain: []*x509.Certificate{site, clusterCA, authority.Chain[0]}, Signer: siteKey}
+	// A workstation with only the pinned public root can verify this delegation.
+	if err := pki.ValidateIssuerChain(siteIssuer.Chain, time.Now()); err != nil {
+		return err
+	}
 	key, err := pki.GenerateKey("ed25519")
 	if err != nil {
 		return err
@@ -85,5 +91,20 @@ func run() error {
 	}
 	fmt.Printf("site CA public key: %s, signed by cluster with %s\n", site.PublicKeyAlgorithm, site.SignatureAlgorithm)
 	fmt.Printf("verified %s on demo with a %s cluster grant\n", id, leaf.SignatureAlgorithm)
+	now := time.Now()
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: now, NextUpdate: now.Add(24 * time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{{SerialNumber: leaf.SerialNumber, RevocationTime: now}},
+	}, site, siteKey)
+	if err != nil {
+		return err
+	}
+	list, err := pki.ParseFullCRL(der, site)
+	if err != nil {
+		return err
+	}
+	index := make(pki.RevocationIndex)
+	index.Add(site, list)
+	fmt.Printf("site CRL %s revokes this grant: %t\n", list.Number, index.Revoked(leaf, site))
 	return nil
 }

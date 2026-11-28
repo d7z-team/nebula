@@ -1,0 +1,48 @@
+package service
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"gopkg.d7z.net/nebula/examples/demo"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
+	self := demo.NewHost(1)
+	opts, err := demo.NodeOptions(self)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, demo.WriteCredentials(dir, opts[0].Auth))
+	const original = "routes: {accept: [192.0.2.0/24, 2001:db8::/48]}\nstatic_peers: ['tcp://[::1]:4242','udp://127.0.0.1:4242']\n"
+	write := func(file, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600))
+	}
+	write("node.yml", original)
+	t.Chdir(dir)
+	t.Setenv("STATE_DIRECTORY", t.TempDir())
+	c, err := loadConfig("node.yml", Options{})
+	t.Chdir(t.TempDir())
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dir, "state", "crl"), c.Revocation.CacheDir)
+	node, r, err := c.prepare(t.Context(), true)
+	require.NoError(t, err)
+	defer node.Close()
+
+	write("node.yml", "routes: {accept: [2001:db8::/48, 192.0.2.0/24]}\nstatic_peers: ['udp://127.0.0.1:4242','tcp://[0:0:0:0:0:0:0:1]:4242','udp://127.0.0.1:4242']\n")
+	same := c.reload(t.Context(), node, r)
+	require.Empty(t, same.Restart)
+	require.Empty(t, same.Failed)
+	write("pki/grant.pem", "incomplete")
+	write("node.yml", fmt.Sprintf("transport: {listen: {tcp: []}}\nstatic_peers: ['tcp://127.0.0.1:4000']\nrevocation:\n  deny_peers: ['%s']\n", self.ID))
+	report := c.reload(t.Context(), node, r)
+	require.Equal(t, []string{"transport.listen", "routes", "static_peers"}, report.Restart)
+	require.Contains(t, report.Applied, "revocation.policy")
+	require.Len(t, report.Failed, 1)
+	require.Contains(t, report.Failed[0], "credentials")
+	require.False(t, node.ControlStatus().Ready)
+}

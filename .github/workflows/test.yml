@@ -26,9 +26,27 @@ jobs:
         working-directory: examples
         shell: bash
         run: |
-          for example in quickstart discovery relay gateway pki portshare addressing anycast; do
+          for example in quickstart discovery relay gateway pki portshare addressing anycast netstack service; do
             go run "./$example"
           done
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - run: make build
+      - run: npm run format:check
+        working-directory: internal/admin/web
+      - run: npx playwright install --with-deps chromium
+        working-directory: internal/admin/web
+      - run: npm test
+        working-directory: internal/admin/web
 
   static:
     runs-on: ubuntu-latest
@@ -51,6 +69,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27'
+      - name: Exercise the native Linux interface and downstream routing
+        run: |
+          go build -o "$RUNNER_TEMP/nebula" ./cmd/nebula
+          go build -o "$RUNNER_TEMP/tun-demo" ./examples/tun
+          sudo modprobe tun
+          sudo unshare --net bash -ec 'ip link set lo up; exec "$1"' _ "$RUNNER_TEMP/tun-demo"
+          sudo bash e2e/linux/tun.sh "$RUNNER_TEMP/nebula"
       - name: Verify IPv4 TTL and IPv6 hop limit with the deployment patch
         run: |
           go mod vendor
@@ -71,6 +96,19 @@ jobs:
       - run: go test -exec=true ./...
         env:
           GOOS: ${{ matrix.goos }}
+
+  mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - name: Compile the embedded service for mobile hosts
+        run: |
+          for target in android ios; do
+            GOOS="$target" GOARCH=arm64 CGO_ENABLED=0 go build ./service ./service/localapi
+          done
 
   chaos:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

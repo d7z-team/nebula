@@ -136,7 +136,11 @@ func (n *Node) InspectIP(ip netip.Addr) []IPObservation {
 		}
 	}
 	for peer, intro := range n.discovered {
-		if prefix := prefixFor(peer, intro.Addresses, intro.RoutedPrefixes); prefix.IsValid() && now.Before(intro.authorizedUntil) {
+		prefix := prefixFor(peer, intro.Addresses, intro.RoutedPrefixes)
+		if cfg.automatic && slices.Contains(intro.AnycastIPs, ip) {
+			prefix = host
+		}
+		if prefix.IsValid() && now.Before(intro.authorizedUntil) {
 			add(intro.observation(peer, "discovered"), prefix)
 		}
 	}

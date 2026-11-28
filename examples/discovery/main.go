@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"slices"
 	"time"
 
 	"gopkg.d7z.net/nebula"
@@ -28,7 +29,7 @@ func run() error {
 		return err
 	}
 	for i := range options {
-		options[i].Auth.TrustedEntrypoints = []nebula.PeerID{neighbor.ID}
+		options[i].Topology.Automatic = true
 		options[i].Topology.Members = []nebula.Member{options[i].Topology.Members[i]}
 		// Publish the configured topology endpoint and accept NAT reports from our neighbor.
 		options[i].Transport.AllowAdvertiseEndpoint = func(c nebula.EndpointCandidate) bool {
@@ -42,11 +43,21 @@ func run() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	nodes, err := demo.Listen(ctx, "udp", options)
+	entrance, err := demo.Listen(ctx, "udp", options[:1])
 	if err != nil {
 		return err
 	}
-	for _, n := range nodes {
+	defer entrance[0].Close()
+	ep := options[0].Topology.Members[0].Endpoints[0]
+	for i := 1; i < len(options); i++ {
+		options[i].Auth.TrustedEndpoints = []nebula.Endpoint{ep}
+	}
+	joining, err := demo.Listen(ctx, "udp", options[1:])
+	if err != nil {
+		return err
+	}
+	nodes := slices.Concat(entrance, joining)
+	for _, n := range joining {
 		defer n.Close()
 	}
 	for _, n := range nodes {
@@ -54,13 +65,13 @@ func run() error {
 			return err
 		}
 	}
-	ep := options[0].Topology.Members[0].Endpoints[0]
-	for _, node := range nodes[1:] {
+	for _, node := range joining {
 		id, err := node.ConnectEndpoint(ctx, ep)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s connected to %s\n", node.ID(), id)
+		neighbors, direct, relayed := node.PathCounts()
+		fmt.Printf("%s connected to %s (%d neighbors, %d direct paths, %d relayed paths)\n", node.ID(), id, neighbors, direct, relayed)
 	}
 	dst := netip.MustParseAddr("172.30.0.42")
 	var matches []nebula.IPMatch

@@ -43,7 +43,8 @@ type Member struct {
 	Transit bool `json:"transit,omitempty"`
 
 	// RoutedPrefixes permits this gateway to send and receive downstream traffic
-	// within its certificate grants. The host selects the next hop, including for default routes.
+	// within its certificate grants. With explicit topology the host selects the
+	// gateway. Automatic routing selects an advertised gateway within AcceptRoutes.
 	RoutedPrefixes []netip.Prefix `json:"routedPrefixes,omitempty"`
 	// AnycastIPs permits this member to carry the listed service addresses.
 	AnycastIPs []netip.Addr `json:"anycastIPs,omitempty"`
@@ -70,13 +71,20 @@ func (m Member) Clone() Member {
 
 // Topology is the host-approved local view.
 type Topology struct {
-	Network         string   `json:"network"`
+	// Automatic enables neighbor-based circuit discovery and signed service advertisements.
+	Automatic bool `json:"automatic,omitempty"`
+	// AcceptRoutes selects the downstream prefixes imported by this node.
+	AcceptRoutes []netip.Prefix `json:"acceptRoutes,omitempty"`
+	// Network optionally asserts the name of the pinned cluster.
+	Network         string   `json:"network,omitempty"`
 	EnableBroadcast bool     `json:"enableBroadcast,omitempty"`
 	EnableMulticast bool     `json:"enableMulticast,omitempty"`
 	Members         []Member `json:"members"`
 }
 
 type topologyView struct {
+	automatic            bool
+	accept               []netip.Prefix
 	cluster              pki.Cluster
 	broadcast, multicast bool
 	allMembers           []PeerID
@@ -90,7 +98,7 @@ type topologyView struct {
 
 func (c *topologyView) physicalEndpoint(ep Endpoint) bool {
 	ip := ep.Address.Addr().WithZone("")
-	return ep.Valid() && !c.cluster.Subnet(ip).IsValid() && !c.cluster.InAnycastPool(ip)
+	return ep.Valid() && !c.cluster.Contains(ip)
 }
 
 var (
@@ -144,11 +152,18 @@ func (c Topology) Validate(cluster pki.Cluster) error {
 }
 
 func (c Topology) compile(cluster pki.Cluster) (*topologyView, error) {
-	if !pki.ValidName(c.Network) || c.Network != cluster.Network() || len(c.Members) == 0 {
+	if !pki.ValidName(cluster.Network()) || c.Network != "" && c.Network != cluster.Network() || len(c.Members) == 0 {
 		return nil, errors.New("cluster network and members required")
 	}
 	v4, _ := cluster.MemberPrefixes()
+	if len(c.AcceptRoutes) > 0 && !c.Automatic {
+		return nil, errors.New("importing routes requires automatic topology")
+	}
+	if err := validateDownstreamPrefixes(cluster, c.AcceptRoutes); err != nil {
+		return nil, err
+	}
 	s := &topologyView{
+		automatic: c.Automatic, accept: slices.Clone(c.AcceptRoutes),
 		cluster: cluster, broadcast: c.EnableBroadcast, multicast: c.EnableMulticast,
 		directedBroadcast: pki.Broadcast(v4), allMembers: make([]PeerID, 0, len(c.Members)),
 		instances: make(map[netip.Addr][]PeerID), groups: make(map[netip.Addr][]PeerID), members: make(map[PeerID]Member, len(c.Members)),
@@ -297,7 +312,21 @@ func (n *Node) ownerLocked(addr netip.Addr) PeerID {
 }
 
 // AnycastMembers returns a copy of the members permitted to carry vip in the
-// local topology. Readiness and admission of new flows are host decisions.
+// local topology and, in automatic mode, currently authorized signed advertisements.
 func (n *Node) AnycastMembers(vip netip.Addr) []PeerID {
-	return slices.Clone(n.policy.Load().instances[vip])
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	p := n.policy.Load()
+	out := slices.Clone(p.instances[vip])
+	if p.automatic && p.cluster.ValidAnycast(vip) {
+		now := time.Now()
+		for id, intro := range n.discovered {
+			if intro.importedPrefix(p, vip, n.modes[id], now).IsValid() {
+				out = append(out, id)
+			}
+		}
+		slices.SortFunc(out, comparePeer)
+		out = slices.Compact(out)
+	}
+	return out
 }

@@ -21,3 +21,11 @@ vet:
 
 tidy:
 	go mod tidy
+
+.PHONY: web
+web:
+	cd internal/admin/web && npm ci && npm run build
+
+.PHONY: build
+build: web
+	go build -o build/nebula ./cmd/nebula

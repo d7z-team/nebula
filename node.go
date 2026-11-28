@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"gopkg.d7z.net/nebula/internal/netlisten"
 	"gopkg.d7z.net/nebula/meshwire"
 	"gopkg.d7z.net/nebula/pki"
 
@@ -86,6 +87,9 @@ type ProbeOptions struct {
 type AuthOptions struct {
 	// TrustedEntrypoints identifies approved first contacts in this cluster by public key.
 	TrustedEntrypoints []PeerID
+	// TrustedEndpoints permits disclosure of the local grant on explicit outbound
+	// ConnectEndpoint calls to these physical addresses after TLS identity verification.
+	TrustedEndpoints []Endpoint
 	// RootCA is the ordinary, self-signed authority for node identities.
 	RootCA *x509.Certificate
 	// ClusterCA pins the certificate defining this mesh under RootCA.
@@ -326,6 +330,12 @@ func New(parent context.Context, o Options) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	o.Auth.TrustedEndpoints = slices.Clone(o.Auth.TrustedEndpoints)
+	for _, ep := range o.Auth.TrustedEndpoints {
+		if !view.physicalEndpoint(ep) {
+			return nil, fmt.Errorf("invalid trusted endpoint %v", ep)
+		}
+	}
 	o.Auth.TrustedEntrypoints = slices.Clone(o.Auth.TrustedEntrypoints)
 	o.Auth.Certificates = LocalCertificates{}
 	if err := o.prepareRuntime(view); err != nil {
@@ -464,7 +474,7 @@ func (n *Node) Start() error {
 					return
 				}
 				if !n.tryInboundHandshake(func() {
-					_, _ = n.attachQUIC(n.ctx, q, PeerID{}, false, q.Context().Value(credentialContextKey{}).(*credentials))
+					_, _ = n.attachQUIC(n.ctx, q, PeerID{}, false, q.Context().Value(credentialContextKey{}).(*credentials), false)
 				}) {
 					q.CloseWithError(0, "closing")
 				}
@@ -477,7 +487,7 @@ func (n *Node) Start() error {
 		}
 		n.wg.Go(func() {
 			for {
-				c, err := meshwire.AcceptTCP(listener, n.ctx.Done())
+				c, err := netlisten.AcceptTCP(listener, n.ctx.Done())
 				if err != nil {
 					n.recordListenerError(family, err)
 					return
@@ -487,7 +497,7 @@ func (n *Node) Start() error {
 					c.Close()
 					continue
 				}
-				if !n.tryInboundHandshake(func() { _, _ = n.attachTLS(n.ctx, c, PeerID{}, nil, false, nil) }) {
+				if !n.tryInboundHandshake(func() { _, _ = n.attachTLS(n.ctx, c, PeerID{}, nil, false, nil, netip.AddrPort{}) }) {
 					c.Close()
 				}
 			}

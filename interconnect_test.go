@@ -204,9 +204,12 @@ func TestCanaryAndTransmitHysteresis(t *testing.T) {
 	require.NoError(t, b.ReloadCertificates(t.Context(), renewed))
 	// A second physical listener forwards authenticated connections to the same node.
 	go func() {
-		c, err := backup.Accept()
-		if err == nil {
-			_, _ = b.attachTLS(b.ctx, c, PeerID{}, nil, false, nil)
+		for range 2 {
+			c, err := backup.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = b.attachTLS(b.ctx, c, PeerID{}, nil, false, nil, netip.AddrPort{})
 		}
 	}()
 	primary := a.preferredSession(b.id, false)
@@ -263,6 +266,14 @@ func TestCanaryAndTransmitHysteresis(t *testing.T) {
 	require.Equal(t, primary.endpoint, send(b.Addresses().IPv4))
 	setRTTs(100, 10)
 	require.Equal(t, ep.Address, send(b.Addresses().IPv4))
+	require.False(t, a.EndpointDialNeeded(b.id, Endpoint{"tcp", netip.MustParseAddrPort("192.0.2.1:443")}))
+	sessions[1].close()
+	require.True(t, a.EndpointDialNeeded(b.id, ep))
+	require.False(t, a.EndpointDialNeeded(b.id, f.cfg.Members[1].Endpoints[0]))
+	id, err := a.ConnectEndpoint(t.Context(), ep)
+	require.NoError(t, err)
+	require.Equal(t, b.id, id)
+	require.False(t, a.EndpointDialNeeded(id, ep))
 }
 
 func TestInboundTCPCanaryAndExplicitDial(t *testing.T) {

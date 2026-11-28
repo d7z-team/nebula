@@ -104,7 +104,7 @@ func (n *Node) receiveAdvert(s *session, a advert) {
 func (n *Node) rendezvous(ctx context.Context, target PeerID) bool {
 	ctx, cancel := context.WithTimeout(ctx, n.o.DialTimeout)
 	defer cancel()
-	if len(n.runLookup(ctx, netip.Addr{}, &target)) > 0 {
+	if len(n.runLookup(ctx, netip.Addr{}, &target, nil)) > 0 {
 		n.punch(target)
 		return true
 	}

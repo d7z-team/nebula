@@ -4,17 +4,62 @@
 
 ## 运行测试
 
+日常格式化、静态检查、单元测试和竞态检查见[仓库验证约定](../AGENTS.md#验证)。
+
+常规 CI 在 Linux、macOS 和 Windows 上运行测试及自带凭据的用户态示例，Linux 另测竞态、共享端口与打过补丁的 gVisor 网关。
+
+双进程测试经同一入口发现对端，验证首个 UDP 请求及 TCP 半关闭后的应答。在 Linux 上，测试通过管理接口取得已分配的端口及到入口的路径。端口映射用例覆盖监听短暂故障和阻塞写入时取消；静态入口重连用例用虚拟时钟检查退避上限及恢复后的重试间隔。[双进程测试](../cmd/nebula/main_test.go) · [端口映射](../portmap/portmap_test.go) · [重连](../service/transport_test.go)
+
+quic-go 的 `failed to sufficiently increase receive buffer size` 表示物理套接字缓冲区小于期望值。Linux 可用 `sysctl net.core.rmem_max net.core.wmem_max` 查看上限。gVisor 等虚拟套接字也可能产生 `connection doesn't allow setting of receive buffer size`。测试失败的具体断言位于 `--- FAIL` 下方。[quic-go 缓冲区说明](https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes)
+
+## 本机管理与面板
+
 ```sh
-make fmt
-make lint
-go test -count=1 ./...
-go vet ./...
-go test -race -count=1 ./...
+go test -race ./internal/admin ./service/... ./cmd/nebula
 ```
 
-常规 CI 在 Linux、macOS 和 Windows 上运行测试及八个自带凭据的示例，Linux 另测竞态、共享端口与打过补丁的 gVisor 网关。磁盘凭据双进程示例的握手和地址查询由 `TestPeerProcesses` 验证。[示例入口](../README.md#examples) · [双进程测试](../examples/peer/main_test.go) · [CI 配置](../.github/workflows/test.yml)
+| 场景 | 验收行为 |
+| --- | --- |
+| 服务启动与重载 | 对冷启动和缓存重启统计 CRL 请求，检查分发站断网时的就绪状态。延迟内网响应期间连续重载，核对在途请求合并与会话撤权。凭据文件不完整时，手动吊销仍能独立生效。[订阅](../service/revocation_test.go) · [重载](../service/reload_test.go) |
+| 证书签发与撤权 | 验证地址预留、父级有效期、签发历史和事务回滚。外部 CRL 部分到达时保留待办，全部到齐后完成交接。归档保留当时的有效入口，重新入网使用当前集群默认值。[工作目录](../internal/admin/admin_test.go) · [生命周期](../internal/admin/lifecycle_test.go) |
+| 管理命令 | 核对 Unix 套接字权限与异常退出后的恢复，通过真实部署验证状态、热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/nebula/main_test.go) |
+| 浏览器 | 从签发、预览并导出 ZIP 到退出、续签和重新入群。核对双栈、任播、双向端口映射和继承入口，比较导出文件与首次签发响应的 SHA-256。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
-quic-go 的 `failed to sufficiently increase receive buffer size` 表示物理套接字的缓冲区小于期望值，QUIC 会按实际大小运行。Linux 上可用 `sysctl net.core.rmem_max net.core.wmem_max` 查看内核上限。使用 gVisor 等虚拟套接字时，也可能看到 `connection doesn't allow setting of receive buffer size`。诊断测试失败时，先定位 `--- FAIL` 对应的断言。[quic-go 缓冲区说明](https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes)
+### 前端开发与构建
+
+前端使用 Node.js 22.22+（22.x）或 24.11+，CI 使用 Node.js 24。生产资源由 Vite 写入 `internal/admin/web/dist`，Git 只保留该目录的占位文件。`make build` 安装锁定依赖、运行严格类型检查并打包，最后生成内嵌面板的 `build/nebula`。只构建 Go 库、节点命令或运行 Go 测试可直接使用 Go 工具链。
+
+本地开发时，在一个终端运行 `go run ./cmd/nebula admin --listen 127.0.0.1:8380`，另一个终端运行以下命令。用浏览器打开 `http://127.0.0.1:5173`。Vite 将同源的 `/api/` 请求转给回环上的 Admin。
+
+```sh
+cd internal/admin/web
+npm ci
+npm run dev
+```
+
+在 `internal/admin/web/` 中运行 `npm run format` 格式化源码、测试和配置，`npm run format:check` 只检查格式，`npm run check` 检查 TypeScript 和 Vue 模板。浏览器验收在临时工作目录启动真实的 Admin 进程。
+
+```sh
+make build
+cd internal/admin/web
+npx playwright install chromium
+npm test
+```
+
+可用 `CHROME_BIN` 指定已有 Chromium 可执行文件，或用 `NEBULA_BIN` 指定要验收的已打包命令。[Playwright 验收用例](../internal/admin/web/tests/admin.spec.ts)
+
+## 嵌入式服务
+
+`TestExternalDeviceRecovery` 对真实认证邻居收发整包，检查物理套接字回调、设备中断、故障返回和重新启动。运行 `go test -race -count=5 -run TestExternalDeviceRecovery ./service` 可重复这一场景。另用 `go run ./examples/service` 运行默认部署。CI 针对 Android、iOS 的 arm64 目标交叉编译宿主 API；系统 VPN 的权限、路由安装和平台桥接需在目标设备验证。
+
+## Linux 原生 TUN
+
+在有 `/dev/net/tun`、iproute2、util-linux、ping、OpenSSL、Python 3 和网络命名空间权限的 Linux 上运行。脚本在独立网络和挂载命名空间内启动四个节点和两个下游网络，验证冷发现、双栈站点与默认路由、换证期间同一业务 TCP 连接的收发、外层重连、全隧道下物理与集群地址的 CRL 订阅和设备清理。[部署说明](serve.md#linux-主机与站点网关)
+
+```sh
+go build -o /tmp/nebula ./cmd/nebula
+sudo bash e2e/linux/tun.sh /tmp/nebula
+```
 
 ## 按问题选择测试
 
@@ -23,6 +68,7 @@ quic-go 的 `failed to sufficiently increase receive buffer size` 表示物理�
 | 有端点但连不上 | 用 `TestTCPFallbackOnInitialDial` 检查 UDP 黑洞后的 TCP 回退，用 `TestOutboundEndpointPolicyWithRelay` 核对出站策略和中继路径。[传输回退](../mesh_test.go) · [端点拨号](../dial_test.go) |
 | 已建连接在 UDP 中断或恢复时断流 | `TestHealthSwitchesTransportAndRecovers` 在同一条业务 TCP 连接上核对三次回执，覆盖 UDP 直连、双向 UDP 中断后的 TCP 回退，以及 UDP 恢复且延迟更低时的回切。[传输切换](../e2e/chaos_test.go) |
 | 共享端口集中接入时拒连或丢包 | `TestSharedListenersInboundHandshakes` 检查 TCP 与 QUIC 共用名额时的拒绝计数和后续重连。`TestUDPBranchCloseWithBacklog` 检查分支满时的报文保留顺序、关闭时释放积压，以及另一分支的收发。[节点接入](../portshare_test.go) · [分支收发](../portshare/raw_test.go) |
+| 动态中继撤回和恢复 | `TestChaosAutomaticRelayWithdrawal` 在隐藏端点的两跳中继上切换中继许可，验证业务电路关闭和恢复。 |
 | 大量邻居探活滞后或 TCP 路径翻倍 | `TestMaintenanceProbesWholeHub` 验证四个探活名额在同一轮持续处理邻居。`TestInboundTCPCanaryAndExplicitDial` 核对唯一 TCP 候选的后台探测和显式拨号。[邻接测试](../interconnect_test.go) |
 | 调长探活间隔后发现记录过期、断线或误摘路径 | `TestSlowProbeRenewsIntroductionAndReconnects` 检查签名介绍提前续期和常驻邻居重连。`TestProbeFailureThresholdAfterRecovery` 在 QUIC 上先恢复短暂丢包，再验证连续失败达到阈值时摘除路径。[探活测试](../interconnect_test.go) |
 | 换址或切换地址族后断流 | `TestNATPaths` 和 `TestGatewayLayouts` 覆盖不同的映射、过滤及多层 NAT。`TestChaosMobileHandover` 和 `TestDualUnderlayFamilyFailover` 在既有业务连接上检查回执。[NAT](../e2e/nat_test.go) · [移动换址](../e2e/chaos_test.go) · [双栈切换](../e2e/mesh_test.go) |

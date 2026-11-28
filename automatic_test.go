@@ -1,0 +1,212 @@
+package nebula
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"net/netip"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gopkg.d7z.net/nebula/pki"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestChaosAutomaticRelayWithdrawal(t *testing.T) {
+	// Only the two ends know the respective entry addresses. Intermediates
+	// accept new circuits on their live legs even with hidden endpoints.
+	f := newFixture(t, "tcp", "tcp", "udp", "both")
+	edges := [][2]int{{0, 1}, {1, 3}, {2, 3}}
+	for i := range f.opts {
+		self := f.cfg.Members[i]
+		self.Transit = i == 1 || i == 3
+		f.opts[i].Topology = Topology{Network: "lab", Automatic: true, Members: []Member{self}}
+		f.opts[i].Transport.HideEndpoints = true
+	}
+	for _, e := range edges {
+		endpoints := f.cfg.Members[e[1]].Endpoints
+		ep := endpoints[0]
+		for _, candidate := range endpoints {
+			if candidate.Network == f.cfg.Members[e[0]].Endpoints[0].Network {
+				ep = candidate
+				break
+			}
+		}
+		f.opts[e[0]].Auth.TrustedEndpoints = []Endpoint{ep}
+	}
+	f.start()
+	for _, e := range edges {
+		entry := f.opts[e[0]].Auth.TrustedEndpoints[0]
+		id, err := f.nodes[e[0]].ConnectEndpoint(t.Context(), entry)
+		require.NoError(t, err)
+		require.Equal(t, f.nodes[e[1]].ID(), id)
+		require.Eventually(t, func() bool { return f.nodes[e[1]].preferredSession(f.nodes[e[0]].ID(), true) != nil }, time.Second, time.Millisecond)
+	}
+	a, b := f.nodes[0], f.nodes[2]
+	require.NoError(t, a.ConnectPeer(t.Context(), b.Addresses().IPv6))
+	path, ok := a.PreferredPath(b.ID())
+	require.True(t, ok)
+	require.Equal(t, []PeerID{a.ID(), f.nodes[1].ID(), f.nodes[3].ID(), b.ID()}, path.Circuit)
+	view := f.opts[1].Topology
+	view.Members[0].Transit = false
+	require.NoError(t, f.nodes[1].ApplyTopology(t.Context(), view))
+	require.Eventually(t, func() bool { _, ok := a.PreferredPath(b.ID()); return !ok }, 2*time.Second, time.Millisecond)
+	require.Error(t, a.ConnectPeerID(t.Context(), b.ID()))
+	view.Members[0].Transit = true
+	require.NoError(t, f.nodes[1].ApplyTopology(t.Context(), view))
+	require.NoError(t, a.ConnectPeerID(t.Context(), b.ID()))
+}
+
+func TestAutomaticRoutingAndServiceWithdrawal(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	dst := netip.MustParseAddr("172.30.0.23")
+	lan := netip.MustParsePrefix("172.30.0.0/24")
+	def := netip.MustParsePrefix("0.0.0.0/0")
+	vip := netip.MustParseAddr("10.13.0.200")
+	group := netip.MustParseAddr("239.1.1.1")
+	var revoked atomic.Bool
+	for i := range f.opts {
+		m := f.cfg.Members[i]
+		if i > 0 {
+			p := lan
+			if i == 1 {
+				p = def
+			}
+			m.AnycastIPs = []netip.Addr{vip}
+			m.RoutedPrefixes = []netip.Prefix{p}
+			m.MulticastGroups = []netip.Addr{group}
+			f.opts[i].Auth.Certificates = f.issue(m.IPv4, pki.Scope{AnycastIPs: m.AnycastIPs, RoutedPrefixes: m.RoutedPrefixes})
+		}
+		f.opts[i].Topology = Topology{Network: "lab", Members: []Member{m}, Automatic: true, EnableMulticast: true, EnableBroadcast: true}
+	}
+	site := f.cfg.Members[2].ID
+	f.opts[0].Auth.CheckChain = func(_ context.Context, check ChainCheck) (time.Time, error) {
+		if revoked.Load() && check.Member == site && check.Purpose == ClusterGrant {
+			return time.Time{}, errors.New("site withdrawn")
+		}
+		return time.Time{}, nil
+	}
+	f.opts[0].Topology.AcceptRoutes = []netip.Prefix{lan, def}
+	f.opts[0].Auth.TrustedEndpoints = []Endpoint{f.cfg.Members[1].Endpoints[0], f.cfg.Members[2].Endpoints[0]}
+	f.start()
+	a := f.nodes[0]
+	type delivery struct {
+		peer PeerID
+		dst  netip.Addr
+	}
+	ch := make(chan delivery, 16)
+	var ports []*IPPort
+	for _, node := range f.nodes {
+		port, err := node.OpenIPPort(IPPortOptions{Deliver: func(_ PeerID, b []byte) {
+			ip, _ := parseInnerPacket(b)
+			ch <- delivery{node.ID(), ip.destination}
+		}})
+		require.NoError(t, err)
+		ports = append(ports, port)
+	}
+	send := func(dst netip.Addr) {
+		t.Helper()
+		require.NoError(t, ports[0].WriteIP(PeerID{}, testIPv4(a.Addresses().IPv4, dst, "payload")))
+	}
+	next := func() delivery {
+		t.Helper()
+		select {
+		case d := <-ch:
+			return d
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing packet")
+			return delivery{}
+		}
+	}
+	for i, ep := range f.opts[0].Auth.TrustedEndpoints {
+		_, err := a.ConnectEndpoint(t.Context(), ep)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return len(a.AnycastMembers(vip)) == i+1 }, 2*time.Second, time.Millisecond)
+		if i == 0 {
+			send(vip)
+			require.Equal(t, delivery{f.nodes[1].id, vip}, next())
+		}
+	}
+	send(vip)
+	require.Equal(t, delivery{f.nodes[1].id, vip}, next())
+	send(dst)
+	require.Equal(t, delivery{site, dst}, next())
+	require.NoError(t, ports[2].WriteIP(PeerID{}, testIPv4(dst, a.Addresses().IPv4, "response")))
+	require.Equal(t, a.ID(), next().peer)
+	for _, ip := range []netip.Addr{group, limitedBroadcast} {
+		send(ip)
+		require.ElementsMatch(t, []PeerID{site, f.nodes[1].id}, []PeerID{next().peer, next().peer})
+	}
+	// A reply to a UDP request from the default gateway must use that
+	// gateway even though the site advertises a more specific route.
+	datagram := func(src, dst netip.Addr, sport, dport uint16) []byte {
+		var udp [8]byte
+		binary.BigEndian.PutUint16(udp[:2], sport)
+		binary.BigEndian.PutUint16(udp[2:4], dport)
+		binary.BigEndian.PutUint16(udp[4:6], uint16(len(udp)))
+		b := testIPv4(src, dst, string(udp[:]))
+		b[9] = 17
+		return b
+	}
+	incoming := datagram(dst, a.Addresses().IPv4, 50500, 53)
+	require.NoError(t, ports[1].WriteIP(PeerID{}, incoming))
+	require.Equal(t, a.ID(), next().peer)
+	response := datagram(a.Addresses().IPv4, dst, 53, 50500)
+	require.NoError(t, ports[0].WriteIP(PeerID{}, response))
+	require.Equal(t, delivery{f.nodes[1].id, dst}, next())
+	revoked.Store(true)
+	require.NoError(t, a.Revalidate(t.Context()))
+	send(dst)
+	require.Equal(t, delivery{f.nodes[1].id, dst}, next())
+}
+
+func TestResolveNextHopDuringGatewayLookup(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	site := f.cfg.Members[2].ID
+	lan := netip.MustParsePrefix("172.30.0.0/24")
+	f.cfg.Members[2].RoutedPrefixes = []netip.Prefix{lan}
+	f.opts[2].Auth.Certificates = f.issue(f.ips[2], pki.Scope{RoutedPrefixes: []netip.Prefix{lan}})
+	verifying, resume := make(chan struct{}, 1), make(chan struct{})
+	defer close(resume)
+	f.opts[0].Auth.CheckChain = func(ctx context.Context, c ChainCheck) (time.Time, error) {
+		if c.Member == site && c.Purpose == ClusterGrant {
+			select {
+			case verifying <- struct{}{}:
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return time.Time{}, ctx.Err()
+			case <-resume:
+			}
+		}
+		return time.Time{}, nil
+	}
+	f.startDiscovery(1, -1, 1)
+	client := f.nodes[0]
+	cfg := f.opts[0].Topology
+	cfg.Automatic, cfg.AcceptRoutes = true, []netip.Prefix{lan}
+	require.NoError(t, client.ApplyTopology(t.Context(), cfg))
+	port, err := client.OpenIPPort(IPPortOptions{
+		Deliver: func(PeerID, []byte) {},
+		ResolveNextHop: func(_ netip.Addr, b []byte) (PeerID, error) {
+			if string(b[20:]) == "discover" {
+				return PeerID{}, ErrNextHopRequired
+			}
+			return PeerID{}, ErrPathPolicy
+		},
+	})
+	require.NoError(t, err)
+	defer port.Close()
+	dst := lan.Addr().Next()
+	require.NoError(t, port.WriteIP(PeerID{}, testIPv4(f.ips[0], dst, "discover")))
+	select {
+	case <-verifying:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gateway lookup did not reach grant verification")
+	}
+	require.ErrorIs(t, port.WriteIP(PeerID{}, testIPv4(f.ips[0], dst, "denied")), ErrPathPolicy)
+	require.Equal(t, 1, port.Stats().Queued)
+}

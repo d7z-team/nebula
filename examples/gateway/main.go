@@ -73,7 +73,11 @@ func run() error {
 			return err
 		}
 		for _, lan := range []netip.Prefix{gw.lan4, gw.lan6} {
-			matches, err := nodes[0].RefreshIP(ctx, lan.Addr().Next().Next())
+			dst := lan.Addr().Next().Next()
+			if nodes[0].Cluster().Contains(dst) {
+				return fmt.Errorf("downstream host %s overlaps the mesh address plan", dst)
+			}
+			matches, err := nodes[0].RefreshIP(ctx, dst)
 			if err != nil {
 				return err
 			}

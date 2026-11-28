@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -32,11 +33,14 @@ type endpointDialKey struct {
 var errOutboundEndpointDenied = fmt.Errorf("%w: outbound endpoint denied", ErrPathPolicy)
 
 // ConnectPeer waits for an authenticated path in either direction to the member
-// owning either overlay address, subject to the current path policy.
+// owning either overlay address, discovering an unknown primary through existing neighbors.
 // A canceled context cannot start a new dial. Once started, a dial belongs
 // to the node. Canceling ctx ends only this caller's wait.
 func (n *Node) ConnectPeer(ctx context.Context, address netip.Addr) error {
-	peer, _ := n.LookupPeer(address)
+	peer, err := n.resolvePrimary(ctx, address)
+	if err != nil {
+		return err
+	}
 	return n.connectPeer(ctx, peer, nil)
 }
 
@@ -49,16 +53,27 @@ func (n *Node) ConnectPeerID(ctx context.Context, peer PeerID) error {
 
 // ConnectEndpoint connects to a physical TCP or UDP endpoint and returns the
 // authenticated member on the registered direct path. The peer must be known
-// through topology, TrustedEntrypoints or an authorized introduction.
+// through topology, TrustedEntrypoints or an authorized introduction, unless ep
+// is explicitly listed in Auth.TrustedEndpoints.
 // Concurrent callers share the node's bounded dial. Canceling ctx ends the
 // caller's wait. If AllowOutboundEndpoint denies the endpoint, the returned
 // error matches ErrPathPolicy.
 func (n *Node) ConnectEndpoint(ctx context.Context, ep Endpoint) (PeerID, error) {
-	s, err := n.dialEndpoint(ctx, PeerID{}, ep)
+	s, err := n.dialEndpoint(ctx, PeerID{}, ep, true)
 	if err != nil {
 		return PeerID{}, fmt.Errorf("connect %s %s: %w", ep.Network, ep.Address, err)
 	}
 	return s.peer, nil
+}
+
+// ConnectPeerEndpoint connects to a physical address with the specified TLS peer pin.
+// Its identity must be approved by topology, TrustedEntrypoints or an authorized introduction.
+func (n *Node) ConnectPeerEndpoint(ctx context.Context, peer PeerID, ep Endpoint) error {
+	if peer == (PeerID{}) {
+		return errors.New("peer identity required")
+	}
+	_, err := n.dialEndpoint(ctx, peer, ep, true)
+	return err
 }
 
 func (n *Node) connectPeer(ctx context.Context, peer PeerID, slots chan struct{}) error {
@@ -147,6 +162,10 @@ func (n *Node) startDialLocked(peer PeerID, reserved chan struct{}) *peerAttempt
 		a.err = err
 		if err != nil && n.preferredSessionLocked(n.peers[peer], false, nil) == nil {
 			n.lastConnectError = err.Error()
+			if intro, ok := n.discovered[peer]; ok && n.policy.Load().automatic {
+				intro.retryAfter = time.Now().Add(n.o.DialTimeout)
+				n.discovered[peer] = intro
+			}
 		}
 		delete(n.attempts, peer)
 		close(a.changed)
@@ -248,7 +267,7 @@ func (n *Node) dialCandidates(ctx context.Context, peer PeerID, udp, tcp []Endpo
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			s, err := n.dialEndpoint(ctx, peer, ep)
+			s, err := n.dialEndpoint(ctx, peer, ep, false)
 			if err != nil {
 				s = n.preferredSession(peer, true)
 			}
@@ -299,7 +318,7 @@ func (n *Node) allowOutbound(e Endpoint) bool {
 	return allow == nil || allow(e)
 }
 
-func (n *Node) dialEndpoint(ctx context.Context, peer PeerID, e Endpoint) (*session, error) {
+func (n *Node) dialEndpoint(ctx context.Context, peer PeerID, e Endpoint, nodeOwned bool) (*session, error) {
 	key := endpointDialKey{peer, e}
 	byEndpoint := peer == (PeerID{})
 	for {
@@ -313,7 +332,7 @@ func (n *Node) dialEndpoint(ctx context.Context, peer PeerID, e Endpoint) (*sess
 			n.mu.Unlock()
 			return nil, err
 		}
-		if byEndpoint && !n.policy.Load().physicalEndpoint(e) {
+		if nodeOwned && !n.policy.Load().physicalEndpoint(e) {
 			n.mu.Unlock()
 			return nil, errors.New("invalid physical endpoint")
 		}
@@ -325,7 +344,7 @@ func (n *Node) dialEndpoint(ctx context.Context, peer PeerID, e Endpoint) (*sess
 			n.mu.Unlock()
 			return nil, ErrPathPolicy
 		}
-		if s, _ := n.directEndpointLocked(peer, e); s != nil {
+		if s, _ := n.directEndpointLocked(peer, e, byEndpoint); s != nil {
 			n.mu.Unlock()
 			return s, nil
 		}
@@ -333,7 +352,7 @@ func (n *Node) dialEndpoint(ctx context.Context, peer PeerID, e Endpoint) (*sess
 		if a == nil {
 			a = &endpointAttempt{done: make(chan struct{})}
 			n.directDials[key] = a
-			if !byEndpoint {
+			if !nodeOwned {
 				// A peer dial races transports and cancels the losing candidate.
 				n.mu.Unlock()
 				n.runEndpointDial(ctx, key, a)
@@ -381,6 +400,7 @@ func (n *Node) runEndpointDial(ctx context.Context, key endpointDialKey, a *endp
 func (n *Node) dialTransport(ctx context.Context, peer PeerID, e Endpoint) (*session, error) {
 	ctx, cancel := context.WithTimeout(ctx, n.o.DialTimeout)
 	defer cancel()
+	disclose := peer == (PeerID{}) && slices.Contains(n.o.Auth.TrustedEndpoints, e)
 	if e.Network == "udp" {
 		transport := n.transports[e.Address.Addr().Is6()]
 		if transport == nil {
@@ -391,7 +411,7 @@ func (n *Node) dialTransport(ctx context.Context, peer PeerID, e Endpoint) (*ses
 		if err != nil {
 			return nil, err
 		}
-		return n.attachQUIC(ctx, q, peer, true, snapshot)
+		return n.attachQUIC(ctx, q, peer, true, snapshot, disclose)
 	}
 	network := "tcp4"
 	if e.Address.Addr().Is6() {
@@ -401,5 +421,5 @@ func (n *Node) dialTransport(ctx context.Context, peer PeerID, e Endpoint) (*ses
 	if err != nil {
 		return nil, err
 	}
-	return n.attachTLS(ctx, c, peer, nil, true, nil)
+	return n.attachTLS(ctx, c, peer, nil, true, nil, e.Address)
 }

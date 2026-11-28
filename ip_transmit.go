@@ -111,7 +111,7 @@ func (n *Node) outboundSession(peer PeerID, q *ipQueue, submitting bool) (*sessi
 	if n.modeLocked(peer) == Blocked {
 		return nil, ErrPathPolicy
 	}
-	cfg, paths := n.policy.Load(), n.peers[peer]
+	paths := n.peers[peer]
 	preferred := n.preferredSessionLocked(paths, false, nil)
 	if hold := n.conflicts[peer]; !hold.confirmedAt.IsZero() && (preferred == nil && !hold.selected || !q.bindInstance(hold.keep)) {
 		return nil, ErrInstanceConflict
@@ -127,7 +127,7 @@ func (n *Node) outboundSession(peer PeerID, q *ipQueue, submitting bool) (*sessi
 		return nil, ErrInstanceConflict
 	}
 	s := preferred
-	if !packet.authorizedOn(cfg, s.localIdentity, s.remoteIdentity) {
+	if !packet.authorizedOn(n, s.localIdentity, s.remoteIdentity) {
 		s = n.preferredSessionLocked(paths, false, &packet.innerPacket)
 		if s == nil {
 			return nil, ErrAddressUnauthorized
@@ -159,7 +159,7 @@ func (s *session) checkIPSubmission(ctx context.Context, packet *outboundPacket)
 		}
 		return errNoOutboundPath
 	}
-	if !packet.authorizedOn(n.policy.Load(), s.localIdentity, s.remoteIdentity) {
+	if !packet.authorizedOn(n, s.localIdentity, s.remoteIdentity) {
 		return ErrAddressUnauthorized
 	}
 	return nil

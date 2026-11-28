@@ -37,6 +37,7 @@ linters:
       verbose: true
       exclude-functions:
         - (io.Closer).Close
+        - (*go.etcd.io/bbolt.DB).Close
         - fmt.Fprintf(net/http.ResponseWriter)
         - io.WriteString(net/http.ResponseWriter)
     gocritic:

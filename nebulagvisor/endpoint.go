@@ -3,7 +3,6 @@ package nebulagvisor
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 
 	"gopkg.d7z.net/nebula"
@@ -18,9 +17,9 @@ import (
 
 const (
 	// DefaultMTU is the default link MTU, capped by the node's MaxIPSize.
-	DefaultMTU = 1300
+	DefaultMTU = nebula.DefaultMTU
 	// MinMTU is the minimum MTU for a dual-stack endpoint.
-	MinMTU = 1280
+	MinMTU = nebula.MinMTU
 )
 
 // Options configures the link and its host-managed next hops.
@@ -52,19 +51,13 @@ var _ stack.LinkEndpoint = (*Endpoint)(nil)
 
 // NewEndpoint opens the node's IP port for exclusive use by a gVisor NIC.
 func NewEndpoint(node *nebula.Node, opts Options) (*Endpoint, error) {
-	if node == nil {
-		return nil, errors.New("node is required")
-	}
-	maxMTU := uint32(node.MaxIPSize())
-	if opts.MTU == 0 {
-		opts.MTU = min(DefaultMTU, maxMTU)
-	}
-	if opts.MTU < MinMTU || opts.MTU > maxMTU {
-		return nil, fmt.Errorf("MTU must be between %d and %d", MinMTU, maxMTU)
+	mtu, err := node.LinkMTU(opts.MTU)
+	if err != nil {
+		return nil, err
 	}
 	// channel.Endpoint supplies a headerless dispatcher. TX uses the port's
 	// bounded per-peer queues directly, so the channel needs no TX queue.
-	link := channel.New(0, opts.MTU, "")
+	link := channel.New(0, mtu, "")
 	port, err := node.OpenIPPort(nebula.IPPortOptions{ResolveNextHop: opts.ResolveNextHop, ObserveTransmit: opts.ObserveTransmit, Deliver: func(from nebula.PeerID, ip []byte) {
 		if opts.ObserveReceive != nil {
 			opts.ObserveReceive(from, ip)
@@ -81,7 +74,7 @@ func NewEndpoint(node *nebula.Node, opts Options) (*Endpoint, error) {
 		link.Close()
 		return nil, err
 	}
-	return &Endpoint{networkLink: link, node: node, port: port, maxMTU: maxMTU}, nil
+	return &Endpoint{networkLink: link, node: node, port: port, maxMTU: uint32(node.MaxIPSize())}, nil
 }
 
 func (e *Endpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {

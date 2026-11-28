@@ -456,3 +456,22 @@ func TestConfiguredPhysicalEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustedEndpointThroughTCPForward(t *testing.T) {
+	f := newFixture(t, "", "tcp")
+	entry := Endpoint{"tcp", netip.MustParseAddrPort("192.0.2.10:443")}
+	f.opts[0].Auth.TrustedEndpoints = []Endpoint{entry}
+	f.opts[0].Transport.DialTCP = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, f.cfg.Members[1].Endpoints[0].Address.String())
+	}
+	f.startDiscovery()
+	client := f.nodes[0]
+	_, err := client.ConnectEndpoint(t.Context(), f.cfg.Members[1].Endpoints[0])
+	require.ErrorIs(t, err, ErrPathPolicy)
+	require.ErrorIs(t, client.ConnectPeerEndpoint(t.Context(), f.nodes[1].ID(), entry), ErrPathPolicy)
+	id, err := client.ConnectEndpoint(t.Context(), entry)
+	require.NoError(t, err)
+	require.Equal(t, f.nodes[1].ID(), id)
+	require.False(t, client.EndpointDialNeeded(id, entry))
+	require.True(t, client.EndpointDialNeeded(id, f.cfg.Members[1].Endpoints[0]))
+}

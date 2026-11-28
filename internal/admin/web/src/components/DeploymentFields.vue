@@ -1,0 +1,327 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { NCheckbox, NFormItem, NInput, NSelect } from 'naive-ui'
+import ForwardList from './ForwardList.vue'
+import ValueList from './ValueList.vue'
+import NetworkList from './NetworkList.vue'
+import { issuerChain, options } from '../forms'
+import { networkErrors } from '../network-fields'
+import type { Deployment, Issuer } from '../api'
+
+const props = defineProps<{
+  exporting?: boolean
+  archivedPeers?: string[]
+  initial?: Deployment
+  coverage?: string[] | null
+  issuers: Issuer[]
+  issuer: string
+  primaryAddresses: string[]
+  routes?: string[]
+  vips?: string[]
+}>()
+const initial = props.initial
+const form = reactive({
+  mode: initial?.Interface.Mode || 'netstack',
+  mtu: String(initial?.Interface.MTU || ''),
+  device: initial?.Interface.Name || '',
+  table: String(initial?.Interface.RouteTable || ''),
+  peers: [...(initial?.StaticPeers || [])],
+  rate: String(initial?.BytesPerSecond || ''),
+  relay: initial?.Relay || false,
+  management: initial?.Management || false,
+  accept: [...(initial?.Routes.Accept || [])],
+  routes: [...(initial?.Routes.Advertise || [])],
+  vips: [...(initial?.AnycastIPs || [])],
+  broadcast: initial?.Broadcast || false,
+  multicast: initial?.Multicast.Enabled || false,
+  groups: [...(initial?.Multicast.Groups || [])],
+  extra: [...(props.coverage || [])]
+})
+const ip = computed(() => form.mode !== 'none'),
+  tun = computed(() => form.mode === 'tun')
+const chain = computed(() => issuerChain(props.issuers, props.issuer))
+const extraOptions = computed(() => props.issuers.filter((i) => !chain.value.includes(i)).map((i) => i.ID))
+const extra = computed(() => form.extra.filter((id) => extraOptions.value.includes(id)))
+const cluster = computed(() => props.issuers.find((i) => i.ID === 'cluster'))
+const reserved = computed(() => [...(cluster.value?.Prefixes || []), ...(cluster.value?.Pools || [])])
+const meshForwards = ref<InstanceType<typeof ForwardList>>(),
+  hostForwards = ref<InstanceType<typeof ForwardList>>()
+const hasForwards = computed(() => !!(meshForwards.value?.rules.length || hostForwards.value?.rules.length))
+const modes = computed(() => [
+  { label: '用户态网络栈', value: 'netstack' },
+  { label: '宿主提供的 VPN 接口', value: 'external', disabled: hasForwards.value },
+  { label: 'Linux TUN', value: 'tun', disabled: hasForwards.value },
+  { label: '仅传输', value: 'none', disabled: hasForwards.value }
+])
+function integerError(text: string, min: number, max: number) {
+  if (!text || text === '0') return ''
+  const n = Number(text)
+  return /^\d+$/.test(text) && Number.isSafeInteger(n) && n >= min && n <= max
+    ? ''
+    : '请填写 ' + min + '–' + max + ' 的整数。'
+}
+const subscriptions = computed(() => [...chain.value, ...props.issuers.filter((i) => extra.value.includes(i.ID))])
+const errors = computed(() => ({
+  subscriptions: subscriptions.value.flatMap((ca) => {
+    if (!ca.URL && props.exporting) return [ca.ID + '：请在签发者的吊销清单中设置下载地址。']
+    if (chain.value.includes(ca) && ca.Via === 'mesh') return [ca.ID + '：本机签发链需要宿主可达的下载地址。']
+    return []
+  }),
+  peers: networkErrors(form.peers, 'endpoint', { reserved: reserved.value }),
+  mode: !ip.value && subscriptions.value.some((i) => i.Via === 'mesh') ? '已订阅集群内的 CRL，需要启用 IP 接口。' : '',
+  rate: integerError(form.rate, 0, Number.MAX_SAFE_INTEGER),
+  mtu: ip.value ? integerError(form.mtu, 1280, 65535) : '',
+  device:
+    tun.value &&
+    (new TextEncoder().encode(form.device).length > 15 ||
+      /[\/:% \t\n\x00]/.test(form.device) ||
+      ['.', '..'].includes(form.device))
+      ? '接口名最多 15 字节，不能含空格或 / : %。'
+      : '',
+  table: tun.value
+    ? integerError(form.table, 0, 4294967295) ||
+      ([253, 255].includes(Number(form.table))
+        ? '253 和 255 是保留路由表。'
+        : [0, 254].includes(Number(form.table)) && form.accept.some((r) => r.trim().endsWith('/0'))
+          ? '通过集群使用默认路由时，请指定独立路由表，例如 100。'
+          : '')
+    : '',
+  accept: ip.value
+    ? networkErrors(form.accept, 'prefix', { within: cluster.value?.Routes || [], reserved: reserved.value })
+    : [],
+  routes: ip.value ? networkErrors(form.routes, 'prefix', { within: props.routes }) : [],
+  vips: ip.value
+    ? networkErrors(form.vips, 'address', {
+        within: props.vips?.map((v) => v.trim() + (v.includes(':') ? '/128' : '/32'))
+      })
+    : [],
+  groups: ip.value && form.multicast ? networkErrors(form.groups, 'group') : []
+}))
+const invalid = computed(
+  () => Object.values(errors.value).flat().some(Boolean) || meshForwards.value?.invalid || hostForwards.value?.invalid
+)
+function values() {
+  const Settings: Deployment = {
+    Interface: {
+      Mode: form.mode,
+      MTU: ip.value ? Number(form.mtu) : 0,
+      Name: tun.value ? form.device : '',
+      RouteTable: tun.value ? Number(form.table) : 0
+    },
+    StaticPeers: form.peers.map((p) => p.trim()),
+    Relay: form.relay,
+    Management: form.management,
+    BytesPerSecond: Number(form.rate),
+    Routes: {
+      Advertise: ip.value ? form.routes.map((r) => r.trim()) : [],
+      Accept: ip.value ? form.accept.map((r) => r.trim()) : []
+    },
+    Forwards: { MeshToHost: meshForwards.value?.rules || [], HostToMesh: hostForwards.value?.rules || [] },
+    AnycastIPs: ip.value ? form.vips.map((v) => v.trim()) : [],
+    Broadcast: ip.value && form.broadcast,
+    Multicast: {
+      Enabled: ip.value && form.multicast,
+      Groups: ip.value && form.multicast ? form.groups.map((g) => g.trim()) : []
+    }
+  }
+  return { Settings, ExtraIssuers: extra.value }
+}
+defineExpose({ values, invalid })
+</script>
+<template>
+  <div class="deployment-form">
+    <section>
+      <h3>连接与中继</h3>
+      <NetworkList
+        :inherited="cluster?.DefaultStaticPeers"
+        :archived="archivedPeers"
+        label="节点静态入口"
+        placeholder="192.0.2.10:4242 或 [2001:db8::10]:4242"
+        endpoint
+        v-model="form.peers"
+        :errors="errors.peers"
+      />
+      <NFormItem
+        label="发送与中继的总速率（字节/秒）"
+        :feedback="errors.rate"
+        :validation-status="errors.rate ? 'error' : undefined"
+        :show-feedback="!!errors.rate"
+      >
+        <NInput
+          v-model:value="form.rate"
+          placeholder="不限速"
+          :input-props="{ 'aria-label': '总速率', inputmode: 'numeric' }"
+        />
+      </NFormItem>
+      <NCheckbox v-model:checked="form.relay">允许为其他成员中继</NCheckbox>
+    </section>
+    <section>
+      <h3>网络接口</h3>
+      <div class="grid">
+        <NFormItem
+          label="接口模式"
+          :feedback="errors.mode"
+          :show-feedback="!!errors.mode"
+          :validation-status="errors.mode ? 'error' : undefined"
+        >
+          <NSelect aria-label="接口模式" v-model:value="form.mode" :options="modes" />
+        </NFormItem>
+        <NFormItem
+          v-if="ip"
+          label="MTU（字节）"
+          :show-feedback="!!errors.mtu"
+          :feedback="errors.mtu"
+          :validation-status="errors.mtu ? 'error' : undefined"
+        >
+          <NInput
+            v-model:value="form.mtu"
+            placeholder="默认 1300"
+            :input-props="{ 'aria-label': 'MTU', inputmode: 'numeric' }"
+          />
+        </NFormItem>
+        <NFormItem
+          v-if="tun"
+          label="TUN 接口名称"
+          :show-feedback="!!errors.device"
+          :feedback="errors.device"
+          :validation-status="errors.device ? 'error' : undefined"
+        >
+          <NInput v-model:value="form.device" placeholder="nebula0" :input-props="{ 'aria-label': 'TUN 接口名称' }" />
+        </NFormItem>
+        <NFormItem
+          v-if="tun"
+          label="Linux 路由表"
+          :show-feedback="!!errors.table"
+          :feedback="errors.table"
+          :validation-status="errors.table ? 'error' : undefined"
+        >
+          <NInput
+            v-model:value="form.table"
+            placeholder="主路由表"
+            :input-props="{ 'aria-label': 'Linux 路由表', inputmode: 'numeric' }"
+          />
+        </NFormItem>
+      </div>
+      <small v-if="hasForwards">切换接口模式前，请先删除用户态端口映射。</small>
+    </section>
+    <section v-if="ip">
+      <h3>路由与服务地址</h3>
+      <p>仅需节点之间通过集群 IP 互访时，以下两个网段列表可留空。</p>
+      <div class="route-field">
+        <NetworkList
+          label="本机提供给其他节点的网段"
+          placeholder="192.0.2.0/24"
+          v-model="form.routes"
+          :errors="errors.routes"
+        />
+        <div v-if="routes !== undefined" class="scope-hint">
+          <span>授权范围</span>
+          <ValueList :values="routes" />
+        </div>
+      </div>
+      <div class="route-field">
+        <NetworkList
+          label="接受的远端网段"
+          placeholder="198.51.100.0/24"
+          v-model="form.accept"
+          :errors="errors.accept"
+        />
+        <small>网关：自动发现</small>
+      </div>
+      <NFormItem
+        v-if="vips !== undefined"
+        label="启用任播地址"
+        :feedback="errors.vips.find(Boolean)"
+        :validation-status="errors.vips.some(Boolean) ? 'error' : undefined"
+        :show-feedback="errors.vips.some(Boolean)"
+      >
+        <NSelect
+          multiple
+          clearable
+          filterable
+          aria-label="启用任播地址"
+          :placeholder="vips.length ? '选择已授权的地址' : '此授权没有任播地址'"
+          :disabled="!vips.length && !form.vips.length"
+          v-model:value="form.vips"
+          :options="options(vips)"
+        />
+      </NFormItem>
+      <NetworkList v-else label="启用任播地址" placeholder="192.0.2.80" v-model="form.vips" :errors="errors.vips" />
+      <div class="actions">
+        <NCheckbox v-model:checked="form.broadcast">IPv4 广播</NCheckbox>
+        <NCheckbox v-model:checked="form.multicast">启用组播</NCheckbox>
+      </div>
+      <NetworkList
+        v-if="form.multicast"
+        label="订阅组播地址"
+        placeholder="239.1.2.3 或 ff05::80"
+        v-model="form.groups"
+        :errors="errors.groups"
+      />
+    </section>
+    <section v-show="form.mode === 'netstack'">
+      <h3>用户态端口映射</h3>
+      <ForwardList
+        ref="meshForwards"
+        mesh
+        :initial="initial?.Forwards.MeshToHost"
+        :primary-addresses="primaryAddresses"
+        :vips="form.vips"
+      />
+      <ForwardList
+        ref="hostForwards"
+        :initial="initial?.Forwards.HostToMesh"
+        :primary-addresses="primaryAddresses"
+        :vips="form.vips"
+      />
+    </section>
+    <section>
+      <h3>本机管理与吊销名单</h3>
+      <p v-for="issue in errors.subscriptions" :key="issue" role="alert">{{ issue }}</p>
+      <NCheckbox v-model:checked="form.management">启用本机管理 socket</NCheckbox>
+      <NFormItem v-if="extraOptions.length" label="补充 CRL 签发者" :show-feedback="false">
+        <NSelect
+          multiple
+          filterable
+          clearable
+          :value="extra"
+          @update:value="(v) => (form.extra = v)"
+          aria-label="补充 CRL 签发者"
+          placeholder="按需选择其他签发者"
+          :options="options(extraOptions)"
+        />
+      </NFormItem>
+    </section>
+  </div>
+</template>
+<style scoped>
+.deployment-form,
+.deployment-form > section {
+  display: grid;
+  min-width: 0;
+  gap: var(--field-gap);
+}
+.deployment-form > section + section {
+  padding-top: var(--section-gap);
+  border-top: 1px solid #d8dfd7;
+}
+.deployment-form h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.route-field {
+  display: grid;
+  gap: 4px;
+}
+.scope-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: #64776b;
+  font-size: 0.85rem;
+}
+.deployment-form small {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+</style>

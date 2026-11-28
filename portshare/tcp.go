@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"gopkg.d7z.net/nebula/internal/netlisten"
 	"gopkg.d7z.net/nebula/meshwire"
 )
 
@@ -52,7 +53,7 @@ func newTCP(l net.Listener, alpn string) *TCP {
 	t.workers.Go(func() {
 		slots := make(chan struct{}, maxPending)
 		for {
-			c, err := meshwire.AcceptTCP(l, t.done)
+			c, err := netlisten.AcceptTCP(l, t.done)
 			if err != nil {
 				t.mesh.shutdown(err)
 				t.other.shutdown(err)

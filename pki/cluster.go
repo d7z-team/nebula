@@ -27,6 +27,12 @@ func (c Cluster) MemberPrefixes() (ipv4, ipv6 netip.Prefix) { return c.ipv4, c.i
 // AnycastPools returns a copy of the reserved service address pools.
 func (c Cluster) AnycastPools() []netip.Prefix { return slices.Clone(c.pools) }
 
+// Contains reports whether addr is in a member prefix or anycast pool,
+// including addresses reserved within those ranges.
+func (c Cluster) Contains(addr netip.Addr) bool {
+	return c.Subnet(addr).IsValid() || c.InAnycastPool(addr)
+}
+
 // AllowsRoute reports whether the cluster CA delegates the downstream prefix.
 func (c Cluster) AllowsRoute(p netip.Prefix) bool { return covers(c.routes, p) }
 
@@ -64,8 +70,8 @@ func lastAddress(p netip.Prefix) netip.Addr {
 }
 
 // MemberAddresses yields assignable primaries in a canonical range within a member prefix.
-// The caller reserves a free pair and checks any narrower issuing CA constraints.
-func (c Cluster) MemberAddresses(within netip.Prefix) iter.Seq[netip.Addr] {
+// Additional excluded prefixes may come from site issuers. The caller reserves the addresses.
+func (c Cluster) MemberAddresses(within netip.Prefix, excluded ...netip.Prefix) iter.Seq[netip.Addr] {
 	return func(yield func(netip.Addr) bool) {
 		subnet := c.Subnet(within.Addr())
 		if !subnet.IsValid() || within != within.Masked() || within.Bits() < subnet.Bits() {
@@ -77,7 +83,7 @@ func (c Cluster) MemberAddresses(within netip.Prefix) iter.Seq[netip.Addr] {
 		}
 	addresses:
 		for a := first; within.Contains(a) && a != broadcast; a = a.Next() {
-			for _, ranges := range [][]netip.Prefix{c.pools, c.excluded} {
+			for _, ranges := range [][]netip.Prefix{c.pools, c.excluded, excluded} {
 				for _, p := range ranges {
 					if p.Contains(a) {
 						a = lastAddress(p)
@@ -108,6 +114,13 @@ func (c Cluster) ValidAnycast(a netip.Addr) bool {
 	return c.InAnycastPool(a) && !reservedSubnetAddress(c.Subnet(a), a) && !contains(c.excluded, a)
 }
 
+// ValidPrimary reports whether a single native address is assignable to a member.
+func (c Cluster) ValidPrimary(a netip.Addr) bool {
+	p := c.Subnet(a)
+	return p.IsValid() && a.IsGlobalUnicast() && a.Zone() == "" && !a.Is4In6() &&
+		!reservedSubnetAddress(p, a) && !c.InAnycastPool(a) && !contains(c.excluded, a)
+}
+
 // ValidateMember checks both primary addresses against the CA's allocation rules.
 // The issuer or configuration store is responsible for reserving unique addresses.
 func (c Cluster) ValidateMember(pair Addresses) error {
@@ -115,8 +128,7 @@ func (c Cluster) ValidateMember(pair Addresses) error {
 		return errors.New("one native address per family required")
 	}
 	for _, a := range []netip.Addr{pair.IPv4, pair.IPv6} {
-		p := c.Subnet(a)
-		if !p.IsValid() || !a.IsGlobalUnicast() || a.Is4In6() || reservedSubnetAddress(p, a) || c.InAnycastPool(a) || contains(c.excluded, a) {
+		if !c.ValidPrimary(a) {
 			return fmt.Errorf("invalid primary address %s in cluster %q", a, c.network)
 		}
 	}

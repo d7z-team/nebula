@@ -47,6 +47,11 @@ func NodeOptions(hosts ...Host) ([]nebula.Options, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create demo CA: %w", err)
 	}
+	return NodeOptionsWithIssuers(root, issuer, hosts...)
+}
+
+// NodeOptionsWithIssuers uses the supplied demo authorities for issuance and renewal.
+func NodeOptionsWithIssuers(root, issuer pki.Issuer, hosts ...Host) ([]nebula.Options, error) {
 	options := make([]nebula.Options, len(hosts))
 	for i, host := range hosts {
 		key := host.key
@@ -72,7 +77,7 @@ func NodeOptions(hosts ...Host) ([]nebula.Options, error) {
 			RootCA: root.Chain[0], ClusterCA: issuer.Chain[0],
 			Certificates: nebula.LocalCertificates{Node: tls.Certificate{Certificate: [][]byte{node.Raw}, PrivateKey: key}, Grant: [][]byte{cert.Raw, issuer.Chain[0].Raw}},
 		}
-		o.Topology = nebula.Topology{Network: "demo", Members: make([]nebula.Member, len(hosts))}
+		o.Topology = nebula.Topology{Members: make([]nebula.Member, len(hosts))}
 		for j, h := range hosts {
 			o.Topology.Members[j] = h.Clone()
 		}

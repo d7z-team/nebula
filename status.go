@@ -68,6 +68,26 @@ func (n *Node) Paths() []PathStatus {
 	return out
 }
 
+// PathCounts counts registered direct neighbors, direct paths and relayed paths.
+func (n *Node) PathCounts() (neighbors, direct, relayed int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, peer := range n.peers {
+		before := direct
+		for _, s := range peer.sessions {
+			if s.kind == "relay" {
+				relayed++
+			} else {
+				direct++
+			}
+		}
+		if direct > before {
+			neighbors++
+		}
+	}
+	return
+}
+
 // PreferredPath returns the currently preferred established path for general traffic
 // to peer. It performs no I/O and returns false if no authorized session is usable.
 // On a direct path Peer is the next hop. On a relay path Circuit[1] is the next hop.

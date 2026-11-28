@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 )
 
 // MaxIPPacketSize is the largest inner packet accepted by a node, in bytes.
@@ -29,8 +30,9 @@ type PortStats struct {
 // A nil Err means the local transport accepted the packet. Transport identifies
 // the submission path ("udp", "tcp", or "relay"), including when its receive
 // limit is too small. An attempt that ends while dialing or waiting for
-// bandwidth can report an empty Transport. Use errors.Is on Err to distinguish
-// an unavailable peer, an instance conflict, a path denial, or an unauthorized address.
+// bandwidth can report an empty Transport. Peer is zero if discovery failed.
+// Use errors.Is on Err to distinguish an unavailable peer, an instance conflict,
+// a path denial, or an unauthorized address.
 type TransmitResult struct {
 	Peer                PeerID
 	Source, Destination netip.Addr
@@ -49,7 +51,8 @@ type IPPortOptions struct {
 	Deliver func(from PeerID, packet []byte)
 	// ResolveNextHop chooses a member synchronously for a VIP or downstream
 	// destination when WriteIP has no explicit next hop. The packet is read-only
-	// for the duration of the call. Return a nonzero ID or a routing error.
+	// for the duration of the call. Return ErrNextHopRequired to use automatic
+	// discovery when enabled. Any other error is returned to the writer.
 	ResolveNextHop func(destination netip.Addr, packet []byte) (PeerID, error)
 	// ObserveTransmit receives the result of each dequeued attempt. Stats counts
 	// queue overflow and policy drops while waiting. Keep the callback brief.
@@ -87,12 +90,16 @@ type ipSubmission struct {
 
 // IPPort delivers complete IPv4 and IPv6 packets for one attachment.
 type IPPort struct {
-	node   *Node
-	opts   IPPortOptions
-	mu     sync.Mutex
-	closed bool
-	queues map[PeerID]*ipQueue
-	stats  PortStats
+	node        *Node
+	opts        IPPortOptions
+	mu          sync.Mutex
+	closed      bool
+	pending     map[netip.Addr]*pendingLookup
+	queues      map[PeerID]*ipQueue
+	flows       map[flowKey]flowBinding
+	flowSweep   time.Time
+	lookupUntil map[netip.Addr]time.Time
+	stats       PortStats
 }
 
 // OpenIPPort attaches the sole IP receiver, including before Start.
@@ -114,6 +121,13 @@ func (n *Node) OpenIPPort(opts IPPortOptions) (*IPPort, error) {
 func (p *IPPort) Close() {
 	p.mu.Lock()
 	p.closed = true
+	p.flows = nil
+	p.lookupUntil = nil
+	for addr, q := range p.pending {
+		q.cancel()
+		p.stats.Queued -= len(q.packets)
+		delete(p.pending, addr)
+	}
 	for peer := range p.queues {
 		p.discardQueueLocked(peer, nil)
 	}
@@ -181,8 +195,9 @@ func (p *IPPort) Stats() PortStats {
 }
 
 // WriteIP queues a copy for the specified member. With a zero next hop, primary
-// addresses and groups resolve locally. VIPs and downstream destinations use
-// ResolveNextHop. Group delivery can succeed for a subset when queues fill.
+// addresses are discovered on demand and groups resolve locally. VIPs and
+// downstream destinations use ResolveNextHop or automatic route discovery. Group
+// delivery can succeed for a subset when queues fill.
 // A packet exceeding the selected peer's receive limit reports ErrPacketTooLarge
 // through ObserveTransmit when dequeued.
 func (p *IPPort) WriteIP(via PeerID, b []byte) error {
@@ -193,11 +208,14 @@ func (p *IPPort) WriteIP(via PeerID, b []byte) error {
 	if err != nil {
 		return err
 	}
-	err = p.enqueue(via, ip, b)
+	err = p.enqueue(via, ip, b, p.opts.ResolveNextHop == nil)
 	if err != ErrNextHopRequired || p.opts.ResolveNextHop == nil {
 		return err
 	}
 	via, err = p.opts.ResolveNextHop(ip.destination, b)
+	if errors.Is(err, ErrNextHopRequired) && p.node.policy.Load().automatic {
+		return p.enqueue(PeerID{}, ip, b, true)
+	}
 	if err != nil {
 		return err
 	}
@@ -205,16 +223,12 @@ func (p *IPPort) WriteIP(via PeerID, b []byte) error {
 		return ErrNextHopRequired
 	}
 	// A callback may have installed a new topology or closed this port.
-	return p.enqueue(via, ip, b)
+	return p.enqueue(via, ip, b, false)
 }
 
-func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte) error {
+// checkSourceLocked validates the sending attachment and the current source grant.
+func (p *IPPort) checkSourceLocked(cfg *topologyView, src netip.Addr) error {
 	n := p.node
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	cfg := n.policy.Load()
 	if err := n.state.runningError(); err != nil {
 		return err
 	}
@@ -224,18 +238,57 @@ func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte) error {
 	if !n.memberOf(cfg) {
 		return ErrPathPolicy
 	}
-	if !cfg.allowsAddress(n.id, ip.source, nil) {
+	if !cfg.allowsAddress(n.id, src, nil) {
 		return ErrAddressUnauthorized
+	}
+	return nil
+}
+
+func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte, allowAutomatic bool) error {
+	n := p.node
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cfg := n.policy.Load()
+	if err := p.checkSourceLocked(cfg, ip.source); err != nil {
+		return err
 	}
 	peers, group, err := cfg.groupRecipients(ip.destination)
 	if err != nil {
 		return err
 	}
-	if group && via != (PeerID{}) {
-		return ErrAddressUnauthorized
-	}
-	if !group {
+	if group {
+		if via != (PeerID{}) {
+			return ErrAddressUnauthorized
+		}
+		if cfg.automatic {
+			configured := peers
+			peers = slices.Clone(peers)
+			now := time.Now()
+			for id, intro := range n.discovered {
+				if _, known := slices.BinarySearchFunc(configured, id, comparePeer); !known && intro.subscribesToGroup(ip.destination, n.modes[id], now) {
+					peers = append(peers, id)
+				}
+			}
+		}
+	} else {
 		peer, err := n.unicastNextHopLocked(via, ip.destination)
+		if via == (PeerID{}) {
+			if err == ErrNextHopRequired && !allowAutomatic {
+				// The host resolves this packet even if a lookup is in flight.
+				return err
+			}
+			if p.pending[ip.destination] != nil || err == ErrPeerUnavailable && cfg.cluster.ValidPrimary(ip.destination) {
+				return p.queueForDiscoveryLocked(cfg, ip, b)
+			}
+			if err == ErrNextHopRequired {
+				peer, err = p.resolveGatewayLocked(ip, b, false)
+				if err == ErrPeerUnavailable {
+					return p.queueForDiscoveryLocked(cfg, ip, b)
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -247,29 +300,22 @@ func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte) error {
 		if peer == n.id {
 			continue
 		}
-		if n.modeLocked(peer) == Blocked || !n.ready(cfg) && n.preferredSessionLocked(n.peers[peer], false, &ip) == nil {
+		q, err := p.peerQueueLocked(cfg, peer, ip)
+		switch err {
+		case ErrPathPolicy:
 			denied = true
 			continue
-		}
-		instance, suspended := p.reconcileQueueLocked(peer)
-		if suspended {
+		case ErrInstanceConflict:
 			conflict = true
 			continue
-		}
-		q := p.queues[peer]
-		if p.stats.Queued >= maxPortQueue || q == nil && len(p.queues) >= maxPortQueue || q != nil && len(q.packets) >= maxTargetQueue {
+		case ErrQueueFull:
 			p.stats.RejectedOutbound++
-			p.stats.LastDrop = ErrQueueFull.Error()
+			p.stats.LastDrop = err.Error()
 			full = true
 			continue
 		}
 		if packet == nil {
 			packet = &outboundPacket{innerPacket: ip, data: slices.Clone(b)}
-		}
-		if q == nil {
-			q = &ipQueue{instance: instance}
-			p.queues[peer] = q
-			n.wg.Go(func() { p.drain(peer, q) })
 		}
 		q.packets = append(q.packets, packet)
 		p.stats.Queued++
@@ -290,17 +336,40 @@ func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte) error {
 	}
 }
 
+// peerQueueLocked admits a packet to the same per-peer queue for direct writes
+// and completed address lookups. The caller holds both port and node locks.
+func (p *IPPort) peerQueueLocked(cfg *topologyView, peer PeerID, ip innerPacket) (*ipQueue, error) {
+	n := p.node
+	if n.modeLocked(peer) == Blocked || !n.ready(cfg) && n.preferredSessionLocked(n.peers[peer], false, &ip) == nil {
+		return nil, ErrPathPolicy
+	}
+	instance, suspended := p.reconcileQueueLocked(peer)
+	if suspended {
+		return nil, ErrInstanceConflict
+	}
+	q := p.queues[peer]
+	if p.stats.Queued >= maxPortQueue || q == nil && len(p.queues) >= maxPortQueue || q != nil && len(q.packets) >= maxTargetQueue {
+		return nil, ErrQueueFull
+	}
+	if q == nil {
+		q = &ipQueue{instance: instance}
+		p.queues[peer] = q
+		n.wg.Go(func() { p.drain(peer, q) })
+	}
+	return q, nil
+}
+
 func (n *Node) receiveIP(s *session, b []byte) {
 	ip, err := parseInnerPacket(b)
 	n.mu.Lock()
 	port := n.port
-	cfg := n.policy.Load()
 	if len(b) > n.o.MaxIPSize {
 		err = ErrPacketTooLarge
 	}
-	if err == nil && (!n.usableLocked(s) || !ip.authorizedOn(cfg, s.remoteIdentity, s.localIdentity)) {
+	if err == nil && (!n.usableLocked(s) || !ip.authorizedOn(n, s.remoteIdentity, s.localIdentity)) {
 		err = ErrAddressUnauthorized
 	}
+	pinReply := err == nil && ip.source != s.remoteIdentity.IPv4 && ip.source != s.remoteIdentity.IPv6 && n.importsAddressLocked(s.peer, ip.source)
 	n.mu.Unlock()
 	if port == nil {
 		return
@@ -311,31 +380,42 @@ func (n *Node) receiveIP(s *session, b []byte) {
 		} else {
 			// A host callback may revalidate the node before returning.
 			n.mu.Lock()
-			if current := n.policy.Load(); !n.usableLocked(s) || current != cfg && !ip.authorizedOn(current, s.remoteIdentity, s.localIdentity) {
+			if !n.usableLocked(s) || !ip.authorizedOn(n, s.remoteIdentity, s.localIdentity) {
 				err = ErrAddressUnauthorized
 			}
 			n.mu.Unlock()
 		}
 	}
-	if port.recordInbound(len(b), err) {
-		port.opts.Deliver(s.peer, b)
+	if err != nil {
+		port.rejectInbound(err)
+		return
 	}
+	port.mu.Lock()
+	if port.closed {
+		port.mu.Unlock()
+		return
+	}
+	if pinReply {
+		key := packetFlow(ip, b)
+		key.source, key.destination = key.destination, key.source
+		key.ports = key.ports>>16 | key.ports<<16
+		now := time.Now()
+		// Preserve an active binding when another gateway sends the same flow.
+		if pin := port.flows[key]; pin.peer == s.peer || !now.Before(pin.until) {
+			port.rememberFlowLocked(key, s.peer, now)
+		}
+	}
+	port.stats.ReceivedPackets++
+	port.stats.ReceivedBytes += uint64(len(b))
+	port.mu.Unlock()
+	port.opts.Deliver(s.peer, b)
 }
 
-// recordInbound accounts for a complete packet or a rejected frame header.
-// It reports whether the packet should be delivered to this attachment.
-func (p *IPPort) recordInbound(size int, err error) bool {
+func (p *IPPort) rejectInbound(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
-		return false
-	}
-	if err != nil {
+	if !p.closed {
 		p.stats.RejectedInbound++
 		p.stats.LastDrop = err.Error()
-		return false
 	}
-	p.stats.ReceivedPackets++
-	p.stats.ReceivedBytes += uint64(size)
-	return true
 }

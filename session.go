@@ -84,6 +84,7 @@ func (s *qStream) Close() error {
 }
 
 type session struct {
+	discloseToEndpoint            bool // Explicit permission for this outbound TLS connection.
 	acknowledgedIntro             atomic.Int64
 	localGrant, remoteGrant       []*x509.Certificate
 	localNode                     *x509.Certificate
@@ -98,6 +99,7 @@ type session struct {
 	localIdentity, remoteIdentity pki.Identity
 	remoteIPLimit                 int
 	localEndpoint                 netip.AddrPort
+	forwardedContact              netip.AddrPort // Configured TCP contact when the host dialer remaps it.
 	kind                          string
 	endpoint                      netip.AddrPort
 	path                          []PeerID
@@ -126,6 +128,13 @@ func (s *session) remoteEndpoint() netip.AddrPort {
 		return addrPort(s.q.RemoteAddr())
 	}
 	return s.endpoint
+}
+
+func (s *session) contactEndpoint() netip.AddrPort {
+	if s.forwardedContact.IsValid() {
+		return s.forwardedContact
+	}
+	return s.remoteEndpoint()
 }
 
 func (s *session) open(ctx context.Context) (net.Conn, error) {
@@ -159,13 +168,13 @@ func (s *session) close() {
 	}
 }
 
-func (n *Node) attachQUIC(parent context.Context, q *quic.Conn, peer PeerID, outgoing bool, snapshot *credentials) (*session, error) {
+func (n *Node) attachQUIC(parent context.Context, q *quic.Conn, peer PeerID, outgoing bool, snapshot *credentials, discloseToEndpoint bool) (*session, error) {
 	st := q.ConnectionState()
 	if !st.SupportsDatagrams.Local || !st.SupportsDatagrams.Remote {
 		q.CloseWithError(1, "datagrams required")
 		return nil, ErrPathPolicy
 	}
-	s := &session{n: n, q: q, kind: "udp", endpoint: addrPort(q.RemoteAddr()), state: st.TLS, outgoing: outgoing, peer: peer}
+	s := &session{n: n, discloseToEndpoint: discloseToEndpoint, q: q, kind: "udp", endpoint: addrPort(q.RemoteAddr()), state: st.TLS, outgoing: outgoing, peer: peer}
 	ctx, cancel := context.WithTimeout(parent, n.o.DialTimeout)
 	defer cancel()
 	var stream *quic.Stream
@@ -205,7 +214,7 @@ func (n *Node) exchangeDeadline(ctx context.Context) time.Time {
 	return deadline
 }
 
-func (n *Node) attachTLS(ctx context.Context, raw net.Conn, peer PeerID, path []PeerID, out bool, lease *circuitLease) (*session, error) {
+func (n *Node) attachTLS(ctx context.Context, raw net.Conn, peer PeerID, path []PeerID, out bool, lease *circuitLease, dialAddress netip.AddrPort) (*session, error) {
 	if err := raw.SetDeadline(n.exchangeDeadline(ctx)); err != nil {
 		raw.Close()
 		return nil, err
@@ -225,6 +234,12 @@ func (n *Node) attachTLS(ctx context.Context, raw net.Conn, peer PeerID, path []
 		return nil, err
 	}
 	s := &session{n: n, kind: "tcp", state: t.ConnectionState(), endpoint: addrPort(raw.RemoteAddr()), path: path, peer: peer, outgoing: out, lease: lease}
+	if dialAddress.IsValid() {
+		s.discloseToEndpoint = peer == (PeerID{}) && slices.Contains(n.o.Auth.TrustedEndpoints, Endpoint{"tcp", dialAddress})
+		if dialAddress != s.endpoint {
+			s.forwardedContact = dialAddress
+		}
+	}
 	s.localEndpoint = addrPort(raw.LocalAddr())
 	err := s.exchangeGrants(ctx, t, snapshot)
 	if err == nil {
@@ -297,6 +312,10 @@ func (n *Node) register(s *session) (*session, error) {
 	s.registeredAt = time.Now()
 	s.lastAlive = s.registeredAt
 	s.lastProbe = s.registeredAt
+	if intro, ok := n.discovered[s.peer]; ok && !intro.retryAfter.IsZero() {
+		intro.retryAfter = time.Time{}
+		n.discovered[s.peer] = intro
+	}
 	paths := n.peers[s.peer]
 	firstPath := paths == nil
 	if firstPath {
@@ -305,12 +324,12 @@ func (n *Node) register(s *session) (*session, error) {
 	}
 	var replaced, standby *session
 	sameFamily := 0
-	remote := s.remoteEndpoint()
+	remote := s.contactEndpoint()
 	for _, old := range paths.sessions {
 		if old.kind != s.kind || old.outgoing != s.outgoing || !slices.Equal(old.path, s.path) || old.closed.Load() || !n.sessionAllowedLocked(old) {
 			continue
 		}
-		previous := old.remoteEndpoint()
+		previous := old.contactEndpoint()
 		if s.kind == "relay" || s.outgoing && previous == remote {
 			n.mu.Unlock()
 			s.close()
@@ -489,7 +508,7 @@ func (n *Node) handleStream(s *session, c net.Conn) {
 					port := n.port
 					n.mu.Unlock()
 					if port != nil {
-						port.recordInbound(0, ErrPacketTooLarge)
+						port.rejectInbound(ErrPacketTooLarge)
 					}
 				}
 				return

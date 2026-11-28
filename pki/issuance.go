@@ -49,17 +49,65 @@ func (ca Issuer) authority(at time.Time) (*x509.Certificate, error) {
 	if len(ca.Chain) == 0 || ca.Chain[0] == nil || !MatchesKey(ca.Signer, ca.Chain[0]) {
 		return nil, errors.New("issuer key mismatch")
 	}
-	for i, c := range ca.Chain {
+	return validatePath(ca.Chain, at)
+}
+
+func validatePath(chain []*x509.Certificate, at time.Time) (*x509.Certificate, error) {
+	if len(chain) == 0 {
+		return nil, errors.New("empty issuer chain")
+	}
+	for i, c := range chain {
 		if c == nil || !c.IsCA || !c.BasicConstraintsValid || c.KeyUsage&x509.KeyUsageCertSign == 0 || at.Before(c.NotBefore) || !at.Before(c.NotAfter) || ((c.MaxPathLenZero || c.MaxPathLen > 0) && i > c.MaxPathLen) {
 			return nil, errors.New("invalid issuer path or validity")
 		}
 		if i > 0 {
-			if err := ca.Chain[i-1].CheckSignatureFrom(c); err != nil {
+			if err := chain[i-1].CheckSignatureFrom(c); err != nil {
 				return nil, err
 			}
 		}
 	}
-	return ca.Chain[0], nil
+	return chain[0], nil
+}
+
+// Validate checks a signing key and its complete delegation path to an ordinary root.
+// Chain must be ordered from the issuing CA to the caller's trusted root.
+func (ca Issuer) Validate(at time.Time) error {
+	if len(ca.Chain) == 0 || ca.Chain[0] == nil || !MatchesKey(ca.Signer, ca.Chain[0]) {
+		return errors.New("issuer key mismatch")
+	}
+	return ValidateIssuerChain(ca.Chain, at)
+}
+
+// ValidateIssuerChain verifies a public delegation path ending at the trusted root.
+func ValidateIssuerChain(chain []*x509.Certificate, at time.Time) error {
+	leaf, err := validatePath(chain, at)
+	if err != nil {
+		return err
+	}
+	root := chain[len(chain)-1]
+	if err = ValidateRoot(root); err != nil {
+		return err
+	}
+	if len(chain) == 1 {
+		return nil
+	}
+	cluster, err := checkDelegation(nil, chain)
+	if err != nil {
+		return err
+	}
+	if cluster != chain[len(chain)-2] {
+		return errors.New("expected cluster CA directly below root")
+	}
+	if _, err = ReadClusterCA(cluster); err != nil {
+		return err
+	}
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(root)
+	for _, cert := range chain[1 : len(chain)-1] {
+		intermediates.AddCert(cert)
+	}
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	return err
 }
 
 func signCertificate(template, issuer *x509.Certificate, subjectKey crypto.PublicKey, signer crypto.Signer) (*x509.Certificate, error) {

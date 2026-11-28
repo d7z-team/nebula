@@ -1,5 +1,5 @@
-// Command nebula-pki manages keys, certificate requests and X.509 certificates offline.
-package main
+// Package pki manages keys, certificate requests and X.509 certificates offline.
+package pki
 
 import (
 	"bytes"
@@ -19,13 +19,6 @@ import (
 
 	"gopkg.d7z.net/nebula/pki"
 )
-
-func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
 
 func input(path string, in io.Reader) ([]byte, error) {
 	if path != "-" {
@@ -76,8 +69,9 @@ func readChain(path string) ([]*x509.Certificate, error) {
 	return pki.ParseCertificatesPEM(b)
 }
 
-func run(args []string, in io.Reader, out, diagnostics io.Writer) error {
-	const usage = "usage: nebula-pki {keygen|root|request|issue|inspect|verify} [flags]"
+// Run executes an offline PKI command.
+func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
+	const usage = "usage: nebula pki {keygen|root|request|issue|inspect|verify} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -109,7 +103,7 @@ func run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		fs.StringVar(&name, "name", "", "approved subject common name")
 		fs.StringVar(&approved, "approved-key", "", "approved SHA-256 SPKI in hex")
 		fs.Func("anycast-ips", "exact service addresses for a leaf", listFlag(&scope.AnycastIPs, netip.ParseAddr))
-		fs.StringVar(&scope.Network, "network", "", "mesh network")
+		fs.StringVar(&scope.Network, "network", "", "network name for a new cluster CA")
 		fs.BoolVar(&scope.Cluster, "cluster", false, "define the cluster address plan on this CA")
 		fs.Func("routes", "routed traffic a leaf may carry or a CA may delegate (including /0)", listFlag(&scope.RoutedPrefixes, netip.ParsePrefix))
 		fs.Func("anycast-pools", "delegated service prefixes for a CA", listFlag(&scope.AnycastPools, netip.ParsePrefix))
@@ -163,9 +157,6 @@ func run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	var label string
 	profile.Subject = pkix.Name{CommonName: name}
 	profile.NotBefore, profile.NotAfter = now, now.AddDate(0, 0, days)
-	if scope.Network != "" || scope.Cluster || len(scope.RoutedPrefixes)+len(scope.AnycastPools)+len(scope.AnycastIPs) != 0 {
-		profile.Scope = &scope
-	}
 	var err error
 	switch op {
 	case "keygen":
@@ -202,6 +193,27 @@ func run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		chain, e := readChain(caFile)
 		if e != nil {
 			return e
+		}
+		if scope.Cluster && role != "ca" || scope.Network != "" && !scope.Cluster {
+			return errors.New("-cluster and -network apply to a new cluster CA")
+		}
+		if (role == "ca" || role == "grant") && !scope.Cluster {
+			for _, cert := range chain {
+				parent, present, err := pki.CertificateScope(cert)
+				if err != nil {
+					return err
+				}
+				if present {
+					scope.Network = parent.Network
+					break
+				}
+			}
+			if scope.Network == "" {
+				return errors.New("expected a cluster CA in the issuer chain")
+			}
+		}
+		if role != "node" || len(scope.RoutedPrefixes)+len(scope.AnycastPools)+len(scope.AnycastIPs) != 0 {
+			profile.Scope = &scope
 		}
 		k, e := readKey(caKey)
 		if e != nil {
@@ -331,9 +343,6 @@ func issueCertificate(ca pki.Issuer, request []byte, profile pki.CAProfile, addr
 	case "grant":
 		if len(profile.PermittedIPs) > 0 {
 			return nil, errors.New("-permit-ips requires a CA")
-		}
-		if profile.Scope == nil {
-			return nil, errors.New("-network is required for a grant")
 		}
 		return ca.IssueGrant(csr, pki.Enrollment{
 			Name: profile.Subject.CommonName, IPv4: addr.IPv4, IPv6: addr.IPv6, Scope: *profile.Scope,

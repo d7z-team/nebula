@@ -1,0 +1,409 @@
+package admin
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/nebula/service"
+	"gopkg.d7z.net/nebula/service/localapi"
+
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
+	"go.yaml.in/yaml/v3"
+)
+
+func panelRequest(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "http://localhost/api/"+path, strings.NewReader(body))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+type workspaceTest struct {
+	*testing.T
+	db  *bolt.DB
+	api http.Handler
+}
+
+func testWorkspace(t *testing.T) workspaceTest {
+	t.Helper()
+	db, e := openWorkspace(filepath.Join(t.TempDir(), "signer"))
+	require.NoError(t, e)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	return workspaceTest{t, db, handler(db, "localhost")}
+}
+
+func (w workspaceTest) call(method, path string, input any, status int) []byte {
+	w.Helper()
+	body, e := json.Marshal(input)
+	require.NoError(w.T, e)
+	return w.request(method, path, string(body), status)
+}
+
+func (w workspaceTest) request(method, path, body string, status int) []byte {
+	w.Helper()
+	r := panelRequest(w.api, method, path, body)
+	if r.Code != status {
+		var detail string
+		if r.Code >= 400 {
+			detail = r.Body.String()
+		}
+		w.Fatalf("%s %s: got HTTP %d, want %d. %s", method, path, r.Code, status, detail)
+	}
+	return r.Body.Bytes()
+}
+
+func (w workspaceTest) view() inventory {
+	w.Helper()
+	var v inventory
+	require.NoError(w.T, json.Unmarshal(w.call("GET", "workspace", nil, 200), &v))
+	return v
+}
+
+func (w workspaceTest) details(peer string) memberDetails {
+	w.Helper()
+	var details memberDetails
+	require.NoError(w.T, json.Unmarshal(w.call("GET", "members/"+peer, nil, 200), &details))
+	return details
+}
+
+func (w workspaceTest) decision(d decision, status int) withdrawal {
+	w.Helper()
+	var result withdrawal
+	require.NoError(w.T, json.Unmarshal(w.call("POST", "decisions", d, status), &result))
+	return result
+}
+
+func (w workspaceTest) setCRLURL(id string) {
+	w.Helper()
+	w.call("PUT", "issuers/"+id+"/source", map[string]string{"URL": "https://pki.example/" + id + ".crl"}, 204)
+}
+
+func (w workspaceTest) seed() {
+	w.Helper()
+	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
+	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}, Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Pools: []netip.Prefix{netip.MustParsePrefix("10.13.0.192/27")}}, 201)
+	w.setCRLURL("root")
+	w.setCRLURL("cluster")
+}
+
+func unzip(t *testing.T, data []byte) map[string][]byte {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	require.NoError(t, err)
+	files := map[string][]byte{}
+	for _, f := range archive.File {
+		r, err := f.Open()
+		require.NoError(t, err)
+		files[f.Name], err = io.ReadAll(r)
+		require.NoError(t, err)
+		require.NoError(t, r.Close())
+		require.Equal(t, os.FileMode(0o600), f.Mode().Perm())
+	}
+	return files
+}
+
+func TestSignedDeploymentLifecycle(t *testing.T) {
+	w := testWorkspace(t)
+	db, h := w.db, w.api
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "run", "n.sock")
+	for _, body := range []string{`{"ID":"root"}`, `{"ID":"cluster","Parent":"root","Network":"lab","Prefixes":["10.13.0.0/24","fd13::/64"],"Routes":["192.0.2.0/24"]}`, `{"ID":"site","Parent":"cluster","Prefixes":["10.13.0.32/28","fd13::20/124"]}`} {
+		w.request("POST", "issuers", body, 201)
+	}
+	distribution := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list := panelRequest(h, "GET", "issuers"+r.URL.Path+"/list.crl", "")
+		w.WriteHeader(list.Code)
+		_, _ = w.Write(list.Body.Bytes())
+	}))
+	defer distribution.Close()
+	missing := w.request("POST", "members", `{"Generate":true,"Name":"edge","Issuer":"site"}`, 400)
+	require.Contains(t, string(missing), "site: configure the CRL download URL")
+	for _, id := range []string{"site", "cluster", "root"} {
+		w.request("PUT", "issuers/"+id+"/source", fmt.Sprintf(`{"URL":%q}`, distribution.URL+"/"+id), 204)
+	}
+	w.request("POST", "members", `{"Generate":true,"Name":"edge","Settings":{"Interface":{"Mode":"tun","Name":"wrong/name"}}}`, 400)
+	in := memberInput{Name: "edge", Issuer: "site", Generate: true}
+	in.Settings.Interface.MTU = 1400
+	in.Settings.BytesPerSecond = 300000
+	in.Settings.Broadcast = true
+	in.Settings.Multicast.Enabled = true
+	in.Settings.Multicast.Groups = []netip.Addr{netip.MustParseAddr("ff05::80")}
+	in.Settings.Routes.Accept = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	in.Settings.Forwards.MeshToHost = []deploycfg.Forward{{Protocol: "tcp", Listen: ":8443", Target: "127.0.0.1:443"}}
+	in.Settings.Forwards.HostToMesh = []deploycfg.Forward{{Protocol: "udp", Listen: "127.0.0.1:0", Target: "[fd13::1]:53"}}
+	files := unzip(t, w.call("POST", "members", in, 200))
+	var settings deploycfg.Deployment
+	require.NoError(t, yaml.Unmarshal(files["node.yml"], &settings))
+	require.Equal(t, in.Settings, settings)
+	require.ElementsMatch(t, []string{"node.yml", "pki/node.pem", "pki/node.key", "pki/grant.pem", "pki/root.pem"}, slices.Collect(maps.Keys(files)))
+	for name, data := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	}
+	path := filepath.Join(dir, "node.yml")
+	config := []byte(string(files["node.yml"]) + "transport:\n  listen:\n    udp:\n      - 127.0.0.1:0\n")
+	require.NoError(t, os.WriteFile(path, config, 0o600))
+	require.NoError(t, service.Check(t.Context(), path, service.Options{}))
+	var view inventory
+	require.NoError(t, json.Unmarshal(w.request("GET", "workspace", "", 200), &view))
+	require.Len(t, view.Members, 1)
+	m := view.Members[0]
+	require.Equal(t, "10.13.0.32", m.Addresses.IPv4.String())
+	require.Equal(t, "fd13::20", m.Addresses.IPv6.String())
+	site, err := pki.ParseCertificatesPEM(files["pki/grant.pem"])
+	require.NoError(t, err)
+	for _, leaf := range []struct{ issuer, serial string }{
+		{"root", m.Identity.Serial}, {"site", m.Grant.Serial}, {"cluster", site[1].SerialNumber.String()},
+	} {
+		t.Run("revoked by "+leaf.issuer, func(t *testing.T) {
+			tx, err := db.Begin(true)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, tx.Rollback()) }()
+			_, err = publishCRL(tx, leaf.issuer, leaf.serial)
+			require.NoError(t, err)
+			_, err = enroll(tx, memberInput{}, m.Peer, "grant")
+			require.ErrorContains(t, err, "issuer "+leaf.issuer+" revoked serial "+leaf.serial)
+		})
+	}
+	w.request("POST", "members/"+m.Peer+"/grant", `{"IPv4":"10.13.0.33","IPv6":"fd13::21"}`, 204)
+	renewed := unzip(t, w.request("GET", "members/"+m.Peer+"/bundle", "", 200))
+	require.NotContains(t, renewed, "pki/node.key")
+	chain, err := pki.ParseCertificatesPEM(renewed["pki/grant.pem"])
+	require.NoError(t, err)
+	identity, err := pki.ReadIdentity(chain[0])
+	require.NoError(t, err)
+	require.Equal(t, m.Addresses, identity.Addresses)
+	require.Equal(t, m.Peer, identity.ID.String())
+	if runtime.GOOS != "linux" {
+		return
+	}
+
+	ctx := t.Context()
+	svc, err := service.Start(ctx, path, service.Options{SocketPath: socket})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, svc.Close()) }()
+	client := localapi.Client{SocketPath: socket}
+	_, err = client.SetRelayDraining(ctx, true)
+	require.NoError(t, err)
+	live, err := client.Status(ctx, netip.Addr{})
+	require.NoError(t, err)
+	direct, err := svc.Status(ctx, netip.Addr{})
+	require.NoError(t, err)
+	require.Equal(t, live.Node.Peer, direct.Node.Peer)
+	require.Len(t, live.Forwards, 3)
+	require.Equal(t, live.Forwards, direct.Forwards)
+	direct.Forwards[0] = localapi.ForwardStatus{}
+	again, err := svc.Status(ctx, netip.Addr{})
+	require.NoError(t, err)
+	require.Equal(t, live.Forwards, again.Forwards)
+	require.True(t, live.Node.Ready)
+	require.True(t, live.Relay.Draining)
+	require.Len(t, live.CRLs, 3)
+	paths, err := client.Paths(ctx)
+	require.NoError(t, err)
+	require.Empty(t, paths)
+	// A partial deployment keeps the active pair, then a complete retry installs both leaves.
+	grantFile := filepath.Join(dir, "pki", "grant.pem")
+	require.NoError(t, os.WriteFile(grantFile, []byte("incomplete"), 0o600))
+	partial, err := client.Reload(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, partial.Failed)
+	require.NoError(t, os.WriteFile(grantFile, renewed["pki/grant.pem"], 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pki/node.pem"), renewed["pki/node.pem"], 0o600))
+	report, err := client.Reload(ctx)
+	require.NoError(t, err)
+	require.Contains(t, report.Applied, "credentials")
+	live, err = client.Status(ctx, netip.Addr{})
+	require.NoError(t, err)
+	require.True(t, live.Node.Ready)
+	require.Equal(t, m.Peer, live.Node.Peer.String())
+	require.Equal(t, m.Identity.Serial, live.Node.NodeSerial)
+	require.NotEqual(t, m.Grant.Serial, live.Node.GrantSerial)
+	require.Eventually(t, func() bool {
+		status, err := client.Status(ctx, netip.Addr{})
+		require.NoError(t, err)
+		return !slices.ContainsFunc(status.CRLs, func(src localapi.CRLStatus) bool { return src.Pending })
+	}, 5*time.Second, 10*time.Millisecond)
+	w.request("POST", "issuers/site/crl", `{"Serial":"`+live.Node.GrantSerial+`"}`, 204)
+	_, err = client.Reload(ctx)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		current, err := client.Status(ctx, netip.Addr{})
+		require.NoError(t, err)
+		return !current.Node.Ready
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestWorkspaceAllocationAndTakeover(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "workspace")
+	db, err := openWorkspace(dir)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = openWorkspace(dir)
+	require.Error(t, err)
+	h := handler(db, "localhost")
+	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"root"}`).Code)
+	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"cluster","Parent":"root","Network":"test","Prefixes":["10.0.0.0/28","fd00::/124"]}`).Code)
+	for _, id := range []string{"root", "cluster"} {
+		require.Equal(t, 204, panelRequest(h, "PUT", "issuers/"+id+"/source", fmt.Sprintf(`{"URL":"https://pki.example/%s.crl"}`, id)).Code)
+	}
+	const count = 8
+	var wg sync.WaitGroup
+	codes := make(chan int, count)
+	for range count {
+		wg.Go(func() { codes <- panelRequest(h, "POST", "members", `{"Generate":true,"Name":"worker"}`).Code })
+	}
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		require.Equal(t, 200, code)
+	}
+	var first inventory
+	require.NoError(t, json.Unmarshal(panelRequest(h, "GET", "workspace", "").Body.Bytes(), &first))
+	require.Len(t, first.Members, count)
+	claimed := make(map[netip.Addr]bool)
+	for _, m := range first.Members {
+		require.False(t, claimed[m.Addresses.IPv4])
+		require.False(t, claimed[m.Addresses.IPv6])
+		claimed[m.Addresses.IPv4] = true
+		claimed[m.Addresses.IPv6] = true
+	}
+	m := first.Members[0]
+	require.Equal(t, 204, panelRequest(h, "POST", "issuers/cluster/crl", `{"Serial":"`+m.Grant.Serial+`"}`).Code)
+	require.NoError(t, db.Close())
+	db, err = openWorkspace(dir)
+	require.NoError(t, err)
+	defer db.Close()
+	source := workspaceTest{t, db, handler(db, "localhost")}
+	reopened := source.view()
+	require.Len(t, reopened.Members, count)
+	require.Equal(t, m.Peer, reopened.Members[0].Peer)
+	require.Equal(t, m.Addresses, reopened.Members[0].Addresses)
+	require.Equal(t, "revoked", reopened.Members[0].Grant.State)
+	takeover := testWorkspace(t)
+	for _, id := range []string{"root", "cluster"} {
+		var in authorityInput
+		require.NoError(t, db.View(func(tx *bolt.Tx) error {
+			a, err := read[authority](tx, authorities, id)
+			if err != nil {
+				return err
+			}
+			in = authorityInput{
+				ID: id, Parent: a.Parent, Certificate: string(certificatePEM(a.Cert)),
+				Key: string(tx.Bucket([]byte(signers)).Get([]byte(id))),
+				CRL: string(pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: a.CRL})),
+			}
+			return nil
+		}))
+		takeover.call("POST", "issuers", in, 201)
+		takeover.setCRLURL(id)
+	}
+	importMember := func(m memberSummary, status int) []byte {
+		t.Helper()
+		files := unzip(t, source.call("GET", "members/"+m.Peer+"/bundle", nil, 200))
+		return takeover.call("POST", "members", memberInput{Name: m.Name, NodePEM: string(files["pki/node.pem"]), GrantPEM: string(files["pki/grant.pem"])}, status)
+	}
+	importMember(first.Members[1], 200)
+	signer, err := pki.GenerateKey("ed25519")
+	require.NoError(t, err)
+	csr, err := pki.CreateCSR(signer, pkix.Name{CommonName: "csr-member"})
+	require.NoError(t, err)
+	peer, err := pki.NewPeerID(signer.Public())
+	require.NoError(t, err)
+	in := memberInput{Name: "csr-member", CSR: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr.Raw})), Fingerprint: peer.String(), IPv4: first.Members[1].Addresses.IPv4}
+	require.Contains(t, string(takeover.call("POST", "members", in, 400)), "unavailable member address")
+	// The other workspace has independently issued a grant with this IPv6 address.
+	other := first.Members[2]
+	in.IPv4, in.IPv6 = netip.MustParseAddr("10.0.0.12"), other.Addresses.IPv6
+	files := unzip(t, takeover.call("POST", "members", in, 200))
+	require.NotContains(t, files, "pki/node.key")
+	require.Contains(t, string(importMember(other, 400)), "unavailable member address "+in.IPv6.String())
+	// The failed import must leave its IPv4 address available.
+	takeover.call("POST", "members", memberInput{Name: "next", Generate: true, IPv4: other.Addresses.IPv4}, 200)
+	takeover.call("POST", "issuers/cluster/crl", map[string]string{"Serial": "123"}, 204)
+	list, err := x509.ParseRevocationList(takeover.call("GET", "issuers/cluster/list.crl", nil, 200))
+	require.NoError(t, err)
+	require.Equal(t, "3", list.Number.String())
+	require.Len(t, list.RevokedCertificateEntries, 2)
+	require.Equal(t, m.Grant.Serial, list.RevokedCertificateEntries[0].SerialNumber.String())
+}
+
+func TestPanelAccessBoundary(t *testing.T) {
+	h := testWorkspace(t).api
+	for _, tc := range []struct {
+		host, origin, site string
+		status             int
+	}{
+		{"localhost", "", "", 200}, {"another.example", "", "", 403}, {"localhost", "http://another.example", "", 403}, {"localhost", "", "cross-site", 403}, {"localhost", "http://localhost", "same-origin", 200},
+	} {
+		r := httptest.NewRequest("GET", "http://"+tc.host+"/api/workspace", nil)
+		r.Header.Set("Sec-Fetch-Site", tc.site)
+		r.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		require.Equal(t, tc.status, w.Code)
+	}
+}
+
+func TestDelegatedGrantValidityAndHistory(t *testing.T) {
+	w := testWorkspace(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	rootEnd, siteEnd := now.AddDate(1, 0, 0), now.AddDate(0, 2, 0)
+	w.call("POST", "issuers", map[string]any{"ID": "root", "not_after": rootEnd}, 201)
+	cluster := map[string]any{"ID": "cluster", "Parent": "root", "Network": "lab", "Prefixes": []string{"10.13.0.0/24", "fd13::/64"}, "not_after": rootEnd.Add(time.Hour)}
+	w.call("POST", "issuers", cluster, 400)
+	delete(cluster, "not_after")
+	w.call("POST", "issuers", cluster, 201)
+	w.call("POST", "issuers", map[string]any{"ID": "field", "Parent": "cluster", "Prefixes": []string{"10.13.0.16/28", "fd13::10/124"}, "not_after": siteEnd}, 201)
+	for _, id := range []string{"root", "cluster", "field"} {
+		w.setCRLURL(id)
+	}
+	end := now.AddDate(0, 1, 0)
+	input := map[string]any{"Generate": true, "Name": "station", "Issuer": "field", "not_after": rootEnd}
+	w.call("POST", "members", input, 400)
+	input["not_after"] = end
+	// A failed deployment must leave both addresses available for the next member.
+	input["ExtraIssuers"] = []string{"unregistered"}
+	w.call("POST", "members", input, 400)
+	delete(input, "ExtraIssuers")
+	station := unzip(t, w.call("POST", "members", input, 200))
+	certs, err := pki.ParseCertificatesPEM(station["pki/node.pem"])
+	require.NoError(t, err)
+	require.Equal(t, end, certs[0].NotAfter)
+	peer, err := pki.NewPeerID(certs[0].PublicKey)
+	require.NoError(t, err)
+	w.call("POST", "members/"+peer.String()+"/grant", map[string]any{"not_after": siteEnd}, 204)
+	renewed := unzip(t, w.call("GET", "members/"+peer.String()+"/bundle", nil, 200))
+	chain, err := pki.ParseCertificatesPEM(renewed["pki/grant.pem"])
+	require.NoError(t, err)
+	require.Equal(t, siteEnd, chain[0].NotAfter)
+	v := w.view()
+	require.Len(t, v.Members, 1)
+	detail := w.details(peer.String())
+	require.Len(t, detail.Grants, 2)
+	require.Equal(t, end, detail.Grants[0].Until)
+	require.Equal(t, certs[0].SerialNumber.String(), detail.Identities[0].Serial)
+	require.Equal(t, "10.13.0.16", v.Members[0].Addresses.IPv4.String())
+}

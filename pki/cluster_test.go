@@ -64,8 +64,9 @@ func TestClusterAllocation(t *testing.T) {
 	require.Equal(t, p("10.0.0.0/29"), v4)
 	require.Equal(t, p("fd00::/64"), v6)
 	c.AnycastPools()[0] = p("0.0.0.0/0")
-	require.False(t, c.Subnet(a("10.1.1.1")).IsValid())
-	require.False(t, c.InAnycastPool(a("10.1.1.1")))
+	require.True(t, c.Contains(a("10.0.0.7")))
+	require.True(t, c.Contains(a("192.0.2.200")))
+	require.False(t, c.Contains(a("10.1.1.1")))
 	// Exclusions in an externally supplied cluster CA also apply inside an allocation range.
 	profile.MaxPathLen = 1
 	constrained, err := caTemplate(profile)

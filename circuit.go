@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"time"
 )
@@ -160,22 +161,31 @@ func (n *Node) circuitAllowedLocked(path []PeerID) bool {
 	if pos < 0 {
 		return false
 	}
-	if pos == 0 || pos == len(path)-1 {
-		mode := n.modeLocked(path[len(path)-1-pos])
-		if !mode.allowsRelay() {
+	last := len(path) - 1
+	if pos == 0 || pos == last {
+		if !n.modeLocked(path[last-pos]).allowsRelay() {
 			return false
 		}
+	} else if !p.members[n.id].Transit {
+		return false
 	}
-	for i, a := range path {
-		m, ok := p.members[a]
-		if !ok || slices.Contains(path[:i], a) || i > 0 && !slices.Contains(m.Links, path[i-1]) || i > 0 && i < len(path)-1 && !m.Transit {
+	for i, peer := range path {
+		if peer == (PeerID{}) || slices.Contains(path[:i], peer) {
 			return false
 		}
-		if i == pos-1 || i == pos+1 {
-			mode := n.modeLocked(a)
-			if !mode.allowsDirect() {
+		neighbor := i == pos-1 || i == pos+1
+		if p.automatic {
+			if n.modes[peer] == Blocked || neighbor && n.preferredSessionLocked(n.peers[peer], true, nil) == nil {
 				return false
 			}
+			continue
+		}
+		m, ok := p.members[peer]
+		if !ok || i > 0 && !slices.Contains(m.Links, path[i-1]) || i > 0 && i < last && !m.Transit {
+			return false
+		}
+		if neighbor && !n.modeLocked(peer).allowsDirect() {
+			return false
 		}
 	}
 	return true
@@ -185,6 +195,9 @@ func (l *circuitLease) openNextLeg(ctx context.Context, next PeerID) (net.Conn, 
 	n := l.n
 	s := n.preferredSession(next, true)
 	if s == nil {
+		if n.policy.Load().automatic {
+			return nil, ErrPeerUnavailable
+		}
 		var err error
 		s, err = n.dialDirect(ctx, next)
 		if err != nil {
@@ -254,7 +267,7 @@ func (l *circuitLease) attachEndpoint(ctx context.Context, c net.Conn, out bool)
 		path = slices.Clone(path)
 		slices.Reverse(path)
 	}
-	s, err := l.n.attachTLS(ctx, c, path[len(path)-1], path, out, l)
+	s, err := l.n.attachTLS(ctx, c, path[len(path)-1], path, out, l, netip.AddrPort{})
 	if err != nil || s.lease != l {
 		l.close()
 	}
