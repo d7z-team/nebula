@@ -74,7 +74,7 @@ type Topology struct {
 	// Automatic enables neighbor-based circuit discovery and signed service advertisements.
 	Automatic bool `json:"automatic,omitempty"`
 	// AcceptRoutes selects the downstream prefixes imported by this node.
-	AcceptRoutes []netip.Prefix `json:"acceptRoutes,omitempty"`
+	AcceptRoutes ImportedRoutes `json:"acceptRoutes,omitempty"`
 	// Network optionally asserts the name of the pinned cluster.
 	Network         string   `json:"network,omitempty"`
 	EnableBroadcast bool     `json:"enableBroadcast,omitempty"`
@@ -84,7 +84,7 @@ type Topology struct {
 
 type topologyView struct {
 	automatic            bool
-	accept               []netip.Prefix
+	accept               ImportedRoutes
 	cluster              pki.Cluster
 	broadcast, multicast bool
 	allMembers           []PeerID
@@ -144,14 +144,14 @@ func (s *topologyView) groupRecipients(dst netip.Addr) ([]PeerID, bool, error) {
 
 func comparePeer(a, b PeerID) int { return bytes.Compare(a[:], b[:]) }
 
-// Validate checks the topology against the certified address plan. New and
-// ApplyTopology also check the local introduction against its signing credential.
-func (c Topology) Validate(cluster pki.Cluster) error {
-	_, err := c.compile(cluster)
+// Validate checks the topology against the certified address plan. The local
+// peer cannot be its own gateway. Pass a zero ID for a cluster-wide preflight.
+func (c Topology) Validate(cluster pki.Cluster, local PeerID) error {
+	_, err := c.compile(cluster, local)
 	return err
 }
 
-func (c Topology) compile(cluster pki.Cluster) (*topologyView, error) {
+func (c Topology) compile(cluster pki.Cluster, local PeerID) (*topologyView, error) {
 	if !pki.ValidName(cluster.Network()) || c.Network != "" && c.Network != cluster.Network() || len(c.Members) == 0 {
 		return nil, errors.New("cluster network and members required")
 	}
@@ -159,7 +159,7 @@ func (c Topology) compile(cluster pki.Cluster) (*topologyView, error) {
 	if len(c.AcceptRoutes) > 0 && !c.Automatic {
 		return nil, errors.New("importing routes requires automatic topology")
 	}
-	if err := validateDownstreamPrefixes(cluster, c.AcceptRoutes); err != nil {
+	if err := validateDownstreamPrefixes(cluster, c.AcceptRoutes.Prefixes()); err != nil {
 		return nil, err
 	}
 	s := &topologyView{
@@ -174,6 +174,12 @@ func (c Topology) compile(cluster pki.Cluster) (*topologyView, error) {
 			return nil, err
 		}
 	}
+	for _, r := range s.accept {
+		if r.Via.IsValid() && (!cluster.ValidPrimary(r.Via) || local != (PeerID{}) && s.owners[r.Via] == local) {
+			return nil, fmt.Errorf("invalid gateway primary address %s for %s", r.Via, r.Prefix)
+		}
+	}
+	slices.SortFunc(s.accept, func(a, b ImportedRoute) int { return b.Prefix.Bits() - a.Prefix.Bits() })
 	for a, m := range s.members {
 		for i, b := range m.Links {
 			if a == b || slices.Contains(m.Links[:i], b) || !slices.Contains(s.members[b].Links, a) {

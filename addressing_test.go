@@ -42,7 +42,7 @@ func TestClusterGroupRecipients(t *testing.T) {
 	subscribers := all[1:2]
 	f.cfg.Members[1].MulticastGroups = []netip.Addr{a("224.0.0.22"), a("ff02::123"), a("ff05::123"), a("239.1.1.1"), a("239.1.1.1")}
 	f.cfg.EnableMulticast, f.cfg.EnableBroadcast = true, true
-	view, err := f.cfg.compile(f.cluster)
+	view, err := f.cfg.compile(f.cluster, f.cfg.Members[0].ID)
 	require.NoError(t, err)
 	for dst, want := range map[string][]PeerID{
 		"255.255.255.255": all, "10.13.0.255": all, "224.0.0.1": all, "ff02::1": all,
@@ -455,7 +455,7 @@ func BenchmarkPacketAuthorization(b *testing.B) {
 	instance := &f.cfg.Members[len(f.cfg.Members)-1]
 	instance.AnycastIPs = []netip.Addr{vip}
 	instance.RoutedPrefixes = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
-	cfg, err := f.cfg.compile(f.cluster)
+	cfg, err := f.cfg.compile(f.cluster, f.cfg.Members[0].ID)
 	require.NoError(b, err)
 	node := new(Node)
 	node.policy.Store(cfg)

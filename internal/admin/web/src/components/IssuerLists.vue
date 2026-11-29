@@ -126,10 +126,10 @@ function publish() {
     <form class="form record-section" @submit.prevent="update(path + '/source', { URL: url, Via: url ? via : '' })">
       <h3>名单下载设置</h3>
       <label>
-        吊销名单下载地址
+        吊销名单下载地址（可选）
         <NInput v-model:value="url" :input-props="{ type: 'url', 'aria-label': '吊销名单下载地址' }" />
       </label>
-      <small>将签名名单发布到此地址。订阅该名单的节点会定期下载并验签。</small>
+      <small>留空时，签发链上的节点默认不订阅此名单。</small>
       <label v-if="url">
         访问网络
         <NSelect
@@ -142,7 +142,7 @@ function publish() {
         />
       </label>
       <details @toggle="showDeployments = ($event.currentTarget as HTMLDetailsElement).open">
-        <summary>引用部署（{{ ca.Deployments?.length || 0 }}）</summary>
+        <summary>受此设置影响的部署（{{ ca.Deployments?.length || 0 }}）</summary>
         <template v-if="showDeployments">
           <RecordTable v-if="deployments.length" label="引用部署" :columns="['节点名称', 'PeerID']">
             <tr v-for="m in deployments" :key="m.Peer">

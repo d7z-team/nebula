@@ -35,6 +35,7 @@ type ForwardStatus struct {
 type Destination struct {
 	IP           netip.Addr             `json:"ip"`
 	Kind         string                 `json:"kind"`
+	Route        *nebula.ImportedRoute  `json:"route,omitempty"`
 	Gateway      *nebula.PeerID         `json:"gateway,omitempty"`
 	Owner        *nebula.PeerID         `json:"owner,omitempty"`
 	Path         *nebula.PathStatus     `json:"preferred_path,omitempty"`

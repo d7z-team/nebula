@@ -55,6 +55,5 @@ defineProps<{ decision: Decision; change?: MemberInput; name: string }>()
       </RecordTable>
     </section>
     <p v-if="!change && decision.Target.Kind === 'identity'">根身份撤权可影响其他集群。</p>
-    <p v-if="decision.Target.Kind === 'ca' && decision.Target.ID === 'root'">停用根信任需在验证端移除锚。</p>
   </div>
 </template>

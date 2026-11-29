@@ -48,6 +48,7 @@ type memberSummary struct {
 	Identity           certificateView
 	Grant              *certificateView
 	Addresses          pki.Addresses
+	AdvertisedRoutes   []netip.Prefix `json:",omitempty"`
 }
 type memberDetails struct {
 	HasCSR             bool
@@ -108,7 +109,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 		}
 		if row.State == "active" {
 			switch {
-			case archived:
+			case row.Archived:
 				row.State = "archived"
 			case time.Now().After(c.NotAfter):
 				row.State = "expired"
@@ -139,7 +140,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 		}
 		row.CanIssue = tx.Bucket([]byte(signers)).Get([]byte(id)) != nil
 		row.Issue = issues[id]
-		if !row.Archived && row.State != "pending" {
+		if row.Role == "site" && !row.Archived && row.State != "pending" {
 			row.Actions = append(row.Actions, "retire")
 		}
 		i := issuerView{certificateView: row, DefaultStaticPeers: a.DefaultStaticPeers, ID: id, Parent: a.Parent, Network: scope.Network, Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate, URL: a.URL, Via: a.Via}
@@ -184,7 +185,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 			}
 			row.Addresses = ident.Addresses
 			if !credential.Archived {
-				sources, e := m.crlSources(&store)
+				sources, e := m.deploymentIssuers(&store)
 				if e != nil {
 					return e
 				}
@@ -198,7 +199,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 			if c == nil {
 				continue
 			}
-			if !c.Archived && c.State != "pending" {
+			if !c.Archived && c.State != "pending" && !pending(tx, "grant", id) {
 				c.Actions = append(c.Actions, "retire")
 			}
 			if c.Role == "identity" && c.State == "expired" && c.Issue == "" && !c.Archived {
@@ -211,6 +212,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 				if row.Identity.Archived || row.Identity.Issue != "" || row.Identity.State != "active" && row.Identity.State != "expiring" {
 					continue
 				}
+				row.AdvertisedRoutes = m.Config.Routes.Advertise
 				c.Actions = append(c.Actions, "edit-deployment")
 			}
 			c.Actions = append(c.Actions, "renew")
@@ -283,7 +285,10 @@ func (m member) details(store *issuerStore) (memberDetails, error) {
 	if err != nil {
 		row.ExportIssue = err.Error()
 	}
-	for _, src := range plan.sources {
+	for _, src := range plan.issuers {
+		if src.onPath && src.URL == "" {
+			continue
+		}
 		row.CRLs = append(row.CRLs, sourceView{ID: src.id, OnPath: src.onPath, URL: src.URL, Via: src.Via})
 	}
 	return row, nil

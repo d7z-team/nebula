@@ -369,7 +369,8 @@ func (n *Node) receiveIP(s *session, b []byte) {
 	if err == nil && (!n.usableLocked(s) || !ip.authorizedOn(n, s.remoteIdentity, s.localIdentity)) {
 		err = ErrAddressUnauthorized
 	}
-	pinReply := err == nil && ip.source != s.remoteIdentity.IPv4 && ip.source != s.remoteIdentity.IPv6 && n.importsAddressLocked(s.peer, ip.source)
+	pinReply := err == nil && ip.source != s.remoteIdentity.IPv4 && ip.source != s.remoteIdentity.IPv6 &&
+		!n.policy.Load().importRoute(ip.source).Via.IsValid() && n.importsAddressLocked(s.peer, ip.source)
 	n.mu.Unlock()
 	if port == nil {
 		return

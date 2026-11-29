@@ -105,7 +105,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		fs.Func("anycast-ips", "exact service addresses for a leaf", listFlag(&scope.AnycastIPs, netip.ParseAddr))
 		fs.StringVar(&scope.Network, "network", "", "network name for a new cluster CA")
 		fs.BoolVar(&scope.Cluster, "cluster", false, "define the cluster address plan on this CA")
-		fs.Func("routes", "routed traffic a leaf may carry or a CA may delegate (including /0)", listFlag(&scope.RoutedPrefixes, netip.ParsePrefix))
+		fs.Func("routes", "downstream CIDRs (cluster default: both /0; site: inherit; grant: none); pass an empty list to delegate none", listFlag(&scope.RoutedPrefixes, netip.ParsePrefix))
 		fs.Func("anycast-pools", "delegated service prefixes for a CA", listFlag(&scope.AnycastPools, netip.ParsePrefix))
 		fs.Func("permit-ips", "cluster: one IPv4 and one IPv6 member prefix; subordinate issuer: delegated ranges for both families", listFlag(&profile.PermittedIPs, netip.ParsePrefix))
 		fs.TextVar(&v4, "ipv4", netip.Addr{}, "overlay IPv4 address")
@@ -301,7 +301,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 
 func listFlag[T any](dst *[]T, parse func(string) (T, error)) func(string) error {
 	return func(list string) error {
-		var values []T
+		values := []T{}
 		if list != "" {
 			for value := range strings.SplitSeq(list, ",") {
 				v, err := parse(value)

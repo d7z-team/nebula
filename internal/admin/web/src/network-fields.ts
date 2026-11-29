@@ -53,6 +53,13 @@ function contained(ip: ipaddr.IPv4 | ipaddr.IPv6, bits: number, ranges: readonly
   })
 }
 
+export function prefixWithin(prefix: string, ranges: string[]) {
+  const cidr = prefix.trim()
+  if (!ipaddr.isValidCIDR(cidr)) return false
+  const [ip, bits] = ipaddr.parseCIDR(cidr)
+  return contained(ip, bits, ranges)
+}
+
 // Help the operator correct a row while editing. Go also validates the deployment on save.
 export function networkErrors(values: string[], kind: NetworkKind, limits: Limits = {}) {
   const seen = new Set<string>()

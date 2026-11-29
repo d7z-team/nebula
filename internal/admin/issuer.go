@@ -8,12 +8,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.d7z.net/nebula/pki"
@@ -30,10 +30,11 @@ type authority struct {
 	Archived           bool
 }
 
-// issuerStore shares parsed public records within one Bolt transaction.
+// issuerStore caches parsed records for one transaction. Signing operations also use the panel's unlocked keys.
 type issuerStore struct {
-	tx     *bolt.Tx
-	loaded map[string]*parsedAuthority
+	tx       *bolt.Tx
+	loaded   map[string]*parsedAuthority
+	unlocked *sync.Map
 }
 type parsedAuthority struct {
 	authority
@@ -74,6 +75,29 @@ func (s *issuerStore) get(id string) (*parsedAuthority, error) {
 	return a, nil
 }
 
+// issuerBranch returns the issuer and its descendants using only the stored parent IDs.
+func issuerBranch(tx *bolt.Tx, id string) (map[string]bool, error) {
+	children := make(map[string][]string)
+	err := tx.Bucket([]byte(authorities)).ForEach(func(key, value []byte) error {
+		var link struct{ Parent string }
+		if err := json.Unmarshal(value, &link); err != nil {
+			return err
+		}
+		children[link.Parent] = append(children[link.Parent], string(key))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	branch := make(map[string]bool)
+	queue := []string{id}
+	for i := 0; i < len(queue); i++ {
+		branch[queue[i]] = true
+		queue = append(queue, children[queue[i]]...)
+	}
+	return branch, nil
+}
+
 func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, error) {
 	var path pki.Issuer
 	now := time.Now()
@@ -90,7 +114,12 @@ func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, erro
 				return path, fmt.Errorf("issuer %s revoked serial %s", id, child.SerialNumber)
 			}
 		}
-		if now.Before(a.list.ThisUpdate) || !now.Before(a.list.NextUpdate) {
+		if now.Before(a.list.ThisUpdate) {
+			return path, fmt.Errorf("the %s CRL is dated in the future", id)
+		}
+		// An unpublished local issuer owns its withdrawal records. NextUpdate
+		// governs distributed lists and copies obtained from external issuers.
+		if !now.Before(a.list.NextUpdate) && (a.URL != "" || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
 			return path, fmt.Errorf("refresh the expired %s CRL", id)
 		}
 		path.Chain = append(path.Chain, a.cert)
@@ -99,20 +128,12 @@ func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, erro
 	return path, pki.ValidateIssuerChain(path.Chain, now)
 }
 
-func localSigner(tx *bolt.Tx, id string) (crypto.Signer, error) {
-	key := tx.Bucket([]byte(signers)).Get([]byte(id))
-	if len(key) == 0 {
-		return nil, fmt.Errorf("issuer %s requires external signing", id)
-	}
-	return pki.ParseKeyPEM(key)
-}
-
 type authorityInput struct {
-	ID, Parent, Network                string
-	Prefixes, Routes, Pools            []netip.Prefix
-	Certificate, Key, CRL, Fingerprint string
-	FirstCRL                           bool
-	NotAfter                           *time.Time `json:"not_after"`
+	ID, Parent, Network                          string
+	Prefixes, Routes, Pools                      []netip.Prefix
+	Certificate, Key, Password, CRL, Fingerprint string
+	FirstCRL                                     bool
+	NotAfter                                     *time.Time `json:"not_after"`
 }
 
 // expiry resolves an explicit deadline or applies the bounded signing default.
@@ -135,23 +156,11 @@ func expiry(now, fallback time.Time, requested *time.Time, parents []*x509.Certi
 	return end, nil
 }
 
-func generateSigningKey() (crypto.Signer, []byte, error) {
-	key, err := pki.GenerateKey("ed25519")
-	if err != nil {
-		return nil, nil, err
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return nil, nil, err
-	}
-	return key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
-}
-
-func addAuthority(tx *bolt.Tx, in authorityInput) error {
+func (store *issuerStore) addAuthority(in authorityInput) error {
+	tx := store.tx
 	if !pki.ValidName(in.ID) || in.ID == "." || in.ID == ".." || tx.Bucket([]byte(authorities)).Get([]byte(in.ID)) != nil {
 		return errors.New("a unique lowercase issuer name is required")
 	}
-	store := issuerStore{tx: tx}
 	var parent pki.Issuer
 	var err error
 	switch in.ID {
@@ -176,6 +185,7 @@ func addAuthority(tx *bolt.Tx, in authorityInput) error {
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	record := authority{Parent: in.Parent}
+	var signer crypto.Signer
 	var key []byte
 	var cert *x509.Certificate
 	if in.Certificate != "" {
@@ -183,15 +193,30 @@ func addAuthority(tx *bolt.Tx, in authorityInput) error {
 			return errors.New("imported certificate defines its expiry")
 		}
 		cert, err = importCA(in, parent, now)
-		key = []byte(in.Key)
+		if err != nil {
+			return err
+		}
+		if in.Key != "" {
+			signer, key, err = importSigningKey(in.Key, in.Password, cert)
+		} else if in.Password != "" {
+			return errors.New("password supplied without a CA key")
+		}
 	} else {
 		if in.Parent != "" {
-			parent.Signer, err = localSigner(tx, in.Parent)
+			parent.Signer, err = store.signer(in.Parent)
 			if err != nil {
 				return err
 			}
 		}
-		cert, key, err = createCA(in, parent, now)
+		signer, err = pki.GenerateKey("ed25519")
+		if err != nil {
+			return err
+		}
+		cert, err = createCA(signer, in, parent, now)
+		if err != nil {
+			return err
+		}
+		key, err = marshalSigningKey(signer, in.Password)
 	}
 	if err != nil {
 		return err
@@ -202,7 +227,11 @@ func addAuthority(tx *bolt.Tx, in authorityInput) error {
 			return err
 		}
 	}
-	if len(key) > 0 {
+	if signer != nil {
+		if in.Password != "" {
+			id := in.ID
+			tx.OnCommit(func() { store.unlocked.Store(id, signer) })
+		}
 		if err = tx.Bucket([]byte(signers)).Put([]byte(in.ID), key); err != nil {
 			return err
 		}
@@ -241,7 +270,7 @@ func addAuthority(tx *bolt.Tx, in authorityInput) error {
 	if in.CRL != "" {
 		return nil
 	}
-	_, err = publishCRL(tx, in.ID)
+	_, err = store.publishCRL(in.ID, signer)
 	return err
 }
 
@@ -265,12 +294,7 @@ func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	if err = pki.ValidateIssuerChain(chain, now); err != nil {
 		return nil, err
 	}
-	if in.Key != "" {
-		signer, e := pki.ParseKeyPEM([]byte(in.Key))
-		if e != nil || !pki.MatchesKey(signer, cert) {
-			return nil, errors.New("issuer key mismatch")
-		}
-	} else if in.CRL == "" {
+	if in.Key == "" && in.CRL == "" {
 		return nil, errors.New("public issuer requires its signed full CRL")
 	}
 	if in.ID == "root" && in.Key == "" && !strings.EqualFold(in.Fingerprint, fmt.Sprintf("%x", sha256.Sum256(cert.Raw))) {
@@ -291,9 +315,9 @@ func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	return cert, nil
 }
 
-func createCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certificate, []byte, error) {
+func createCA(key crypto.Signer, in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certificate, error) {
 	if in.Key != "" || in.CRL != "" {
-		return nil, nil, errors.New("issuer certificate required for import")
+		return nil, errors.New("issuer certificate required for import")
 	}
 	fallback := now.AddDate(10, 0, 0)
 	if len(parent.Chain) != 0 {
@@ -301,22 +325,17 @@ func createCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	}
 	end, err := expiry(now, fallback, in.NotAfter, parent.Chain)
 	if err != nil {
-		return nil, nil, err
-	}
-	key, keyPEM, err := generateSigningKey()
-	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	profile := pki.CAProfile{Subject: pkix.Name{CommonName: in.ID}, NotBefore: now, NotAfter: end, MaxPathLen: -1, PermittedIPs: in.Prefixes}
 	if in.ID == "root" {
-		cert, err := pki.CreateRoot(key, profile)
-		return cert, keyPEM, err
+		return pki.CreateRoot(key, profile)
 	}
 
 	if in.ID != "cluster" {
 		scope, _, err := pki.CertificateScope(parent.Chain[0])
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		in.Network = scope.Network
 	}
@@ -326,22 +345,19 @@ func createCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	}
 	csr, err := pki.CreateCSR(key, profile.Subject)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	cert, err := parent.IssueCA(csr, profile, sha256.Sum256(csr.RawSubjectPublicKeyInfo))
-	return cert, keyPEM, err
+	return parent.IssueCA(csr, profile, sha256.Sum256(csr.RawSubjectPublicKeyInfo))
 }
 
-func publishCRL(tx *bolt.Tx, id string, serials ...string) (string, error) {
+// publishCRL uses the new CA key for its first CRL and resolves existing signers on demand.
+func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ...string) (string, error) {
+	tx := store.tx
 	a, err := read[authority](tx, authorities, id)
 	if err != nil {
 		return "", err
 	}
 	cert, err := x509.ParseCertificate(a.Cert)
-	if err != nil {
-		return "", err
-	}
-	signer, err := localSigner(tx, id)
 	if err != nil {
 		return "", err
 	}
@@ -383,6 +399,12 @@ func publishCRL(tx *bolt.Tx, id string, serials ...string) (string, error) {
 	}
 	if len(serials) > 0 && serials[0] != "" && before == len(next.RevokedCertificateEntries) {
 		return next.Number.String(), nil
+	}
+	if signer == nil {
+		signer, err = store.signer(id)
+		if err != nil {
+			return "", err
+		}
 	}
 	next.Number.Add(next.Number, big.NewInt(1))
 	a.CRL, err = x509.CreateRevocationList(rand.Reader, next, cert, signer)

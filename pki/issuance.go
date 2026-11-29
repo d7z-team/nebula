@@ -230,6 +230,28 @@ func (ca Issuer) IssueCA(csr *x509.CertificateRequest, p CAProfile, approvedKeyH
 			return nil, errors.New("issuer path length exceeded")
 		}
 	}
+	// Resolve defaults while signing. Verification always uses the signed lists.
+	if p.Scope != nil && p.Scope.RoutedPrefixes == nil {
+		scope := *p.Scope
+		if scope.Cluster {
+			scope.RoutedPrefixes = []netip.Prefix{
+				netip.PrefixFrom(netip.IPv4Unspecified(), 0),
+				netip.PrefixFrom(netip.IPv6Unspecified(), 0),
+			}
+		} else {
+			for _, cert := range ca.Chain {
+				parentScope, present, err := CertificateScope(cert)
+				if err != nil {
+					return nil, err
+				}
+				if present {
+					scope.RoutedPrefixes = parentScope.RoutedPrefixes
+					break
+				}
+			}
+		}
+		p.Scope = &scope
+	}
 	cluster, err := checkDelegation(p.Scope, ca.Chain)
 	if err != nil {
 		return nil, err

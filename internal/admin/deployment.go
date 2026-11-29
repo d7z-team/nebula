@@ -21,7 +21,8 @@ import (
 
 type deployment struct {
 	settings deploycfg.Deployment
-	sources  []deploymentSource
+	grant    verifiedGrant
+	issuers  []deploymentIssuer
 }
 
 func (m *member) setDeployment(cfg deploycfg.Deployment, extra []string) {
@@ -46,14 +47,15 @@ func staticPeerURLs(cluster pki.Cluster, peers []string) ([]string, error) {
 func (m member) deploymentPlan(store *issuerStore, exporting bool) (deployment, error) {
 	plan := deployment{settings: m.Config}
 	var err error
-	plan.sources, err = m.crlSources(store)
+	plan.issuers, err = m.deploymentIssuers(store)
 	if err != nil {
 		return plan, err
 	}
-	id, cluster, err := m.activeGrant(store)
+	plan.grant, err = m.activeGrant(store)
 	if err != nil {
 		return plan, err
 	}
+	cluster := plan.grant.cluster
 	defaults, err := store.get("cluster")
 	if err != nil {
 		return plan, err
@@ -62,73 +64,70 @@ func (m member) deploymentPlan(store *issuerStore, exporting bool) (deployment, 
 	if err != nil {
 		return plan, err
 	}
-	if err := plan.settings.Validate(cluster, id); err != nil {
+	if err := plan.settings.Validate(cluster, plan.grant.identity); err != nil {
 		return plan, err
 	}
-	for _, s := range plan.sources {
-		if s.URL == "" {
-			if exporting {
-				return plan, fmt.Errorf("%s: configure the CRL download URL", s.id)
-			}
-			continue
-		}
-		if s.onPath && s.Via == "mesh" {
-			return plan, fmt.Errorf("%s: the local certificate chain requires a host CRL URL", s.id)
-		}
-		if err := s.subscription().Validate(cluster, plan.settings.Interface.Mode); err != nil {
+	for _, s := range plan.issuers {
+		if err := s.validateSource(cluster, plan.settings.Interface.Mode, exporting); err != nil {
 			return plan, fmt.Errorf("%s: %w", s.id, err)
 		}
 	}
 	return plan, nil
 }
 
-type deploymentSource struct {
+type deploymentIssuer struct {
 	*parsedAuthority
 	id     string
 	onPath bool
 }
 
-func (s deploymentSource) subscription() deploycfg.CRLSource {
-	spec := deploycfg.CRLSource{Issuer: fmt.Sprintf("%x", sha256.Sum256(s.Cert)), URL: s.URL, Via: s.Via, MinNumber: s.list.Number.String()}
-	if spec.Via == "host" {
-		spec.Via = ""
+func (s deploymentIssuer) validateSource(cluster pki.Cluster, mode string, exporting bool) error {
+	if s.URL == "" {
+		if exporting && !s.onPath {
+			return errors.New("configure the download URL for the additional CRL subscription")
+		}
+		return nil
 	}
-	if !s.onPath {
-		spec.IssuerFile = "pki/ca-" + s.id + ".pem"
+	if s.onPath && s.Via == "mesh" {
+		return errors.New("the local certificate chain requires a host CRL URL")
 	}
-	return spec
+	return (deploycfg.CRLSource{URL: s.URL, Via: s.Via}).Validate(cluster, mode)
 }
 
-func (m member) crlSources(store *issuerStore) ([]deploymentSource, error) {
-	var sources []deploymentSource
+func (m member) deploymentIssuers(store *issuerStore) ([]deploymentIssuer, error) {
+	var issuers []deploymentIssuer
 	seen := make(map[string]bool)
-	for i, first := range append([]string{m.Issuer}, m.ExtraIssuers...) {
-		for id := first; !seen[id]; {
-			a, e := store.get(id)
-			if e != nil {
-				return nil, e
-			}
-			sources = append(sources, deploymentSource{a, id, i == 0})
-			seen[id] = true
-			if i != 0 || a.Parent == "" {
-				break
-			}
-			id = a.Parent
+	for id := m.Issuer; id != ""; {
+		a, err := store.get(id)
+		if err != nil {
+			return nil, err
 		}
+		issuers = append(issuers, deploymentIssuer{parsedAuthority: a, id: id, onPath: true})
+		seen[id] = true
+		id = a.Parent
 	}
-	return sources, nil
+	for _, id := range m.ExtraIssuers {
+		if seen[id] {
+			continue
+		}
+		a, err := store.get(id)
+		if err != nil {
+			return nil, err
+		}
+		issuers = append(issuers, deploymentIssuer{parsedAuthority: a, id: id})
+		seen[id] = true
+	}
+	return issuers, nil
 }
 
 func certificatePEM(der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func grantPEM(leaf []byte, sources []deploymentSource) []byte {
-	out := certificatePEM(leaf)
-	for _, src := range sources {
-		if src.onPath && src.Parent != "" {
-			out = append(out, certificatePEM(src.Cert)...)
-		}
+func (g verifiedGrant) pem() []byte {
+	var out []byte
+	for _, cert := range g.chain[:len(g.chain)-1] {
+		out = append(out, certificatePEM(cert.Raw)...)
 	}
 	return out
 }
@@ -138,16 +137,28 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	files := map[string][]byte{"pki/node.pem": certificatePEM(m.Node), "pki/grant.pem": grantPEM(m.Grant, plan.sources)}
+	chain := plan.grant.chain
+	files := map[string][]byte{
+		"pki/node.pem":  certificatePEM(m.Node),
+		"pki/grant.pem": plan.grant.pem(),
+		"pki/root.pem":  certificatePEM(chain[len(chain)-1].Raw),
+	}
 	if len(key) > 0 {
 		files["pki/node.key"] = key
 	}
 	cfg := deploycfg.File{Deployment: plan.settings}
-	for _, src := range plan.sources {
-		spec := src.subscription()
-		if src.id == "root" {
-			files["pki/root.pem"] = certificatePEM(src.Cert)
-		} else if !src.onPath {
+	for _, src := range plan.issuers {
+		if src.URL == "" {
+			continue
+		}
+		spec := deploycfg.CRLSource{
+			Issuer: fmt.Sprintf("%x", sha256.Sum256(src.Cert)), URL: src.URL, Via: src.Via, MinNumber: src.list.Number.String(),
+		}
+		if spec.Via == "host" {
+			spec.Via = ""
+		}
+		if !src.onPath {
+			spec.IssuerFile = "pki/ca-" + src.id + ".pem"
 			files[spec.IssuerFile] = certificatePEM(src.Cert)
 		}
 		cfg.Revocation.CRLs = append(cfg.Revocation.CRLs, spec)
@@ -182,13 +193,18 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 
 func setCRLSource(tx *bolt.Tx, id string, src deploycfg.CRLSource) error {
 	store := issuerStore{tx: tx}
-	a, err := read[authority](tx, authorities, id)
+	a, err := store.get(id)
 	if err != nil {
 		return err
 	}
 
+	a.URL, a.Via = src.URL, src.Via
+	if a.URL == "" {
+		a.Via = ""
+		return put(tx, authorities, id, a.authority)
+	}
 	var cluster pki.Cluster
-	if src.Via == "mesh" {
+	if a.Via == "mesh" {
 		rec, err := store.get("cluster")
 		if err != nil {
 			return err
@@ -198,62 +214,46 @@ func setCRLSource(tx *bolt.Tx, id string, src deploycfg.CRLSource) error {
 			return err
 		}
 	}
-	if src.URL != "" || src.Via != "" {
-		if err := src.Validate(cluster, deploycfg.DefaultMode); err != nil {
-			return err
+	source := deploymentIssuer{parsedAuthority: a, id: id, onPath: id == "root" || id == "cluster"}
+	if err := source.validateSource(cluster, deploycfg.DefaultMode, false); err != nil {
+		return err
+	}
+	if a.Via != "mesh" {
+		return put(tx, authorities, id, a.authority)
+	}
+
+	branch, err := issuerBranch(tx, id)
+	if err != nil {
+		return err
+	}
+	waiting, err := pendingDecisions(tx)
+	if err != nil {
+		return err
+	}
+	incoming := make(map[string]bool)
+	for _, op := range waiting {
+		if op.Replacement != nil && branch[op.Replacement.Issuer] {
+			incoming[op.Target.ID] = true
 		}
 	}
-	if src.Via == "mesh" {
-		if id == "root" || id == "cluster" {
-			return errors.New("local certificate chain requires a host CRL URL")
+	err = tx.Bucket([]byte(members)).ForEach(func(key, v []byte) error {
+		var m member
+		if err := json.Unmarshal(v, &m); err != nil {
+			return err
 		}
-		check := func(m member) error {
-			if m.GrantArchived || len(m.Grant) == 0 {
-				return nil
-			}
-			sources, err := m.crlSources(&store)
-			if err != nil {
-				return err
-			}
-			for _, s := range sources {
-				if s.id != id {
-					continue
-				}
-				if s.onPath {
-					return fmt.Errorf("%s: local certificate chain requires a host CRL URL", m.Name)
-				}
-				if m.Config.Interface.Mode == "none" {
-					return fmt.Errorf("%s requires an IP interface for this subscription", m.Name)
-				}
-			}
+		if m.GrantArchived || len(m.Grant) == 0 {
 			return nil
 		}
-		if err = tx.Bucket([]byte(members)).ForEach(func(_, v []byte) error {
-			var m member
-			if e := json.Unmarshal(v, &m); e != nil {
-				return e
-			}
-			return check(m)
-		}); err != nil {
-			return err
-		}
-		waiting, e := pendingDecisions(tx)
-		if e != nil {
-			return e
-		}
-		for _, op := range waiting {
-			if op.Replacement != nil {
-				m, err := read[member](tx, members, op.Target.ID)
-				if err != nil {
-					return err
-				}
-				m.Issuer = op.Replacement.Issuer
-				if e = check(m); e != nil {
-					return e
-				}
+		source.onPath = branch[m.Issuer] || incoming[string(key)]
+		if source.onPath || slices.Contains(m.ExtraIssuers, id) {
+			if err := source.validateSource(cluster, m.Config.Interface.Mode, false); err != nil {
+				return fmt.Errorf("%s: %w", m.Name, err)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	a.URL, a.Via = src.URL, src.Via
-	return put(tx, authorities, id, a)
+	return put(tx, authorities, id, a.authority)
 }

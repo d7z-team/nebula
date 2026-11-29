@@ -34,7 +34,7 @@ pki keygen -out root.key
 pki root -name "Test Root" -key root.key -path-len 2 -out root.pem
 pki keygen -out ca.key
 pki request -key ca.key -out ca.csr
-pki issue -role ca -name "Test Cluster" -cluster -network lab -path-len 1 -permit-ips '10.13.0.0/24,fd13::/64' -anycast-pools '10.13.0.192/27' -routes '0.0.0.0/0,::/0' -ca root.pem -ca-key root.key -in ca.csr -approved-key "$(pki inspect -in ca.key -fingerprint)" -out cluster.pem
+pki issue -role ca -name "Test Cluster" -cluster -network lab -path-len 1 -permit-ips '10.13.0.0/24,fd13::/64' -anycast-pools '10.13.0.192/27' -ca root.pem -ca-key root.key -in ca.csr -approved-key "$(pki inspect -in ca.key -fingerprint)" -out cluster.pem
 fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 | sed 's/^.*= //'; }
 cluster_pin=$(fingerprint cluster.pem)
 i=0
@@ -79,10 +79,14 @@ static_peers:
   - tcp://192.0.2.3:4242
 routes:
   accept:
-    - 172.30.0.0/24
-    - "2001:db8:42::/64"
-    - 0.0.0.0/0
-    - "::/0"
+    - prefix: 172.30.0.0/24
+      via: 10.13.0.3
+    - prefix: "2001:db8:42::/64"
+      via: fd13::3
+    - prefix: 0.0.0.0/0
+      via: 10.13.0.4
+    - prefix: "::/0"
+      via: fd13::4
 YAML
 for ns in b exit; do
   printf 'static_peers:\n  - udp://192.0.2.3:4242\n' >> "$ns/node.yml"
@@ -127,6 +131,7 @@ start a
 apid=$nodepid
 wait_log a '^connect tcp://'
 ip netns exec a "$binary" status --ip 172.30.0.2 > status.log
+grep -Fxq 'Route: 172.30.0.0/24 via 10.13.0.3' status.log
 grep -q "^Discovered gateway: none$" status.log
 for ns in site exit b; do start "$ns"; done
 wait_log a '^connected .* at tcp://192[.]0[.]2[.]3:4242$'

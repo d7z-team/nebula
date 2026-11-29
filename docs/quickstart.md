@@ -2,7 +2,7 @@
 
 通过浏览器签发并下载节点配置，可直接从[签发工作台](admin.md)开始。
 
-在仓库根目录完成 PKI 指南中的签发命令，保留同一终端中的 `$lab`。先用最小配置校验 Alice 的凭据，再为两端配置一条可实际访问的服务。以下示例把 Alice 的集群 TCP 8080 映射到本机 HTTP 服务，Bob 只配置 Alice 的物理入口地址。两者使用同一普通根和集群 CA。[签发证书](pki.md#签发证书)
+在仓库根目录运行 PKI 指南“签发证书”一节的命令，保留该终端和 `$lab` 变量。以下示例需要本机有 Python 3 和 curl。Bob 通过 Alice 的物理入口加入集群，把本机 TCP 28080 上的请求发往 Alice 的集群地址；Alice 再将请求转给本机 HTTP 服务。[签发证书](pki.md#签发证书)
 
 ```sh
 minimal="$PWD/examples/config/minimal.yml"

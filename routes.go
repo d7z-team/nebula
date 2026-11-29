@@ -8,6 +8,45 @@ import (
 	"gopkg.d7z.net/nebula/pki"
 )
 
+// ImportedRoute selects an advertised downstream prefix. Via optionally pins
+// outbound traffic to the gateway with this certified mesh primary address.
+type ImportedRoute struct {
+	Prefix netip.Prefix `json:"prefix"`
+	Via    netip.Addr   `json:"via,omitzero"`
+}
+
+// MarshalYAML omits the optional gateway on automatically selected routes.
+func (r ImportedRoute) MarshalYAML() (any, error) {
+	fields := map[string]string{"prefix": r.Prefix.String()}
+	if r.Via.IsValid() {
+		fields["via"] = r.Via.String()
+	}
+	return fields, nil
+}
+
+// ImportedRoutes contains one host routing rule per destination prefix.
+type ImportedRoutes []ImportedRoute
+
+// Prefixes returns the destination networks to install on the host interface.
+func (routes ImportedRoutes) Prefixes() []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(routes))
+	for _, r := range routes {
+		prefixes = append(prefixes, r.Prefix)
+	}
+	return prefixes
+}
+
+func (s *topologyView) importRoute(dst netip.Addr) ImportedRoute {
+	if !s.cluster.Contains(dst) && isTunnelUnicast(dst) {
+		for _, r := range s.accept {
+			if r.Prefix.Contains(dst) {
+				return r
+			}
+		}
+	}
+	return ImportedRoute{}
+}
+
 // Route selects a mesh gateway for a downstream destination prefix.
 type Route struct {
 	Prefix netip.Prefix
@@ -69,7 +108,9 @@ func (n *Node) InterfacePrefixes(routes RouteTable) []netip.Prefix {
 			out = append(out, pool)
 		}
 	}
-	out = append(out, p.accept...)
+	for _, r := range p.accept {
+		out = append(out, r.Prefix)
+	}
 	for _, r := range routes.routes {
 		if !slices.Contains(out, r.Prefix) {
 			out = append(out, r.Prefix)

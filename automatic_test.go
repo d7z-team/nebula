@@ -88,7 +88,7 @@ func TestAutomaticRoutingAndServiceWithdrawal(t *testing.T) {
 		}
 		return time.Time{}, nil
 	}
-	f.opts[0].Topology.AcceptRoutes = []netip.Prefix{lan, def}
+	f.opts[0].Topology.AcceptRoutes = ImportedRoutes{{Prefix: lan}, {Prefix: def}}
 	f.opts[0].Auth.TrustedEndpoints = []Endpoint{f.cfg.Members[1].Endpoints[0], f.cfg.Members[2].Endpoints[0]}
 	f.start()
 	a := f.nodes[0]
@@ -187,7 +187,7 @@ func TestResolveNextHopDuringGatewayLookup(t *testing.T) {
 	f.startDiscovery(1, -1, 1)
 	client := f.nodes[0]
 	cfg := f.opts[0].Topology
-	cfg.Automatic, cfg.AcceptRoutes = true, []netip.Prefix{lan}
+	cfg.Automatic, cfg.AcceptRoutes = true, ImportedRoutes{{Prefix: lan}}
 	require.NoError(t, client.ApplyTopology(t.Context(), cfg))
 	port, err := client.OpenIPPort(IPPortOptions{
 		Deliver: func(PeerID, []byte) {},
@@ -209,4 +209,103 @@ func TestResolveNextHopDuringGatewayLookup(t *testing.T) {
 	}
 	require.ErrorIs(t, port.WriteIP(PeerID{}, testIPv4(f.ips[0], dst, "denied")), ErrPathPolicy)
 	require.Equal(t, 1, port.Stats().Queued)
+}
+
+func TestChaosPinnedGatewayWithdrawal(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	lan := netip.MustParsePrefix("172.30.0.0/24")
+	dst := lan.Addr().Next()
+	exit := netip.MustParsePrefix("0.0.0.0/0")
+	rule := ImportedRoute{Prefix: netip.PrefixFrom(lan.Addr(), 25), Via: f.cfg.Members[2].IPv6}
+	for i, m := range f.cfg.Members {
+		if i > 0 {
+			m.RoutedPrefixes = []netip.Prefix{lan}
+			f.opts[i].Auth.Certificates = f.issue(m.IPv4, pki.Scope{RoutedPrefixes: []netip.Prefix{exit}})
+		}
+		f.opts[i].Topology = Topology{Automatic: true, Members: []Member{m}}
+	}
+	f.opts[0].Topology.AcceptRoutes = ImportedRoutes{{Prefix: lan}, rule}
+	f.opts[0].Auth.TrustedEndpoints = []Endpoint{f.cfg.Members[1].Endpoints[0], f.cfg.Members[2].Endpoints[0]}
+	f.start()
+	client, other, gateway := f.nodes[0], f.nodes[1], f.nodes[2]
+	results := make(chan TransmitResult, 8)
+	delivered := make(chan PeerID, 8)
+	for i, n := range f.nodes {
+		opts := IPPortOptions{Deliver: func(PeerID, []byte) { delivered <- n.ID() }}
+		if i == 0 {
+			opts.ObserveTransmit = func(r TransmitResult) { results <- r }
+		}
+		port, err := n.OpenIPPort(opts)
+		require.NoError(t, err)
+		defer port.Close()
+	}
+	packet := testIPv4(f.ips[0], dst, "out")
+	receive := func(want PeerID) {
+		t.Helper()
+		select {
+		case got := <-delivered:
+			require.Equal(t, want, got)
+		case <-time.After(4 * time.Second):
+			t.Fatal("missing delivery")
+		}
+	}
+	send := func(want PeerID) {
+		t.Helper()
+		require.NoError(t, client.port.WriteIP(PeerID{}, packet))
+		select {
+		case result := <-results:
+			if want == (PeerID{}) {
+				require.ErrorIs(t, result.Err, ErrPeerUnavailable)
+				return
+			}
+			require.NoError(t, result.Err)
+			require.Equal(t, want, result.Peer)
+		case <-time.After(4 * time.Second):
+			t.Fatal("missing transmission result")
+		}
+		receive(want)
+	}
+	_, err := client.ConnectEndpoint(t.Context(), f.opts[0].Auth.TrustedEndpoints[0])
+	require.NoError(t, err)
+	_, err = client.ResolveIP(t.Context(), dst)
+	require.NoError(t, err)
+	got, id := client.DownstreamGateway(dst)
+	require.Equal(t, rule, got)
+	require.Zero(t, id)
+	send(PeerID{})
+	require.ErrorIs(t, client.port.WriteIP(other.ID(), packet), ErrAddressUnauthorized)
+	_, err = client.ConnectEndpoint(t.Context(), f.opts[0].Auth.TrustedEndpoints[1])
+	require.NoError(t, err)
+
+	// An inbound flow from the other authorized site must not redirect its reply.
+	require.NoError(t, other.port.WriteIP(PeerID{}, testIPv4(dst, f.ips[0], "in")))
+	receive(client.ID())
+	send(gateway.ID())
+	cfg := f.opts[2].Topology
+	cfg.Members[0].RoutedPrefixes = nil
+	require.NoError(t, gateway.ApplyTopology(t.Context(), cfg))
+	// Deliver the signed withdrawal before the periodic exchange is due.
+	_, ok := client.learnIntroduction(t.Context(), gateway.localIntroduction(gateway.policy.Load()).record, nil)
+	require.True(t, ok)
+	send(PeerID{})
+	cfg.Members[0].RoutedPrefixes = []netip.Prefix{exit}
+	require.NoError(t, gateway.ApplyTopology(t.Context(), cfg))
+	// The next write must rediscover the gateway despite its cached withdrawal.
+	send(gateway.ID())
+	// The gateway now advertises a supernet. Only its pinned slice is imported.
+	require.NoError(t, gateway.port.WriteIP(PeerID{}, testIPv4(dst, f.ips[0], "return")))
+	receive(client.ID())
+}
+
+func TestImportedRouteValidation(t *testing.T) {
+	f := newFixture(t, "tcp")
+	self := f.cfg.Members[0]
+	prefix := netip.MustParsePrefix("192.0.2.0/24")
+	cfg := Topology{Automatic: true, Members: []Member{self}}
+	for _, via := range []netip.Addr{self.IPv6, netip.MustParseAddr("10.13.0.200"), prefix.Addr()} {
+		cfg.AcceptRoutes = ImportedRoutes{{Prefix: prefix, Via: via}}
+		require.ErrorContains(t, cfg.Validate(f.cluster, self.ID), "invalid gateway")
+	}
+	cfg.AcceptRoutes = ImportedRoutes{{Prefix: prefix}, {Prefix: prefix, Via: netip.MustParseAddr("fd42::24")}}
+	require.ErrorContains(t, cfg.Validate(f.cluster, self.ID), "duplicate route")
 }

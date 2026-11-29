@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
@@ -81,7 +82,20 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
-func handler(db *bolt.DB, host string) http.Handler {
+func writeAPIError(w http.ResponseWriter, err error, status int) {
+	var id lockedIssuer
+	if errors.As(err, &id) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusLocked)
+		writeJSON(w, struct{ Issuer string }{string(id)})
+		return
+	}
+	http.Error(w, err.Error(), status)
+}
+
+func handler(db *bolt.DB) http.Handler {
+	var unlocked sync.Map
+	issuers := func(tx *bolt.Tx) *issuerStore { return &issuerStore{tx: tx, unlocked: &unlocked} }
 	mux := http.NewServeMux()
 	download := func(w http.ResponseWriter, name, kind string, data []byte) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
@@ -94,7 +108,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			err = db.Update(apply)
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(status)
@@ -102,10 +116,13 @@ func handler(db *bolt.DB, host string) http.Handler {
 	mux.HandleFunc("GET /api/workspace", func(w http.ResponseWriter, _ *http.Request) {
 		var view inventory
 		if err := db.View(view.load); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeAPIError(w, err, http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, view)
+	})
+	mux.HandleFunc("POST /api/workspace/resume-issuance", func(w http.ResponseWriter, r *http.Request) {
+		update(w, r, &struct{}{}, http.StatusNoContent, func(tx *bolt.Tx) error { return issuers(tx).resumeIssuance() })
 	})
 	mux.HandleFunc("GET /api/members/{peer}", func(w http.ResponseWriter, r *http.Request) {
 		var details memberDetails
@@ -118,7 +135,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			return e
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, details)
@@ -136,14 +153,26 @@ func handler(db *bolt.DB, host string) http.Handler {
 			return nil
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, serials)
 	})
 	mux.HandleFunc("POST /api/issuers", func(w http.ResponseWriter, r *http.Request) {
 		var in authorityInput
-		update(w, r, &in, http.StatusCreated, func(tx *bolt.Tx) error { return addAuthority(tx, in) })
+		update(w, r, &in, http.StatusCreated, func(tx *bolt.Tx) error { return issuers(tx).addAuthority(in) })
+	})
+	mux.HandleFunc("POST /api/issuers/{id}/unlock", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Password string }
+		err := decode(w, r, &in)
+		if err == nil {
+			err = db.View(func(tx *bolt.Tx) error { return issuers(tx).unlock(r.PathValue("id"), in.Password) })
+		}
+		if err != nil {
+			writeAPIError(w, err, http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/issuers/{id}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
@@ -154,7 +183,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			return err
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			writeAPIError(w, err, http.StatusNotFound)
 			return
 		}
 		switch r.PathValue("file") {
@@ -172,7 +201,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			if in.CRL != "" {
 				return acceptCRL(tx, r.PathValue("id"), []byte(in.CRL))
 			}
-			_, err := publishCRL(tx, r.PathValue("id"), in.Serial)
+			_, err := issuers(tx).publishCRL(r.PathValue("id"), nil, in.Serial)
 			return err
 		})
 	})
@@ -192,12 +221,12 @@ func handler(db *bolt.DB, host string) http.Handler {
 				} else if kind != "identity" && kind != "grant" && kind != "reissue" && kind != "readmit" {
 					return errors.New("unknown certificate action")
 				}
-				result, err = enroll(tx, in, r.PathValue("peer"), kind)
+				result, err = issuers(tx).enroll(in, r.PathValue("peer"), kind)
 				return err
 			})
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("X-Nebula-Peer", result.peer)
@@ -217,19 +246,15 @@ func handler(db *bolt.DB, host string) http.Handler {
 				return err
 			}
 			store := issuerStore{tx: tx}
-			if _, _, err = m.activeGrant(&store); err != nil {
-				return err
-			}
-			m.ExtraIssuers = nil
-			sources, err := m.crlSources(&store)
+			grant, err := m.activeGrant(&store)
 			if err != nil {
 				return err
 			}
-			data = grantPEM(m.Grant, sources)
+			data = grant.pem()
 			return nil
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
 		download(w, "grant.pem", "application/x-pem-file", data)
@@ -245,7 +270,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			return e
 		})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
 		download(w, "deployment.zip", "application/zip", archive)
@@ -338,7 +363,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			if d.Token != "" {
 				run = db.Update
 			}
-			err = run(func(tx *bolt.Tx) error { var e error; result, e = decide(tx, d); return e })
+			err = run(func(tx *bolt.Tx) error { var e error; result, e = issuers(tx).decide(d); return e })
 		}
 		result.Replacement = nil
 		if errors.Is(err, errChanged) {
@@ -348,7 +373,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			return
 		}
 		if err != nil {
-			http.Error(w, err.Error(), 400)
+			writeAPIError(w, err, 400)
 			return
 		}
 		writeJSON(w, result)
@@ -371,7 +396,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			for _, v := range h {
 				if v.Serial == r.PathValue("serial") && v.Issuer == r.URL.Query().Get("issuer") {
 					if r.Method == "POST" {
-						_, err := publishCRL(tx, v.Issuer, v.Serial)
+						_, err := issuers(tx).publishCRL(v.Issuer, nil, v.Serial)
 						return err
 					}
 					der = v.DER
@@ -381,7 +406,7 @@ func handler(db *bolt.DB, host string) http.Handler {
 			return errors.New("certificate version not found")
 		})
 		if err != nil {
-			http.Error(w, err.Error(), 404)
+			writeAPIError(w, err, 404)
 			return
 		}
 		if r.Method == "POST" {
@@ -403,16 +428,10 @@ func handler(db *bolt.DB, host string) http.Handler {
 			http.Error(w, "Admin UI assets are missing. Run make build from the source tree and start build/nebula admin.", http.StatusServiceUnavailable)
 		})
 	}
-	originHost := strings.TrimSuffix(host, ":80")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self'; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		origin := r.Header.Get("Origin")
-		if (r.Host != host && r.Host != originHost) || (origin != "" && origin != "http://"+originHost) {
-			http.Error(w, "unexpected origin", http.StatusForbidden)
-			return
-		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
@@ -453,7 +472,7 @@ func Run(ctx context.Context, dir, address string, out io.Writer) error {
 		return err
 	}
 	defer l.Close()
-	server := http.Server{Handler: handler(db, l.Addr().String()), ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute}
+	server := http.Server{Handler: handler(db), ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
 	if _, err := fmt.Fprintf(out, "Nebula admin: http://%s\n", l.Addr()); err != nil {

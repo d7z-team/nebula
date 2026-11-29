@@ -40,8 +40,7 @@ func NewIssuers() (root, cluster pki.Issuer, err error) {
 	cert, err := root.IssueCA(csr, pki.CAProfile{
 		Scope: &pki.Scope{
 			Network: "demo", Cluster: true,
-			RoutedPrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
-			AnycastPools:   []netip.Prefix{netip.MustParsePrefix("10.13.0.192/27")},
+			AnycastPools: []netip.Prefix{netip.MustParsePrefix("10.13.0.192/27")},
 		},
 		PermittedIPs: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")},
 		MaxPathLen:   1, Subject: pkix.Name{CommonName: "Demo CA"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),

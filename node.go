@@ -321,15 +321,15 @@ func New(parent context.Context, o Options) (*Node, error) {
 	}
 	fingerprint := sha256.Sum256(o.Auth.ClusterCA.Raw)
 	o.Auth.ClusterCA = nil
-	view, err := o.Topology.compile(cluster)
-	if err != nil {
-		return nil, err
-	}
-	o.Topology = Topology{}
 	c, err := prepareCertificates(o.Auth.Certificates)
 	if err != nil {
 		return nil, err
 	}
+	view, err := o.Topology.compile(cluster, c.identity.ID)
+	if err != nil {
+		return nil, err
+	}
+	o.Topology = Topology{}
 	o.Auth.TrustedEndpoints = slices.Clone(o.Auth.TrustedEndpoints)
 	for _, ep := range o.Auth.TrustedEndpoints {
 		if !view.physicalEndpoint(ep) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gopkg.d7z.net/nebula/examples/demo"
@@ -17,7 +18,7 @@ func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	dir := t.TempDir()
 	require.NoError(t, demo.WriteCredentials(dir, opts[0].Auth))
-	const original = "routes: {accept: [192.0.2.0/24, 2001:db8::/48]}\nstatic_peers: ['tcp://[::1]:4242','udp://127.0.0.1:4242']\n"
+	const original = "routes: {accept: [{prefix: 192.0.2.0/24, via: fd13::2}, {prefix: 2001:db8::/48}]}\nstatic_peers: ['tcp://[::1]:4242','udp://127.0.0.1:4242']\n"
 	write := func(file, content string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600))
@@ -33,10 +34,12 @@ func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	defer node.Close()
 
-	write("node.yml", "routes: {accept: [2001:db8::/48, 192.0.2.0/24]}\nstatic_peers: ['udp://127.0.0.1:4242','tcp://[0:0:0:0:0:0:0:1]:4242','udp://127.0.0.1:4242']\n")
+	write("node.yml", "routes: {accept: [{prefix: 2001:db8::/48}, {prefix: 192.0.2.0/24, via: fd13::2}]}\nstatic_peers: ['udp://127.0.0.1:4242','tcp://[0:0:0:0:0:0:0:1]:4242','udp://127.0.0.1:4242']\n")
 	same := c.reload(t.Context(), node, r)
 	require.Empty(t, same.Restart)
 	require.Empty(t, same.Failed)
+	write("node.yml", strings.Replace(original, "fd13::2", "fd13::3", 1))
+	require.Equal(t, []string{"routes"}, c.reload(t.Context(), node, r).Restart)
 	write("pki/grant.pem", "incomplete")
 	write("node.yml", fmt.Sprintf("transport: {listen: {tcp: []}}\nstatic_peers: ['tcp://127.0.0.1:4000']\nrevocation:\n  deny_peers: ['%s']\n", self.ID))
 	report := c.reload(t.Context(), node, r)

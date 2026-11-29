@@ -1,10 +1,8 @@
 # nebula serve 配置参考
 
-`nebula serve -c node.yml` 读取一个 YAML 文档，默认路径为当前目录的 `node.yml`。文件路径都相对于节点配置所在目录。时长使用 Go 的单位，例如 `500ms`、`4s`、`5m`。运行 `nebula serve -check -c node.yml` 可离线校验证书、配置和路由。实际启动时才绑定监听并接入所选网卡。[最小配置](../examples/config/minimal.yml) · [部署场景](serve.md)
+`nebula serve -c node.yml` 读取一个 YAML 文档，默认路径为当前目录的 `node.yml`。配置中的相对文件路径以 YAML 所在目录为基准。时长使用 Go 的单位，例如 `500ms`、`4s`、`5m`。运行 `nebula serve -check -c node.yml` 可离线校验证书、配置和路由。实际启动时才绑定监听并接入所选网卡。[最小配置](../examples/config/minimal.yml) · [部署场景](serve.md)
 
 ## 节点配置
-
-Admin 导出的 `node.yml` 在 `static_peers` 中先列节点入口，再追加集群默认入口并去重。各签发者的名单来源写在 `revocation.crls`。更换入口或名单下载地址后，安装更新的配置并重启服务。[集群默认值与名单配置](admin.md#调整配置和权限)
 
 | 字段 | 缺省值 | 用法 |
 | --- | --- | --- |
@@ -30,23 +28,25 @@ Admin 导出的 `node.yml` 在 `static_peers` 中先列节点入口，再追加�
 | `interface.name`、`interface.route_table` | `nebula0`、主路由表 | 仅用于 Linux TUN。导入 IPv4 或 IPv6 的默认路由时须指定独立路由表，并为对应地址族配置宿主策略规则 |
 | `interface.mtu` | `1300` | 网卡 MTU，以字节计，最小 1280，最大为节点收包上限。适用于 tun、netstack 和 external |
 | `routes.advertise` | 空列表 | 本机实际提供的下游 CIDR，须在本机授权内。 |
-| `routes.accept` | 空列表 | 客户端从集群 CA 允许的下游范围中选择要导入的目的 CIDR。TUN、netstack 或 external 宿主安装这些路由，节点自动选用导入范围内通过验证的网关通告。网关授权由提供该前缀的一方持有。IPv4、IPv6 默认路由分别显式填写。仅调整这一列表的顺序无需重启。 |
+| `routes.accept` | 空列表 | 每项填写集群许可内的目的 `prefix`，可选的 `via` 为其他节点的 IPv4 或 IPv6 集群主地址。相同前缀只填一次，重叠时按最长本地前缀。省略网关则自动选路，指定网关则仅使用它对该目的有效的签名通告。三个 IP 接口模式共用此策略。IPv4 和 IPv6 默认出口分别配置。变更前缀或网关需重启，仅调整顺序无需重启。 |
 | `forwards.mesh_to_host`、`forwards.host_to_mesh` | 空列表 | 仅限 netstack。每项必填 `protocol`（tcp/udp）、`listen`、`target`。宿主监听和目标用明确 IP:端口；集群监听可选单个主地址或已启用的 VIP。`:端口` 同时监听两个主地址，端口为 1–65535。显式 IP 监听可填端口 0 自动分配，实际端口见 `nebula status`。目标端口须非零。IPv6 端口地址形如 `"[fd13::2]:53"` |
 
 启动后用 Ctrl-C 或 SIGTERM 停止。Unix SIGHUP 或管理接口 `POST /reload` 可更新原路径的节点叶、私钥和授权，也会更新吊销名单并刷新已有远程订阅。替换信任锚、修改文件路径、连接入口、传输、接口、中继和路由、VIP、组投递、端口映射或探测参数，需要重启。日志中的 `restart_required` 列出与启动配置不同的静态 YAML 字段。普通根、集群 CA 及 CRL 签发者在启动时固定。有订阅时，授权换签发链需随新配置重启。[重载操作与日志](serve.md#在线重载)
 
 ## 吊销
 
+整个 `revocation` 段可省略。节点按证书链认证，远程吊销信息仅从已配置的来源获取。本地拒绝规则可以单独启用。
+
 | `revocation` 下的字段 | 缺省值 | 用法与生效方式 |
 | --- | --- | --- |
 | `deny_peers` | 空列表 | 按 PeerID 拒绝节点公钥，包含同钥续签。SIGHUP 重读配置中的列表 |
 | `deny_certificates` | 空列表 | 每项为仅含一张 PEM 证书的路径。按完整 DER 匹配身份或授权链上的证书。SIGHUP 重读列表和文件 |
-| `interval` | `5m` | 正的轮询间隔；所有订阅共用。启动时每个来源拉取一次，定时到期及重载时再次拉取，单源同时最多一个请求 |
-| `cache_dir` | `state/crl` | 每个节点专用的可写状态目录。省略时，命令使用 `$STATE_DIRECTORY/crl`，嵌入应用使用 `service.Options.StateDir` 下的 `crl/`；未指定状态目录时均使用部署目录下的 `state/crl`。每个签发者一份经验证的 DER。 |
-| `crls[].issuer` | 必填 | 直属签发者证书的 DER SHA-256，小写十六进制。从本机根和授权链中按指纹选取验签 CA。 |
+| `interval` | `5m` | 所有订阅共用的轮询间隔。启动、定时轮询及重载均触发拉取，同一来源复用在途请求 |
+| `cache_dir` | `state/crl` | 已验签名单的缓存目录，每个节点独占。显式配置优先。省略时，命令优先用 `$STATE_DIRECTORY/crl`，Go 宿主优先用 `Options.StateDir` 下的 `crl/`；缺省回落到部署目录下的 `state/crl`。 |
+| `crls[].issuer` | 必填 | 直属签发者证书的 DER SHA-256，小写十六进制。用于选取本机链上的验签 CA，或与链外的 `issuer_file` 核对。 |
 | `crls[].issuer_file` | 链外 CA 必填 | 补充签发者的单张 PEM 公共证书，须符合 `issuer` 指纹。 |
-| `crls[].min_number` | `0` | Admin 导出时自动带入已知的最低名单编号。手写配置可省略。 |
+| `crls[].min_number` | `0` | 节点可接受的最低 CRL 编号，使用十进制。Admin 从签发者当前的名单填写，手写时可省略。 |
 | `crls[].url` | 必填 | 完整签名名单的 HTTP(S) 静态地址。直接 GET，禁止重定向，超时 15 秒，上限 16 MiB。 |
 | `crls[].via` | `host` | 本机根和自身授权链使用宿主网络和 DNS。导出配置省略默认的 `host`。补充来源可选 `mesh`，以分发服务的集群主地址访问，支持 netstack、TUN 或提供 `DialMesh` 的 external 宿主。 |
 
-多个签发者、多个来源及手动规则合并生效。每个来源按递增的 CRL 编号接受直接签发、覆盖整个签发范围的完整名单，并验证签名、签发者和有效时间。名单通过实际证书链中的直接签发者和序列号确定撤销对象。调整来源、签发 CA 或间隔后重启。[首次启动、断网与恢复](serve.md#证书吊销)
+每个签发者可配置一个来源。所有已订阅签发者的名单与手动拒绝规则共同生效。每个来源按递增的 CRL 编号接受直接签发、覆盖整个签发范围的完整名单，并验证签名、签发者和有效时间。名单通过实际证书链中的直接签发者和序列号确定撤销对象。调整来源、签发 CA 或间隔后重启。[首次启动、断网与恢复](serve.md#证书吊销)

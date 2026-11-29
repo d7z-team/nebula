@@ -41,6 +41,7 @@ func run() error {
 			return ep.Address.Addr().IsLoopback()
 		}
 	}
+	options[1].Topology.AcceptRoutes = nebula.ImportedRoutes{{Prefix: gateway.RoutedPrefixes[0], Via: gateway.IPv4}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	entrance, err := demo.Listen(ctx, "udp", options[:1])
@@ -74,9 +75,8 @@ func run() error {
 		fmt.Printf("%s connected to %s (%d neighbors, %d direct paths, %d relayed paths)\n", node.ID(), id, neighbors, direct, relayed)
 	}
 	dst := netip.MustParseAddr("172.30.0.42")
-	var matches []nebula.IPMatch
 	for {
-		matches, err = nodes[1].ResolveIP(ctx, dst)
+		_, err := nodes[1].ResolveIP(ctx, dst)
 		if err == nil {
 			break
 		}
@@ -90,16 +90,19 @@ func run() error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	target := matches[0]
-	fmt.Printf("%s via %s (%s)\n", dst, target.Peer, target.Prefix)
-	if err := nodes[1].ConnectPeerID(ctx, target.Peer); err != nil {
+	rule, peer := nodes[1].DownstreamGateway(dst)
+	if peer != gateway.ID {
+		return fmt.Errorf("no eligible gateway for %s via %s", rule.Prefix, rule.Via)
+	}
+	fmt.Printf("%s via %s (%s)\n", dst, rule.Via, peer)
+	if err := nodes[1].ConnectPeerID(ctx, peer); err != nil {
 		return err
 	}
-	if err := demo.ExchangeIPv6(ctx, nodes[1], nodes[2], target.Peer); err != nil {
+	if err := demo.ExchangeIPv6(ctx, nodes[1], nodes[2], peer); err != nil {
 		return err
 	}
-	fmt.Printf("IPv6 reply from %s\n", target.Peer)
-	for _, row := range nodes[1].InspectIP(target.Addresses.IPv4) {
+	fmt.Printf("IPv6 reply from %s\n", peer)
+	for _, row := range nodes[1].InspectIP(rule.Via) {
 		fmt.Printf("%s %s: peer=%s instance=%s node-sha256=%s grant-sha256=%s\n",
 			row.Source, row.Decision, row.Peer, row.Instance, row.NodeSHA256, row.GrantSHA256)
 	}

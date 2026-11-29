@@ -208,7 +208,7 @@ func TestChainDeadlineAndTopologyAdmission(t *testing.T) {
 	// The first node initially knows only its own identity and the second member.
 	local := f.cfg
 	local.Members = slices.Clone(local.Members[:2])
-	require.NoError(t, local.Validate(f.cluster))
+	require.NoError(t, local.Validate(f.cluster, f.cfg.Members[0].ID))
 	deadline := time.Now().Add(15 * time.Minute)
 	var limit atomic.Pointer[time.Time]
 	limit.Store(&deadline)
@@ -234,7 +234,7 @@ func TestChainDeadlineAndTopologyAdmission(t *testing.T) {
 	conflict.IPv4 = b
 	local.Members = append(local.Members, conflict)
 	want := fmt.Sprintf("duplicate primary address %s: %s and %s", b, f.cfg.Members[1].ID, conflict.ID)
-	require.EqualError(t, local.Validate(f.cluster), want)
+	require.EqualError(t, local.Validate(f.cluster, f.cfg.Members[0].ID), want)
 	require.EqualError(t, n.ApplyTopology(t.Context(), local), want)
 	require.NoError(t, n.ConnectPeer(t.Context(), b))
 	require.NoError(t, n.ApplyTopology(t.Context(), f.cfg))
@@ -329,7 +329,7 @@ func TestAddressPairPolicyAndReassignment(t *testing.T) {
 	wrong := f.issue(keyAddr, pki.Scope{}, m.addresses())
 	require.Error(t, b.ReloadCertificates(t.Context(), wrong))
 	f.cfg.Members = append(f.cfg.Members, m)
-	require.Error(t, f.cfg.Validate(f.cluster))
+	require.Error(t, f.cfg.Validate(f.cluster, f.cfg.Members[0].ID))
 	f.cfg.Members = slices.Delete(f.cfg.Members, 1, 2)
 	port, err := a.OpenIPPort(IPPortOptions{Deliver: func(PeerID, []byte) {}})
 	require.NoError(t, err)

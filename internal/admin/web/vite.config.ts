@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-const backend = 'http://127.0.0.1:8380'
 export default defineConfig({
   plugins: [
     vue(),
@@ -23,15 +22,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '/api/': {
-        target: backend,
-        changeOrigin: true,
-        configure(proxy) {
-          proxy.on('proxyReq', (outgoing, incoming) => {
-            if (incoming.headers.origin === 'http://127.0.0.1:5173') outgoing.setHeader('Origin', backend)
-          })
-        }
-      }
+      '/api/': 'http://127.0.0.1:8380'
     }
   },
   build: { license: { fileName: 'licenses.txt' } }

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/internal/deploycfg"
 	"gopkg.d7z.net/nebula/pki"
 	"gopkg.d7z.net/nebula/service"
@@ -50,7 +51,7 @@ func testWorkspace(t *testing.T) workspaceTest {
 	db, e := openWorkspace(filepath.Join(t.TempDir(), "signer"))
 	require.NoError(t, e)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return workspaceTest{t, db, handler(db, "localhost")}
+	return workspaceTest{t, db, handler(db)}
 }
 
 func (w workspaceTest) call(method, path string, input any, status int) []byte {
@@ -94,17 +95,10 @@ func (w workspaceTest) decision(d decision, status int) withdrawal {
 	return result
 }
 
-func (w workspaceTest) setCRLURL(id string) {
-	w.Helper()
-	w.call("PUT", "issuers/"+id+"/source", map[string]string{"URL": "https://pki.example/" + id + ".crl"}, 204)
-}
-
 func (w workspaceTest) seed() {
 	w.Helper()
 	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
 	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}, Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Pools: []netip.Prefix{netip.MustParsePrefix("10.13.0.192/27")}}, 201)
-	w.setCRLURL("root")
-	w.setCRLURL("cluster")
 }
 
 func unzip(t *testing.T, data []byte) map[string][]byte {
@@ -137,11 +131,6 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 		_, _ = w.Write(list.Body.Bytes())
 	}))
 	defer distribution.Close()
-	missing := w.request("POST", "members", `{"Generate":true,"Name":"edge","Issuer":"site"}`, 400)
-	require.Contains(t, string(missing), "site: configure the CRL download URL")
-	for _, id := range []string{"site", "cluster", "root"} {
-		w.request("PUT", "issuers/"+id+"/source", fmt.Sprintf(`{"URL":%q}`, distribution.URL+"/"+id), 204)
-	}
 	w.request("POST", "members", `{"Generate":true,"Name":"edge","Settings":{"Interface":{"Mode":"tun","Name":"wrong/name"}}}`, 400)
 	in := memberInput{Name: "edge", Issuer: "site", Generate: true}
 	in.Settings.Interface.MTU = 1400
@@ -149,13 +138,16 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 	in.Settings.Broadcast = true
 	in.Settings.Multicast.Enabled = true
 	in.Settings.Multicast.Groups = []netip.Addr{netip.MustParseAddr("ff05::80")}
-	in.Settings.Routes.Accept = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	in.Routes = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	in.Settings.Routes.Advertise = []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
+	in.Settings.Routes.Accept = nebula.ImportedRoutes{{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Via: netip.MustParseAddr("10.13.0.17")}}
 	in.Settings.Forwards.MeshToHost = []deploycfg.Forward{{Protocol: "tcp", Listen: ":8443", Target: "127.0.0.1:443"}}
 	in.Settings.Forwards.HostToMesh = []deploycfg.Forward{{Protocol: "udp", Listen: "127.0.0.1:0", Target: "[fd13::1]:53"}}
 	files := unzip(t, w.call("POST", "members", in, 200))
-	var settings deploycfg.Deployment
-	require.NoError(t, yaml.Unmarshal(files["node.yml"], &settings))
-	require.Equal(t, in.Settings, settings)
+	var cfg deploycfg.File
+	require.NoError(t, yaml.Unmarshal(files["node.yml"], &cfg))
+	require.Equal(t, in.Settings, cfg.Deployment)
+	require.Empty(t, cfg.Revocation.CRLs)
 	require.ElementsMatch(t, []string{"node.yml", "pki/node.pem", "pki/node.key", "pki/grant.pem", "pki/root.pem"}, slices.Collect(maps.Keys(files)))
 	for name, data := range files {
 		path := filepath.Join(dir, name)
@@ -163,13 +155,23 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, data, 0o600))
 	}
 	path := filepath.Join(dir, "node.yml")
-	config := []byte(string(files["node.yml"]) + "transport:\n  listen:\n    udp:\n      - 127.0.0.1:0\n")
-	require.NoError(t, os.WriteFile(path, config, 0o600))
+	const listen = "transport:\n  listen:\n    udp:\n      - 127.0.0.1:0\n"
+	require.NoError(t, os.WriteFile(path, append(files["node.yml"], listen...), 0o600))
 	require.NoError(t, service.Check(t.Context(), path, service.Options{}))
+	if runtime.GOOS == "linux" {
+		svc, err := service.Start(t.Context(), path, service.Options{})
+		require.NoError(t, err)
+		status, err := svc.Status(t.Context(), netip.Addr{})
+		require.NoError(t, svc.Close())
+		require.NoError(t, err)
+		require.True(t, status.Node.Ready)
+		require.Empty(t, status.CRLs)
+	}
 	var view inventory
 	require.NoError(t, json.Unmarshal(w.request("GET", "workspace", "", 200), &view))
 	require.Len(t, view.Members, 1)
 	m := view.Members[0]
+	require.Equal(t, in.Settings.Routes.Advertise, m.AdvertisedRoutes)
 	require.Equal(t, "10.13.0.32", m.Addresses.IPv4.String())
 	require.Equal(t, "fd13::20", m.Addresses.IPv6.String())
 	site, err := pki.ParseCertificatesPEM(files["pki/grant.pem"])
@@ -181,11 +183,17 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 			tx, err := db.Begin(true)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, tx.Rollback()) }()
-			_, err = publishCRL(tx, leaf.issuer, leaf.serial)
+			_, err = (&issuerStore{tx: tx}).publishCRL(leaf.issuer, nil, leaf.serial)
 			require.NoError(t, err)
-			_, err = enroll(tx, memberInput{}, m.Peer, "grant")
+			var current inventory
+			require.NoError(t, current.load(tx))
+			require.Empty(t, current.Members[0].AdvertisedRoutes)
+			_, err = (&issuerStore{tx: tx}).enroll(memberInput{}, m.Peer, "grant")
 			require.ErrorContains(t, err, "issuer "+leaf.issuer+" revoked serial "+leaf.serial)
 		})
+	}
+	for _, id := range []string{"site", "cluster", "root"} {
+		w.request("PUT", "issuers/"+id+"/source", fmt.Sprintf(`{"URL":%q}`, distribution.URL+"/"+id), 204)
 	}
 	w.request("POST", "members/"+m.Peer+"/grant", `{"IPv4":"10.13.0.33","IPv6":"fd13::21"}`, 204)
 	renewed := unzip(t, w.request("GET", "members/"+m.Peer+"/bundle", "", 200))
@@ -201,6 +209,7 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 	}
 
 	ctx := t.Context()
+	require.NoError(t, os.WriteFile(path, append(renewed["node.yml"], listen...), 0o600))
 	svc, err := service.Start(ctx, path, service.Options{SocketPath: socket})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, svc.Close()) }()
@@ -263,12 +272,9 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	defer db.Close()
 	_, err = openWorkspace(dir)
 	require.Error(t, err)
-	h := handler(db, "localhost")
-	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"root"}`).Code)
+	h := handler(db)
+	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"root","Password":"takeover-root"}`).Code)
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"cluster","Parent":"root","Network":"test","Prefixes":["10.0.0.0/28","fd00::/124"]}`).Code)
-	for _, id := range []string{"root", "cluster"} {
-		require.Equal(t, 204, panelRequest(h, "PUT", "issuers/"+id+"/source", fmt.Sprintf(`{"URL":"https://pki.example/%s.crl"}`, id)).Code)
-	}
 	const count = 8
 	var wg sync.WaitGroup
 	codes := make(chan int, count)
@@ -296,7 +302,7 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	db, err = openWorkspace(dir)
 	require.NoError(t, err)
 	defer db.Close()
-	source := workspaceTest{t, db, handler(db, "localhost")}
+	source := workspaceTest{t, db, handler(db)}
 	reopened := source.view()
 	require.Len(t, reopened.Members, count)
 	require.Equal(t, m.Peer, reopened.Members[0].Peer)
@@ -317,8 +323,26 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 			}
 			return nil
 		}))
+		if id == "root" {
+			require.Contains(t, in.Key, "BEGIN ENCRYPTED PRIVATE KEY")
+			in.Password = "incorrect"
+			takeover.call("POST", "issuers", in, 400)
+			in.Password = "takeover-root"
+		} else {
+			in.Password = "protect imported key"
+		}
 		takeover.call("POST", "issuers", in, 201)
-		takeover.setCRLURL(id)
+		require.NoError(t, takeover.db.View(func(tx *bolt.Tx) error {
+			stored := tx.Bucket([]byte(signers)).Get([]byte(id))
+			if id == "root" {
+				require.Equal(t, in.Key, string(stored))
+			} else {
+				block, _ := pem.Decode(stored)
+				require.NotNil(t, block)
+				require.Equal(t, encryptedKeyLabel, block.Type)
+			}
+			return nil
+		}))
 	}
 	importMember := func(m memberSummary, status int) []byte {
 		t.Helper()
@@ -350,13 +374,15 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	require.Equal(t, m.Grant.Serial, list.RevokedCertificateEntries[0].SerialNumber.String())
 }
 
-func TestPanelAccessBoundary(t *testing.T) {
+func TestPanelAPIBehindProxy(t *testing.T) {
 	h := testWorkspace(t).api
 	for _, tc := range []struct {
 		host, origin, site string
 		status             int
 	}{
-		{"localhost", "", "", 200}, {"another.example", "", "", 403}, {"localhost", "http://another.example", "", 403}, {"localhost", "", "cross-site", 403}, {"localhost", "http://localhost", "same-origin", 200},
+		{"panel.example", "https://panel.example", "same-origin", http.StatusOK},
+		{"127.0.0.1:8380", "https://panel.example", "same-origin", http.StatusOK},
+		{"panel.example", "https://another.example", "cross-site", http.StatusForbidden},
 	} {
 		r := httptest.NewRequest("GET", "http://"+tc.host+"/api/workspace", nil)
 		r.Header.Set("Sec-Fetch-Site", tc.site)
@@ -377,9 +403,6 @@ func TestDelegatedGrantValidityAndHistory(t *testing.T) {
 	delete(cluster, "not_after")
 	w.call("POST", "issuers", cluster, 201)
 	w.call("POST", "issuers", map[string]any{"ID": "field", "Parent": "cluster", "Prefixes": []string{"10.13.0.16/28", "fd13::10/124"}, "not_after": siteEnd}, 201)
-	for _, id := range []string{"root", "cluster", "field"} {
-		w.setCRLURL(id)
-	}
 	end := now.AddDate(0, 1, 0)
 	input := map[string]any{"Generate": true, "Name": "station", "Issuer": "field", "not_after": rootEnd}
 	w.call("POST", "members", input, 400)

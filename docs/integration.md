@@ -31,7 +31,7 @@ return svc.Wait()
 
 在部署文件中设置 `interface.mode: external`，通过 `service.Options.OpenInterface` 接入平台创建的设备。回调取得已验证的双栈主地址（前缀保留主机位）、已启用的任播地址、应安装的路由以及 MTU。宿主按这些值配置系统 VPN 后返回 `io.ReadWriteCloser`。每次读写对应一个完整的 IPv4 或 IPv6 包，首字节为 IP 头。设备须支持并发写和关闭，`Close` 必须能唤醒阻塞的读写。回调成功后由服务关闭设备，回调失败时由宿主清理尚未交付的资源。
 
-Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧 CRL（含 DNS）套接字排除在隧道外。若订阅了 `via: mesh` 的额外 CRL，提供 `DialMesh` 使请求经过已建立的 VPN。签发链上的名单仍从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
+Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧 CRL（含 DNS）套接字排除在隧道外。若订阅了 `via: mesh` 的额外 CRL，提供 `DialMesh` 使请求经过已建立的 VPN。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
 
 ## 从节点 API 接入
 
@@ -173,7 +173,7 @@ opts.Transport.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 
 按需连接失去最后一条路径后，可以再次调用连接 API，也可以向成员主地址写包来触发建链。要持续维护物理入口，首次用 `ConnectEndpoint(ctx, ep)` 取得已认证成员的 ID，此后用 `EndpointDialNeeded(peer, ep)` 判断是否需要重拨。服务模式通过 `static_peers` 自动完成这项工作。[服务配置](serve.md)
 
-设置 `Topology.Automatic` 后，宿主可只提供本机 `Member`。本机 `Transit` 决定是否作为动态中继。将本机提供的前缀、服务 VIP 和组订阅写入成员条目，导入的下游前缀写入 `Topology.AcceptRoutes`。网卡适配器从节点读取自动导入的前缀，额外的 `RouteTable` 可用于宿主指定的静态网关。主地址或服务可经现有邻居按需查询。显式拓扑通过成员条目及双向链路指定邻接关系。[服务端配置](serve-config.md)
+设置 `Topology.Automatic` 后，宿主可只提供本机 `Member`。本机 `Transit` 决定是否作为动态中继。将本机提供的前缀、服务 VIP 和组订阅写入成员条目，客户端将每个下游目的写入 `Topology.AcceptRoutes`，其中 `ImportedRoute.Prefix` 指定网段，可选的 `Via` 填网关的集群主地址。用 `node.DownstreamGateway(dst)` 可在本地查看命中规则和候选网关，尚无候选时返回零 ID。网卡适配器从节点读取自动导入的前缀，额外的 `RouteTable` 可用于宿主指定的静态网关。主地址或服务可经现有邻居按需查询。显式拓扑通过成员条目及双向链路指定邻接关系。[服务端配置](serve-config.md)
 
 ### 在首个业务包前预连接
 
@@ -197,12 +197,12 @@ for _, m := range matches {
 
 | 查询目的 | API | 返回哪些成员 |
 | --- | --- | --- |
-| 找到主地址所有者或已知网关 | `ResolveIP(ctx, dst)` | 命中本机有效的签名介绍时直接返回，否则查询邻居。主地址精确匹配；下游地址返回每个网关最具体的匹配前缀。 |
+| 查找主地址所有者、自动模式的 VIP 实例或已知网关 | `ResolveIP(ctx, dst)` | 命中本机有效的签名介绍时直接返回，否则查询邻居。主地址精确匹配；下游地址返回每个网关最具体的匹配前缀。 |
 | 已有默认出口，寻找新加入的站点网关 | `RefreshIP(ctx, dst)` | 对下游单播地址或自动模式的服务 VIP 发起或加入一轮查询。结果包含本节点自身匹配的通告，以及本轮收到的有效应答。邻居也可用缓存的签名介绍应答。 |
 
 两者都按前缀长度降序、再按成员身份排序。一次查询受邻接和时间预算限制，某网关本轮缺席时，其有效缓存仍可供 `ResolveIP` 使用。同一地址的并发网络查询共享请求，各调用方可以独立取消等待。[可运行示例](../examples/discovery/main.go)
 
-`IPMatch.Addresses` 给出签名授权中的两个主地址。选中结果后调用 `ConnectPeerID(ctx, m.Peer)`，握手验证该公钥持有者及其在本集群的双栈地址授权。在显式拓扑模式中，宿主核准网关及其前缀后用 `ApplyTopology` 安装视图；自动模式采用本机导入范围内的有效通告。再调用 `port.WriteIP(m.Peer, packet)`，收发双方根据各自拓扑和会话使用的集群授权校验数据。[网关实例](../examples/gateway/main.go) · [组地址与任播交付](addressing.md)
+`IPMatch.Addresses` 给出签名授权中的两个主地址。显式拓扑下，宿主可据此核准网关、通过 `ApplyTopology` 安装路由权限，然后用 `ConnectPeerID(ctx, peer)` 建链。自动拓扑下，发送下游包时传入 `port.WriteIP(nebula.PeerID{}, packet)`，节点会应用本机的导入规则、固定网关与流绑定。[网关实例](../examples/gateway/main.go) · [组地址与任播交付](addressing.md)
 
 两个成员共用外层 NAT，而其中一个成员还在内层网关之后时，中间网段上的成员可能无法经公网地址回连。如果宿主知道内层网关面向中间网段的映射，例如 UDP `100.64.0.2:45001`，可以将它加入内层成员的 `Options.Transport.AdvertiseEndpoints`。采用默认通告策略时，中间网段的成员便可从签名介绍取得该地址并尝试直连。[NAT 场景重放](testing.md#运行测试) · [发现与选路机制](mesh.md#发现选路与中继)
 
@@ -247,7 +247,7 @@ if path, ok := node.PreferredPath(peerID); ok {
 }
 ```
 
-`PreferredPath` 只读取本机已建立且获准承载一般流量的会话并返回独立快照。尚未建链或已失去全部路径时返回 `false`。直连的下一跳就是对端，`Endpoint` 为当前连接地址。中继的 `Circuit` 从本机到对端按顺序列出成员，`Endpoint` 为零值。要查某个下游 IP，可先用 `ResolveIP` 找到网关，再查到该网关的路径。某个包实际采用的电路以 `ObserveTransmit` 为准。
+`PreferredPath` 只读取本机已建立且获准承载一般流量的会话并返回独立快照。尚未建链或已失去全部路径时返回 `false`。直连的下一跳就是对端，`Endpoint` 为当前连接地址。中继的 `Circuit` 从本机到对端按顺序列出成员，`Endpoint` 为零值。在自动拓扑中检查下游 IP 时，用 `DownstreamGateway(dst)` 读取本机命中的导入规则和候选网关，再用 `PreferredPath` 检查到该网关的路径。若需排查某个包实际选用的成员和路径，查看 `ObserveTransmit`。
 
 ### 拨号、探活与容量参数
 

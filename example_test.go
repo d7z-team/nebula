@@ -77,7 +77,7 @@ func ExampleTopology_Validate() {
 	if err != nil {
 		panic(err)
 	}
-	if err := topology.Validate(cluster); err != nil {
+	if err := topology.Validate(cluster, topology.Members[0].ID); err != nil {
 		fmt.Println(err)
 		return
 	}

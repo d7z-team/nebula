@@ -94,7 +94,8 @@ Run `go doc gopkg.d7z.net/nebula` for the Go API. The project guides are in Chin
 - Run a node: [Quickstart](docs/quickstart.md) · [Deployment](docs/serve.md) · [YAML reference](docs/serve-config.md)
 - Embed a node: [Go integration guide](docs/integration.md) · [Go quickstart](examples/quickstart)
 - [Addressing and routing](docs/addressing.md) · [Sharing a listener](docs/portshare.md)
-- [Certificates and authorization](docs/pki.md) · [Mesh protocol](docs/mesh.md)
+- Issue credentials and prepare deployment bundles. [Signing workspace](docs/admin.md) · [Offline PKI](docs/pki.md)
+- [Mesh protocol and trust model](docs/mesh.md)
 
 Development checks and commands for replaying network faults are in the project guides. [Repository conventions](AGENTS.md) · [Testing guide](docs/testing.md)
 

@@ -13,6 +13,7 @@ export interface Bundle {
 
 export async function sync() {
   inventory.value = await json<Inventory>('workspace')
+  return inventory.value
 }
 export async function act<T>(action: () => Promise<T>) {
   if (busy.value) return

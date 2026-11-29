@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/internal/deploycfg"
 	"gopkg.d7z.net/nebula/pki"
 
@@ -29,7 +30,6 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	allowed := netip.MustParsePrefix("192.0.2.0/24")
 	enabled := netip.MustParsePrefix("192.0.2.0/25")
 	w.call("POST", "issuers", authorityInput{ID: "site", Parent: "cluster", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65")}, Routes: []netip.Prefix{allowed}}, 201)
-	w.setCRLURL("site")
 	vip := netip.MustParseAddr("10.13.0.200")
 	in := memberInput{Name: "edge", Generate: true, Routes: []netip.Prefix{allowed}, VIPs: []netip.Addr{vip}}
 	in.Settings.AnycastIPs = in.VIPs
@@ -42,6 +42,8 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	dual := deploycfg.Forward{Protocol: "udp", Listen: ":53", Target: "127.0.0.1:5353"}
 	primary := deploycfg.Forward{Protocol: "tcp", Listen: netip.AddrPortFrom(m.Addresses.IPv4, 53).String(), Target: dual.Target}
 	service := deploycfg.Forward{Protocol: "udp", Listen: netip.AddrPortFrom(vip, 53).String(), Target: dual.Target}
+	conflictingGateway := netip.MustParseAddr("10.13.0.42")
+	settings.Routes.Accept = nebula.ImportedRoutes{{Prefix: allowed, Via: conflictingGateway}}
 	settings.Forwards.MeshToHost = []deploycfg.Forward{dual, primary, service}
 	settings.Forwards.HostToMesh = []deploycfg.Forward{{Protocol: "udp", Listen: "127.0.0.1:1053", Target: service.Listen}}
 	settings.StaticPeers = []string{"udp://192.0.2.8:4242"}
@@ -69,8 +71,10 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	history := w.details(m.Peer)
 	require.Len(t, history.Identities, 2)
 	require.Len(t, history.Grants, 2)
-	next := memberInput{Name: "edge", Issuer: "site", IPv4: netip.MustParseAddr("10.13.0.41"), IPv6: m.Addresses.IPv6, Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}}
+	next := memberInput{Name: "edge", Issuer: "site", IPv4: conflictingGateway, IPv6: m.Addresses.IPv6, Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}}
 	change := decision{target: target{"grant", m.Peer}, Change: &next}
+	require.Contains(t, string(w.call("POST", "decisions", change, 400)), "192.0.2.0/24")
+	next.IPv4 = netip.MustParseAddr("10.13.0.41")
 	preview := w.decision(change, 200)
 	require.Equal(t, []netip.Prefix{enabled}, preview.RemovedRoutes)
 	require.Equal(t, []deploycfg.Forward{primary, service}, preview.RemovedForwards)
@@ -99,7 +103,7 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	before := w.call("GET", "issuers/root/list.crl", nil, 200)
 	err := w.db.Update(func(tx *bolt.Tx) error {
 		require.NoError(t, tx.Bucket([]byte(signers)).Put([]byte("site"), []byte("broken signer")))
-		_, err := decide(tx, retire)
+		_, err := (&issuerStore{tx: tx}).decide(retire)
 		return err
 	})
 	require.Error(t, err)
@@ -162,7 +166,6 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 				input.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(a.Cert))
 			}
 			local.call("POST", "issuers", input, 201)
-			local.setCRLURL(id)
 		}
 		return nil
 	}))
@@ -206,11 +209,74 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	require.True(t, local.decision(retire, 200).Completed)
 }
 
+func TestResumeArchivedWorkspaceIssuers(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cluster-revoked=%t", revoked), func(t *testing.T) {
+			w := testWorkspace(t)
+			w.seed()
+			affected := []target{{"ca", "root"}, {"ca", "cluster"}}
+			for _, site := range []string{"east", "west"} {
+				w.call("POST", "issuers", authorityInput{ID: site, Parent: "cluster", Prefixes: []netip.Prefix{
+					netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65"),
+				}}, 201)
+				affected = append(affected, target{"ca", site})
+			}
+			west := decision{target: target{"ca", "west"}}
+			west.Token = w.decision(west, 200).Token
+			w.decision(west, 200)
+			w.call("POST", "members", memberInput{Name: "former", Generate: true}, 200)
+			peer := w.view().Members[0].Peer
+			if revoked {
+				for _, ca := range w.view().Issuers {
+					if ca.ID == "cluster" {
+						w.call("POST", "issuers/root/crl", map[string]string{"Serial": ca.Serial}, 204)
+					}
+				}
+			}
+			crl := w.call("GET", "issuers/root/list.crl", nil, 200)
+			// Recreate the local records and receipt left by a workspace-wide archive.
+			legacy := withdrawal{
+				Target: target{"ca", "root"}, Token: "legacy",
+				Affected: append(affected, target{"identity", peer}, target{"grant", peer}),
+			}
+			require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { return applyWithdrawal(tx, &legacy) }))
+			key, err := pki.GenerateKey("ed25519")
+			require.NoError(t, err)
+			csr, err := pki.CreateCSR(key, pkix.Name{CommonName: "new"})
+			require.NoError(t, err)
+			identity := memberInput{Name: "new", IdentityOnly: true, CSR: string(pem.EncodeToMemory(&pem.Block{
+				Type: "CERTIFICATE REQUEST", Bytes: csr.Raw,
+			})), Fingerprint: fmt.Sprintf("%x", sha256.Sum256(csr.RawSubjectPublicKeyInfo))}
+			require.Contains(t, string(w.call("POST", "members", identity, 400)), "issuer root is inactive")
+			w.call("POST", "workspace/resume-issuance", nil, 204)
+			w.call("POST", "decisions", decision{target: legacy.Target, Token: legacy.Token}, 400)
+			require.Equal(t, crl, w.call("GET", "issuers/root/list.crl", nil, 200))
+			v := w.view()
+			for _, ca := range v.Issuers {
+				require.Equal(t, ca.ID == "west", ca.Archived, ca.ID)
+			}
+			old := v.Members[0]
+			require.True(t, old.Identity.Archived)
+			require.True(t, old.Grant.Archived)
+			w.call("GET", "members/"+peer+"/bundle", nil, 400)
+			w.call("POST", "members", identity, 204)
+			status := 200
+			if revoked {
+				status = 400
+			}
+			w.call("POST", "members", memberInput{Name: "pair", Issuer: "east", Generate: true}, status)
+		})
+	}
+}
+
 func TestRetireDelegationBranch(t *testing.T) {
 	w := testWorkspace(t)
 	w.seed()
+	for _, ca := range w.view().Issuers {
+		require.NotContains(t, ca.Actions, "retire")
+		w.call("POST", "decisions", decision{target: target{"ca", ca.ID}}, 400)
+	}
 	w.call("POST", "issuers", authorityInput{ID: "site", Parent: "cluster", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65")}}, 201)
-	w.setCRLURL("site")
 	w.call("POST", "members", memberInput{Name: "branch", Issuer: "site", Generate: true}, 200)
 	w.call("POST", "members", memberInput{Name: "sibling", Generate: true}, 200)
 	var peer string
@@ -234,7 +300,7 @@ func TestRetireDelegationBranch(t *testing.T) {
 		})
 		ca, err := (&issuerStore{tx: tx}).get("cluster")
 		require.NoError(t, err)
-		key, err := localSigner(tx, "cluster")
+		key, err := (&issuerStore{tx: tx}).signer("cluster")
 		require.NoError(t, err)
 		der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, template.PublicKey, key)
 		require.NoError(t, err)
@@ -251,16 +317,26 @@ func TestRetireDelegationBranch(t *testing.T) {
 			require.Equal(t, grant.Issuer == "site", grant.RevokedAt != nil)
 		}
 	}
+	w.call("POST", "members", memberInput{Name: "departed", Issuer: "site", Generate: true}, 200)
+	for _, m := range w.view().Members {
+		if m.Name == "departed" {
+			leave := decision{target: target{"grant", m.Peer}}
+			leave.Token = w.decision(leave, 200).Token
+			w.decision(leave, 200)
+		}
+	}
 	prev := w.call("GET", "issuers/site/list.crl", nil, 200)
 	d := decision{target: target{"ca", "site"}}
 	p := w.decision(d, 200)
-	require.Len(t, p.Affected, 2)
+	require.ElementsMatch(t, []target{{"ca", "site"}, {"grant", peer}}, p.Affected)
 	d.Token = p.Token
 	require.True(t, w.decision(d, 200).Completed)
 	require.Equal(t, prev, w.call("GET", "issuers/site/list.crl", nil, 200))
 	for _, m := range w.view().Members {
 		require.False(t, m.Identity.Archived)
-		if m.Issuer == "site" {
+		if m.Name == "departed" {
+			require.Equal(t, "revoked", m.Grant.State)
+		} else if m.Issuer == "site" {
 			require.Equal(t, "ancestor-revoked", m.Grant.State)
 			require.True(t, m.Grant.Archived)
 		} else {
@@ -273,7 +349,6 @@ func TestGrantHandoffWaitsForOldIssuer(t *testing.T) {
 	w := testWorkspace(t)
 	w.seed()
 	w.call("POST", "issuers", authorityInput{ID: "site", Parent: "cluster", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65")}}, 201)
-	w.setCRLURL("site")
 	w.call("POST", "members", memberInput{Name: "field", Generate: true}, 200)
 	m := w.view().Members[0]
 	path := "members/" + m.Peer
@@ -284,7 +359,7 @@ func TestGrantHandoffWaitsForOldIssuer(t *testing.T) {
 	// Produce the offline issuer's response separately from the workspace's accepted list.
 	tx, err := w.db.Begin(true)
 	require.NoError(t, err)
-	_, err = publishCRL(tx, "cluster", m.Grant.Serial)
+	_, err = (&issuerStore{tx: tx}).publishCRL("cluster", nil, m.Grant.Serial)
 	require.NoError(t, err)
 	a, err := read[authority](tx, authorities, "cluster")
 	require.NoError(t, err)
@@ -296,7 +371,9 @@ func TestGrantHandoffWaitsForOldIssuer(t *testing.T) {
 	require.Equal(t, []deploycfg.Forward{rule}, preview.RemovedForwards)
 	d.Token = preview.Token
 	require.False(t, w.decision(d, 200).Completed)
-	require.Equal(t, "cluster", w.view().Members[0].Issuer)
+	waiting := w.view().Members[0]
+	require.Equal(t, "cluster", waiting.Issuer)
+	require.NotContains(t, waiting.Identity.Actions, "retire")
 	// A second site member cannot claim the address reserved for the pending grant.
 	other := memberInput{Name: "other", Issuer: "site", Generate: true, IPv4: d.Change.IPv4}
 	require.Contains(t, string(w.call("POST", "members", other, 400)), "unavailable member address")
@@ -370,6 +447,7 @@ func TestGrantWithAdditionalCRLSubscription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := testWorkspace(t)
 		w.seed()
+		w.call("PUT", "issuers/root/source", map[string]string{"URL": "https://pki.example/root.crl"}, 204)
 		w.call("POST", "members", memberInput{Name: "edge", Generate: true}, 200)
 		w.call("POST", "issuers", authorityInput{ID: "west", Parent: "cluster", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65")}}, 201)
 		m := w.view().Members[0]
@@ -396,12 +474,13 @@ func TestGrantWithAdditionalCRLSubscription(t *testing.T) {
 		const url = "http://10.13.0.1/west.crl"
 		w.call("PUT", "issuers/west/source", map[string]string{"URL": url, "Via": "mesh"}, 204)
 		require.Empty(t, w.details(m.Peer).ExportIssue)
-		// The local chain refreshes while the administrative copy of the extra CRL ages out.
+		change.Change.Issuer = "west"
+		change.Token = ""
+		require.Contains(t, string(w.call("POST", "decisions", change, 400)), "local certificate chain")
+		// Only the root distributes its list. The cluster still owns its local revocations.
 		time.Sleep(31 * 24 * time.Hour)
 		require.Contains(t, string(w.call("GET", path+"/bundle", nil, 400)), "expired root CRL")
-		for _, id := range []string{"root", "cluster"} {
-			w.call("POST", "issuers/"+id+"/crl", nil, 204)
-		}
+		w.call("POST", "issuers/root/crl", nil, 204)
 		files := unzip(t, w.call("GET", path+"/bundle", nil, 200))
 		require.Equal(t, grant, files["pki/grant.pem"])
 		west, err := pki.ParseCertificatesPEM(files["pki/ca-west.pem"])
@@ -411,6 +490,9 @@ func TestGrantWithAdditionalCRLSubscription(t *testing.T) {
 		require.Contains(t, cfg.Revocation.CRLs, deploycfg.CRLSource{Issuer: fmt.Sprintf("%x", sha256.Sum256(west[0].Raw)), IssuerFile: "pki/ca-west.pem", MinNumber: "1", URL: url, Via: "mesh"})
 		w.call("POST", "issuers/west/crl", nil, 204)
 		require.Empty(t, w.details(m.Peer).ExportIssue)
+		// A workspace holding only the cluster's public key needs a fresh signed list.
+		require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(signers)).Delete([]byte("cluster")) }))
+		require.Contains(t, string(w.call("GET", path+"/bundle", nil, 400)), "expired cluster CRL")
 	})
 }
 
@@ -427,7 +509,8 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	w.call("PUT", "issuers/cluster/source", map[string]string{"URL": "https://pki.example/cluster.crl", "Via": "host"}, 204)
 	detail := w.details(peer)
 	require.Equal(t, local, detail.Settings.StaticPeers)
-	require.Len(t, detail.CRLs, 2)
+	require.Len(t, detail.CRLs, 1)
+	require.Equal(t, "cluster", detail.CRLs[0].ID)
 	export := func() deploycfg.File {
 		t.Helper()
 		files := unzip(t, w.call("GET", path+"/bundle", nil, 200))
@@ -437,6 +520,7 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	}
 	cfg := export()
 	require.Equal(t, []string{shared, local[1], extra}, cfg.StaticPeers)
+	require.Len(t, cfg.Revocation.CRLs, len(detail.CRLs))
 	for i, src := range detail.CRLs {
 		require.Equal(t, src.URL, cfg.Revocation.CRLs[i].URL)
 		require.Equal(t, "1", cfg.Revocation.CRLs[i].MinNumber)
@@ -447,12 +531,19 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	detail.Settings.StaticPeers = []string{}
 	w.call("PUT", path+"/deployment", map[string]any{"Settings": detail.Settings}, 204)
 	require.Equal(t, []string{"tcp://192.0.2.3:443"}, export().StaticPeers)
+	w.call("PUT", "issuers/cluster/source", map[string]string{"URL": "", "Via": "host"}, 204)
+	require.Empty(t, w.details(peer).CRLs)
+	require.Empty(t, export().Revocation.CRLs)
 }
 
 func TestExpiredIdentityRequiresReverification(t *testing.T) {
 	w := testWorkspace(t)
 	oldTime := time.Now().UTC().Add(-48 * time.Hour)
-	root, key, err := createCA(authorityInput{ID: "root"}, pki.Issuer{}, oldTime)
+	signer, err := pki.GenerateKey("ed25519")
+	require.NoError(t, err)
+	key, err := marshalSigningKey(signer, "")
+	require.NoError(t, err)
+	root, err := createCA(signer, authorityInput{ID: "root"}, pki.Issuer{}, oldTime)
 	require.NoError(t, err)
 	w.call("POST", "issuers", authorityInput{ID: "root", Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})), Key: string(key), FirstCRL: true}, 201)
 	csr, _, err := requestKey(memberInput{Name: "edge", Generate: true}, member{})
@@ -462,8 +553,6 @@ func TestExpiredIdentityRequiresReverification(t *testing.T) {
 	w.call("POST", "members", in, 204)
 	m := w.view().Members[0]
 	// Install a genuine expired version and retain the registered CSR.
-	signer, err := pki.ParseKeyPEM(key)
-	require.NoError(t, err)
 	ca := pki.Issuer{Chain: []*x509.Certificate{root}, Signer: signer}
 	expired, err := ca.IssueNode(csr, fp, oldTime.Add(time.Hour), oldTime.Add(2*time.Hour))
 	require.NoError(t, err)

@@ -340,10 +340,10 @@ func (n *Node) forwardLookup(ctx context.Context, q query, yield func(lookupRepl
 		seen[id] = true
 		return (yield == nil || yield(reply)) && !primary && !q.Route && len(seen) < maxLookupAnswers
 	}
-	// At the origin, only our own advertisement can answer for a downstream
-	// prefix without a neighbor reply. Other cached routes remain available to ResolveIP.
+	// At the origin a fresh lookup must reach a neighbor, even when the
+	// configured gateway has a cached introduction without its new route.
 	var cachedPeers map[PeerID]bool
-	if yield == nil && !primary {
+	if yield == nil {
 		cachedPeers = map[PeerID]bool{n.id: true}
 	}
 	for _, answer := range n.cachedAnswers(q, cachedPeers) {

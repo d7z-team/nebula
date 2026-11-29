@@ -110,7 +110,11 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		d.Kind = "reserved"
 	default:
 		d.Kind = "downstream"
-		if id, ok := node.DiscoveredGateway(ip); ok {
+		rule, id := node.DownstreamGateway(ip)
+		if rule.Prefix.IsValid() {
+			d.Route = &rule
+		}
+		if id != (nebula.PeerID{}) {
 			peer = id
 			d.Gateway = &id
 		}

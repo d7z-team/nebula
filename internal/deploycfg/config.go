@@ -53,7 +53,8 @@ type Deployment struct {
 		HostToMesh []Forward `yaml:"host_to_mesh,omitempty"`
 	} `yaml:"forwards,omitempty"`
 	Routes struct {
-		Advertise, Accept []netip.Prefix `yaml:",omitempty"`
+		Advertise []netip.Prefix        `yaml:",omitempty"`
+		Accept    nebula.ImportedRoutes `yaml:",omitempty"`
 	} `yaml:"routes,omitempty"`
 }
 
@@ -65,7 +66,7 @@ func (c Deployment) Validate(cluster pki.Cluster, id pki.Identity) error {
 	if err != nil {
 		return err
 	}
-	if err := topology.Validate(cluster); err != nil {
+	if err := topology.Validate(cluster, id.ID); err != nil {
 		return err
 	}
 	_, err = c.Bindings(id)
@@ -98,7 +99,7 @@ func (c Deployment) Topology(id pki.Identity) (nebula.Topology, error) {
 	switch c.Interface.Mode {
 	case "tun":
 		tun := nebulatun.Options{Name: c.Interface.Name, RouteTable: c.Interface.RouteTable}
-		if err := tun.ValidateRoutes(c.Routes.Accept); err != nil {
+		if err := tun.ValidateRoutes(c.Routes.Accept.Prefixes()); err != nil {
 			return nebula.Topology{}, err
 		}
 	case DefaultMode, "none", "external":

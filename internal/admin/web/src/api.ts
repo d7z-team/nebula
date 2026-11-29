@@ -1,3 +1,5 @@
+import { shallowRef } from 'vue'
+
 export interface Credential {
   HistoryKeys?: string[]
   SignedName: string
@@ -52,7 +54,7 @@ export interface Forward {
 export interface Deployment {
   Forwards: { MeshToHost: Forward[] | null; HostToMesh: Forward[] | null }
   StaticPeers: string[] | null
-  Routes: { Advertise: string[] | null; Accept: string[] | null }
+  Routes: { Advertise: string[] | null; Accept: { prefix: string; via?: string }[] | null }
   AnycastIPs: string[] | null
   Interface: { Mode: string; Name: string; MTU: number; RouteTable: number }
   Relay: boolean
@@ -62,6 +64,7 @@ export interface Deployment {
   Multicast: { Enabled: boolean; Groups: string[] | null }
 }
 export interface MemberSummary {
+  AdvertisedRoutes?: string[]
   Name: string
   Peer: string
   Issuer: string
@@ -96,6 +99,7 @@ export interface IssuerInput {
   Pools?: string[]
   Certificate?: string
   Key?: string
+  Password?: string
   CRL?: string
   Fingerprint?: string
   FirstCRL?: boolean
@@ -133,7 +137,9 @@ export interface Certificate {
     AnycastIPs: string[] | null
   }
 }
-export async function request(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST') {
+export const unlockPrompt = shallowRef<({ issuer: string } & PromiseWithResolvers<void>) | null>(null)
+
+export async function send(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST') {
   const headers = new Headers()
   let body: BodyInit | undefined
   if (data instanceof Uint8Array) {
@@ -143,7 +149,17 @@ export async function request(path: string, data?: unknown, method = data === un
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(data)
   }
-  const response = await fetch('/api/' + path, { method, headers, body })
+  for (;;) {
+    const response = await fetch('/api/' + path, { method, headers, body })
+    if (response.status !== 423) return response
+    const { Issuer } = await response.json()
+    const prompt = unlockPrompt.value ?? { issuer: Issuer, ...Promise.withResolvers<void>() }
+    unlockPrompt.value = prompt
+    await prompt.promise
+  }
+}
+export async function request(path: string, data?: unknown, method?: string) {
+  const response = await send(path, data, method)
   if (!response.ok) throw new Error((await response.text()).trim() || response.statusText)
   return response
 }

@@ -42,6 +42,13 @@ func format(s localapi.Snapshot) string {
 	}
 	if d := s.Destination; d != nil {
 		fmt.Fprintf(&b, "Destination: %s (%s)\n", d.IP, d.Kind)
+		if d.Route != nil {
+			gateway := "auto"
+			if d.Route.Via.IsValid() {
+				gateway = d.Route.Via.String()
+			}
+			fmt.Fprintf(&b, "Route: %s via %s\n", d.Route.Prefix, gateway)
+		}
 		if d.Gateway != nil {
 			fmt.Fprintf(&b, "Discovered gateway: %s\n", d.Gateway)
 		}

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { NCheckbox, NFormItem, NInput, NSelect } from 'naive-ui'
+import { NButton, NCheckbox, NDynamicInput, NFormItem, NInput, NSelect } from 'naive-ui'
+import { Minus, Plus } from '@lucide/vue'
 import ForwardList from './ForwardList.vue'
+import ImportRouteFields from './ImportRouteFields.vue'
 import ValueList from './ValueList.vue'
 import NetworkList from './NetworkList.vue'
 import { issuerChain, options } from '../forms'
-import { networkErrors } from '../network-fields'
-import type { Deployment, Issuer } from '../api'
+import { networkErrors, socketIP } from '../network-fields'
+import type { Deployment, Issuer, MemberSummary } from '../api'
 
 const props = defineProps<{
   exporting?: boolean
@@ -14,6 +16,7 @@ const props = defineProps<{
   initial?: Deployment
   coverage?: string[] | null
   issuers: Issuer[]
+  members: MemberSummary[]
   issuer: string
   primaryAddresses: string[]
   routes?: string[]
@@ -29,7 +32,7 @@ const form = reactive({
   rate: String(initial?.BytesPerSecond || ''),
   relay: initial?.Relay || false,
   management: initial?.Management || false,
-  accept: [...(initial?.Routes.Accept || [])],
+  accept: (initial?.Routes.Accept || []).map((r) => ({ ...r })),
   routes: [...(initial?.Routes.Advertise || [])],
   vips: [...(initial?.AnycastIPs || [])],
   broadcast: initial?.Broadcast || false,
@@ -44,6 +47,13 @@ const extraOptions = computed(() => props.issuers.filter((i) => !chain.value.inc
 const extra = computed(() => form.extra.filter((id) => extraOptions.value.includes(id)))
 const cluster = computed(() => props.issuers.find((i) => i.ID === 'cluster'))
 const reserved = computed(() => [...(cluster.value?.Prefixes || []), ...(cluster.value?.Pools || [])])
+const gateways = computed(() => {
+  const self = props.primaryAddresses.map((ip) => socketIP(ip, false)?.address)
+  return props.members.filter(
+    (m) => m.AdvertisedRoutes?.length && !self.includes(m.Addresses.ipv4) && !self.includes(m.Addresses.ipv6)
+  )
+})
+const destinations = computed(() => [...new Set(gateways.value.flatMap((g) => g.AdvertisedRoutes || []))].sort())
 const meshForwards = ref<InstanceType<typeof ForwardList>>(),
   hostForwards = ref<InstanceType<typeof ForwardList>>()
 const hasForwards = computed(() => !!(meshForwards.value?.rules.length || hostForwards.value?.rules.length))
@@ -60,10 +70,13 @@ function integerError(text: string, min: number, max: number) {
     ? ''
     : '请填写 ' + min + '–' + max + ' 的整数。'
 }
-const subscriptions = computed(() => [...chain.value, ...props.issuers.filter((i) => extra.value.includes(i.ID))])
+const subscriptions = computed(() => [
+  ...chain.value.filter((i) => i.URL),
+  ...props.issuers.filter((i) => extra.value.includes(i.ID))
+])
 const errors = computed(() => ({
   subscriptions: subscriptions.value.flatMap((ca) => {
-    if (!ca.URL && props.exporting) return [ca.ID + '：请在签发者的吊销清单中设置下载地址。']
+    if (!ca.URL && props.exporting) return [ca.ID + '：请为此补充订阅设置下载地址，或取消选择。']
     if (chain.value.includes(ca) && ca.Via === 'mesh') return [ca.ID + '：本机签发链需要宿主可达的下载地址。']
     return []
   }),
@@ -82,12 +95,30 @@ const errors = computed(() => ({
     ? integerError(form.table, 0, 4294967295) ||
       ([253, 255].includes(Number(form.table))
         ? '253 和 255 是保留路由表。'
-        : [0, 254].includes(Number(form.table)) && form.accept.some((r) => r.trim().endsWith('/0'))
+        : [0, 254].includes(Number(form.table)) && form.accept.some((r) => r.prefix.trim().endsWith('/0'))
           ? '通过集群使用默认路由时，请指定独立路由表，例如 100。'
           : '')
     : '',
   accept: ip.value
-    ? networkErrors(form.accept, 'prefix', { within: cluster.value?.Routes || [], reserved: reserved.value })
+    ? networkErrors(
+        form.accept.map((r) => r.prefix),
+        'prefix',
+        { within: cluster.value?.Routes || [], reserved: reserved.value }
+      )
+    : [],
+  gateways: ip.value
+    ? form.accept.map(({ via }) => {
+        if (via === undefined) return ''
+        if (!via.trim()) return '请填写网关的集群主地址。'
+        const invalid = networkErrors([via], 'address', {
+          within: cluster.value?.Prefixes || [],
+          reserved: cluster.value?.Pools || []
+        })[0]
+        if (invalid) return invalid
+        return props.primaryAddresses.some((a) => socketIP(a, false)?.address === socketIP(via, false)?.address)
+          ? '请选择其他节点的集群主地址。'
+          : ''
+      })
     : [],
   routes: ip.value ? networkErrors(form.routes, 'prefix', { within: props.routes }) : [],
   vips: ip.value
@@ -114,7 +145,7 @@ function values() {
     BytesPerSecond: Number(form.rate),
     Routes: {
       Advertise: ip.value ? form.routes.map((r) => r.trim()) : [],
-      Accept: ip.value ? form.accept.map((r) => r.trim()) : []
+      Accept: ip.value ? form.accept.map((r) => ({ prefix: r.prefix.trim(), via: r.via?.trim() })) : []
     },
     Forwards: { MeshToHost: meshForwards.value?.rules || [], HostToMesh: hostForwards.value?.rules || [] },
     AnycastIPs: ip.value ? form.vips.map((v) => v.trim()) : [],
@@ -206,27 +237,37 @@ defineExpose({ values, invalid })
     </section>
     <section v-if="ip">
       <h3>路由与服务地址</h3>
-      <p>仅需节点之间通过集群 IP 互访时，以下两个网段列表可留空。</p>
       <div class="route-field">
-        <NetworkList
-          label="本机提供给其他节点的网段"
-          placeholder="192.0.2.0/24"
-          v-model="form.routes"
-          :errors="errors.routes"
-        />
+        <NetworkList label="本机提供的网段" placeholder="192.0.2.0/24" v-model="form.routes" :errors="errors.routes" />
         <div v-if="routes !== undefined" class="scope-hint">
           <span>授权范围</span>
           <ValueList :values="routes" />
         </div>
       </div>
       <div class="route-field">
-        <NetworkList
-          label="接受的远端网段"
-          placeholder="198.51.100.0/24"
-          v-model="form.accept"
-          :errors="errors.accept"
-        />
-        <small>网关：自动发现</small>
+        <div class="field-label">远端路由</div>
+        <NDynamicInput v-if="form.accept.length" v-model:value="form.accept">
+          <template #default="{ value, index }">
+            <ImportRouteFields
+              v-model:prefix="value.prefix"
+              v-model:via="value.via"
+              :gateways="gateways"
+              :destinations="destinations"
+              :index="index"
+              :prefix-error="errors.accept[index]"
+              :via-error="errors.gateways[index]"
+            />
+          </template>
+          <template #action="{ index, remove }">
+            <NButton quaternary :aria-label="'删除远端路由 ' + (index + 1)" @click="remove(index)">
+              <template #icon><Minus /></template>
+            </NButton>
+          </template>
+        </NDynamicInput>
+        <NButton class="add-route" secondary size="small" @click="form.accept.push({ prefix: '' })">
+          <template #icon><Plus /></template>
+          添加远端路由
+        </NButton>
       </div>
       <NFormItem
         v-if="vips !== undefined"
@@ -312,6 +353,9 @@ defineExpose({ values, invalid })
 .route-field {
   display: grid;
   gap: 4px;
+}
+.add-route {
+  justify-self: start;
 }
 .scope-hint {
   display: flex;

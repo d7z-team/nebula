@@ -22,6 +22,7 @@ go test -race ./internal/admin ./service/... ./cmd/nebula
 | --- | --- |
 | 服务启动与重载 | 对冷启动和缓存重启统计 CRL 请求，检查分发站断网时的就绪状态。延迟内网响应期间连续重载，核对在途请求合并与会话撤权。凭据文件不完整时，手动吊销仍能独立生效。[订阅](../service/revocation_test.go) · [重载](../service/reload_test.go) |
 | 证书签发与撤权 | 验证地址预留、父级有效期、签发历史和事务回滚。外部 CRL 部分到达时保留待办，全部到齐后完成交接。归档保留当时的有效入口，重新入网使用当前集群默认值。[工作目录](../internal/admin/admin_test.go) · [生命周期](../internal/admin/lifecycle_test.go) |
+| CA 私钥解锁 | 核对 OpenSSL 双向读写。重启后在跨 CA 撤权中穿插续签与并发确认，检查旧预览失效、CRL 只递增一次。[密钥与事务测试](../internal/admin/signing_key_test.go) |
 | 管理命令 | 核对 Unix 套接字权限与异常退出后的恢复，通过真实部署验证状态、热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/nebula/main_test.go) |
 | 浏览器 | 从签发、预览并导出 ZIP 到退出、续签和重新入群。核对双栈、任播、双向端口映射和继承入口，比较导出文件与首次签发响应的 SHA-256。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
@@ -73,6 +74,7 @@ sudo bash e2e/linux/tun.sh /tmp/nebula
 | 调长探活间隔后发现记录过期、断线或误摘路径 | `TestSlowProbeRenewsIntroductionAndReconnects` 检查签名介绍提前续期和常驻邻居重连。`TestProbeFailureThresholdAfterRecovery` 在 QUIC 上先恢复短暂丢包，再验证连续失败达到阈值时摘除路径。[探活测试](../interconnect_test.go) |
 | 换址或切换地址族后断流 | `TestNATPaths` 和 `TestGatewayLayouts` 覆盖不同的映射、过滤及多层 NAT。`TestChaosMobileHandover` 和 `TestDualUnderlayFamilyFailover` 在既有业务连接上检查回执。[NAT](../e2e/nat_test.go) · [移动换址](../e2e/chaos_test.go) · [双栈切换](../e2e/mesh_test.go) |
 | 整形期间切路或建邻失败 | `TestChaosRelayOnlyWhileShaping` 检查在途包和后续包的路径；`TestColdCircuitAcrossSlowHops` 在延迟中继上交付首包。[发送队列](../addressing_test.go) · [中继与邻接](../interconnect_test.go) |
+| 多个站点通告同一网段 | `TestChaosPinnedGatewayWithdrawal` 通过实际 IP 交付验证网关离线、不同入站来源、撤回及恢复时的固定出站选择。[自动选路测试](../automatic_test.go) |
 | 撤回中继路径或关闭流时阻塞 | `TestCircuitWithdrawalWhileOpening` 在下游握手停顿时撤回路径，核对拨号返回、名额释放和邻接复用。`TestQUICStreamCloseDuringWrite` 检查关闭流能唤醒阻塞写入，同一连接的其他流仍可读到完整响应和 EOF。[电路生命周期](../circuit_capacity_test.go) · [QUIC 流关闭](../wire_test.go) |
 | 查询缺少端点或网关前缀 | `TestAdvertRetainsUsableNATMapping` 检查 NAT 观测的筛选。`TestGatewayIntroductionBudget` 检查签名介绍接近大小上限时能否保留固定端点和已授权前缀。`TestRefreshIPWithCachedDefault` 比较本轮应答和有效缓存。[地址发现](../lookup_test.go) |
 | TLS 密钥交换组不符或无法建链 | `TestTLSAdmissionAndPeerIdentity` 检查无共同组时的握手拒绝，`TestMixedTLSCredentials` 核对 TCP 和 QUIC 两端的协商结果，`TestChaosRelayPartition` 在中继分区恢复前后核对端到端组。[握手准入](../policy_integration_test.go) · [直连](../e2e/mesh_test.go) · [中继恢复](../e2e/chaos_test.go) |
@@ -84,10 +86,10 @@ sudo bash e2e/linux/tun.sh /tmp/nebula
 
 ## 重放故障
 
-完整运行扩展端到端测试时，先用独占套接字，再用共享端口。`-extended` 启用较长的网络故障场景，`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。
+定时和手动 CI 在独占套接字上运行固定混沌场景，再在共享端口上运行整套扩展端到端测试。`-extended` 启用较长的故障场景，`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。[CI 工作流](../.github/workflows/test.yml)
 
 ```sh
-go test -race -count=1 -timeout=5m ./e2e -args -extended
+go test -race -count=1 -timeout=5m -run '^TestChaos' ./e2e -args -extended
 go test -race -count=1 -timeout=5m ./e2e -args -extended -portshare
 ```
 
@@ -105,8 +107,11 @@ go test -race -v -count=1 -run '^TestChaos(HiddenTransit|RelayPartition)$' ./e2e
 ```sh
 (
   set -e
+  replay=$(mktemp -d)
+  trap 'rm -rf "$replay"' EXIT
+  go test -c -o "$replay/mesh.test" ./e2e
   for seed in 1 2 3 4 5 6 7 8 9 10; do
-    go test -v -count=1 -run '^TestSeededChaos$' ./e2e -args -extended -seed "$seed"
+    "$replay/mesh.test" -test.v -test.run '^TestSeededChaos$' -test.timeout 3m -extended -seed "$seed"
   done
 )
 ```

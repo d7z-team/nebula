@@ -1,5 +1,5 @@
 name: 缺陷报告
-description: 报告嵌入式网络库或传输问题
+description: 报告 Go 库、节点服务、签发工具或管理面板的问题
 title: "bug: "
 body:
   - type: textarea
@@ -13,18 +13,18 @@ body:
     id: reproducer
     attributes:
       label: 复现方法
-      description: 提供相关选项、传输行为和最小 Go 示例。节点私钥和 CA 私钥请用占位符代替。
+      description: 库问题请给出最小 Go 示例；命令或面板问题请给出相关命令、配置片段或操作步骤。请用占位符替换私钥和口令。
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
       label: 运行环境
-      description: 提供提交号、Go 版本、操作系统、传输类型、协商参数和相关拓扑设置。
+      description: 提供版本或提交号及操作系统。库问题请附 Go 版本，面板问题请附浏览器版本。
     validations:
       required: true
   - type: textarea
     id: path
     attributes:
       label: 路径信息
-      description: 提供对端传输、活动路径、MTU 及相关的脱敏状态信息。
+      description: 连接或路由问题可附对端传输、活动路径、MTU 或经脱敏的节点状态。

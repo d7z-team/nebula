@@ -27,8 +27,17 @@ func (intro *learnedIntroduction) importedPrefix(p *topologyView, dst netip.Addr
 		return netip.Prefix{}
 	}
 	best := longestPrefix(dst, intro.RoutedPrefixes)
-	if best.IsValid() && (pki.Scope{RoutedPrefixes: p.accept}).AllowsRoute(best) {
+	if !best.IsValid() {
 		return best
+	}
+	for _, r := range p.accept {
+		if r.Prefix.Bits() <= best.Bits() && r.Prefix.Contains(best.Addr()) {
+			return best
+		}
+	}
+	// A pinned import may select a subnet of this gateway's advertisement.
+	if r := p.importRoute(dst); r.Via.IsValid() && (r.Via == intro.IPv4 || r.Via == intro.IPv6) {
+		return r.Prefix
 	}
 	return netip.Prefix{}
 }
@@ -68,17 +77,31 @@ func (m Member) authorizedVIPs(id pki.Identity) []netip.Addr {
 	return out
 }
 
-// DiscoveredGateway returns the most specific usable advertised gateway already
-// known for dst. It performs no network I/O.
-func (n *Node) DiscoveredGateway(dst netip.Addr) (PeerID, bool) {
+// DownstreamGateway reports the matching local rule and a currently eligible
+// advertised gateway. A zero peer means no gateway is known. It performs no network I/O.
+func (n *Node) DownstreamGateway(dst netip.Addr) (ImportedRoute, PeerID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	p := n.policy.Load()
-	if !p.automatic || !isTunnelUnicast(dst) || p.cluster.Contains(dst) {
-		return PeerID{}, false
+	rule := n.policy.Load().importRoute(dst)
+	if !rule.Prefix.IsValid() {
+		return rule, PeerID{}
+	}
+	if rule.Via.IsValid() {
+		return rule, n.pinnedGatewayLocked(rule.Via, dst)
 	}
 	id, _ := n.selectGatewayLocked(dst, flowKey{})
-	return id, id != (PeerID{})
+	return rule, id
+}
+
+func (n *Node) pinnedGatewayLocked(via, dst netip.Addr) PeerID {
+	peer := n.discoveredOwners[via]
+	intro := n.discovered[peer]
+	now := time.Now()
+	if (intro.IPv4 == via || intro.IPv6 == via) && intro.active(n.modes[peer], now) &&
+		!now.Before(intro.retryAfter) && longestPrefix(dst, intro.RoutedPrefixes).IsValid() {
+		return peer
+	}
+	return PeerID{}
 }
 
 type flowKey struct {
@@ -153,11 +176,17 @@ type flowBinding struct {
 func (p *IPPort) resolveGatewayLocked(ip innerPacket, b []byte, lookupComplete bool) (PeerID, error) {
 	n := p.node
 	cfg := n.policy.Load()
-	accepted := longestPrefix(ip.destination, cfg.accept)
+	rule := cfg.importRoute(ip.destination)
 	vip := cfg.cluster.ValidAnycast(ip.destination)
-	downstream := accepted.IsValid() && !cfg.cluster.Contains(ip.destination)
+	downstream := rule.Prefix.IsValid()
 	if !cfg.automatic || !vip && !downstream {
 		return PeerID{}, ErrNextHopRequired
+	}
+	if rule.Via.IsValid() {
+		if peer := n.pinnedGatewayLocked(rule.Via, ip.destination); peer != (PeerID{}) {
+			return peer, nil
+		}
+		return PeerID{}, ErrPeerUnavailable
 	}
 	key := packetFlow(ip, b)
 	now := time.Now()
@@ -180,7 +209,7 @@ func (p *IPPort) resolveGatewayLocked(ip innerPacket, b []byte, lookupComplete b
 		if _, known := p.lookupUntil[ip.destination]; known || len(p.lookupUntil) < maxPortQueue {
 			p.lookupUntil[ip.destination] = now.Add(introductionLifetime)
 		}
-	} else if !now.Before(p.lookupUntil[ip.destination]) && (vip || bits < accepted.Bits() || bits == 0) {
+	} else if !now.Before(p.lookupUntil[ip.destination]) && (vip || bits < rule.Prefix.Bits() || bits == 0) {
 		return PeerID{}, ErrPeerUnavailable
 	}
 	p.rememberFlowLocked(key, peer, now)

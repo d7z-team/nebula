@@ -62,7 +62,7 @@ func (n *Node) unicastNextHopLocked(via PeerID, dst netip.Addr) (PeerID, error) 
 		if !configured && n.peers[via] == nil && !time.Now().Before(n.discovered[via].authorizedUntil) {
 			return PeerID{}, ErrPeerUnavailable
 		}
-		if !n.allowsAddressLocked(via, dst, nil) {
+		if !n.allowsDestinationLocked(n.id, via, dst, nil) {
 			return PeerID{}, ErrAddressUnauthorized
 		}
 		return via, nil
@@ -118,6 +118,11 @@ func (n *Node) allowsDestinationLocked(from, to PeerID, dst netip.Addr, cert *pk
 		}
 		intro := n.discovered[to]
 		return intro.subscribesToGroup(dst, n.modes[to], time.Now())
+	}
+	if from == n.id {
+		if via := cfg.importRoute(dst).Via; via.IsValid() {
+			return to != (PeerID{}) && n.pinnedGatewayLocked(via, dst) == to && (cert == nil || longestPrefix(dst, cert.RoutedPrefixes).IsValid())
+		}
 	}
 	return n.allowsAddressLocked(to, dst, cert)
 }

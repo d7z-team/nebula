@@ -36,6 +36,9 @@ func TestOfflinePKI(t *testing.T) {
 	command("keygen", "-out", "site.key")
 	command("request", "-key", "site.key", "-out", "site.csr")
 	siteHash := strings.TrimSpace(command("inspect", "-in", "site.csr", "-fingerprint"))
+	command("issue", "-role", "ca", "-name", "Members only", "-in", "site.csr", "-approved-key", siteHash,
+		"-ca", "issuer.pem", "-ca-key", "issuer.key", "-permit-ips", "10.0.0.0/25,fd42::/65", "-routes", "", "-out", "members.pem")
+	require.Contains(t, command("inspect", "-in", "members.pem"), "routes=[]")
 	site := command("issue", "-role", "ca", "-name", "Site", "-in", "site.csr", "-approved-key", siteHash,
 		"-ca", "issuer.pem", "-ca-key", "issuer.key", "-permit-ips", "10.0.0.0/25,fd42::/65", "-routes", "192.0.2.0/25", "-anycast-pools", "10.0.0.128/26")
 	require.NoError(t, os.WriteFile("site-chain.pem", []byte(site+issuer), 0o600))

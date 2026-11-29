@@ -11,7 +11,7 @@ go run ./examples/addressing
 1. 在集群 CA 的 `CAProfile.PermittedIPs` 设置一个 IPv4 和一个 IPv6 成员网段，例如 `10.13.0.0/24` 和 `fd13::/64`。这些 CIDR 写入标准 X.509 IP Name Constraints，共同定义一条逻辑链路。站点 CA 在上级委派的双栈范围内签发地址。
 2. 在 `Scope.RoutedPrefixes` 设置可下放的业务路由，在 `Scope.AnycastPools` 预留服务池。服务池可在成员网段内，也可独立分配。站点签发的有效范围见 [PKI 签发范围](pki.md#签发范围)。
 3. 在拓扑条目中分别填入公钥指纹 `Member.ID` 和授权中的两个独占主地址。叶证书用 `Scope.AnycastIPs` 授权精确 VIP，用 `Scope.RoutedPrefixes` 授权下游前缀。
-4. 将信任根和固定的集群 CA 填入 `Options.Auth.RootCA` 和 `Options.Auth.ClusterCA`。启动前可用 `pki.ReadClusterCA(cert)` 和 `topology.Validate(cluster)` 预检地址规划，运行中用 `node.Cluster()` 读取同一规划。[CA 签发参数与证书字段](pki.md#签发范围)
+4. 将信任根和固定的集群 CA 填入 `Options.Auth.RootCA` 和 `Options.Auth.ClusterCA`。启动前可用 `pki.ReadClusterCA(cert)` 和 `topology.Validate(cluster, localID)` 预检地址规划，运行中用 `node.Cluster()` 读取同一规划。[CA 签发参数与证书字段](pki.md#签发范围)
 
 `cluster.MemberPrefixes()` 返回两个成员网段。`cluster.Contains(ip)` 判断地址是否落在成员网段或任播池，包含其中的保留地址。分配主地址或 VIP 时分别用 `ValidPrimary` 或 `ValidAnycast`。用 `cluster.MemberAddresses(within)` 在集群前缀或其子网内枚举候选地址。经站点 CA 签发时，宿主还要按该签发链的 IP 名称约束选择主地址。用 `ValidateMember` 检查所选地址对符合集群规划后，在宿主分配台账中一次预留两个地址。
 
@@ -46,9 +46,11 @@ if err := cluster.ValidateMember(pair); err != nil {
 
 ## 自动选路
 
-`Topology.Automatic` 使用签名介绍中的活动 VIP 和下游前缀。下游通告的整个前缀须在本机 `AcceptRoutes` 范围内，实际收发还须通过会话授权。首次访问 VIP、尚未发现网关或只有默认出口等较宽匹配时，端口通过已有邻居查询候选。新流按最长前缀选择，等长候选按流哈希选择。IPv4 和 IPv6 默认路由分别导入。[服务配置](serve-config.md)
+`Topology.Automatic` 使用签名介绍中的活动 VIP 和下游前缀。本机 `AcceptRoutes` 按最长目的前缀匹配，成员主地址和任播池始终保留。自动规则要求下游通告的整个前缀在导入范围内，实际收发还须通过会话授权。首次访问 VIP、尚未发现网关或只有默认出口等较宽匹配时，端口通过已有邻居查询候选。新流按最长前缀选择，等长候选按流哈希选择。IPv4 和 IPv6 默认路由分别导入。[服务配置](serve-config.md)
 
-活动流继续使用已选且仍获准的实例或网关。经网关收到新流时，回包优先走入站网关。TCP、UDP 使用地址、协议和可读取的传输端口，分片按地址和协议绑定。每个 IP 端口最多记录 8192 个绑定，空闲五分钟后过期。表满时已有绑定继续生效，新流按当前候选选择。
+规则指定 `Via` 时，本机只向持有该集群主地址、且有效通告覆盖目的地址的网关发送。网关的主地址可与目的地址分属不同地址族。该规则也约束回包和宿主显式指定的下一跳。入站仍根据发送方的授权和本机允许的地址范围检查。
+
+自动规则下，活动流继续使用已选且仍获准的实例或网关。经网关收到新流时，回包优先走入站网关。TCP、UDP 使用地址、协议和可读取的传输端口，分片按地址和协议绑定。每个 IP 端口最多记录 8192 个绑定，空闲五分钟后过期。表满时已有绑定继续生效，新流按当前候选选择。
 
 ## 下一跳与回程
 
@@ -57,13 +59,13 @@ if err := cluster.ValidateMember(pair); err != nil {
 | 成员主地址 | `port.WriteIP(nebula.PeerID{}, packet)` 根据本机拓扑、有效签名介绍或认证会话确定地址归属。`node.LookupPeer(primary)` 可从这些本地信息中取得完整 ID。 |
 | 广播、组播 | 传入零 ID，由端口按上表确定远端接收者。 |
 | 服务 VIP | `node.AnycastMembers(vip)` 列出拓扑许可的成员和自动模式下有效的签名通告，其中可以包含本机。选定远端后调用 `port.WriteIP(peerID, packet)`。本机服务由宿主栈交付。 |
-| 下游地址 | 传入有相应路由授权的网关 ID。两个网关承载同一前缀时，原始端口的 `Deliver(from, packet)` 提供入站网关的认证 ID，宿主可以将回包写给该 ID。 |
+| 下游地址 | 传入有相应路由授权的网关 ID。两个网关承载同一前缀时，原始端口的 `Deliver(from, packet)` 提供入站网关的认证 ID，宿主可按该 ID 回包，出站仍须满足命中的固定网关规则。 |
 
 对 VIP 或下游地址传入零 ID 时，端口优先调用宿主的 `ResolveNextHop(dst, packet)`，每个包独立决策。端口按当前授权复核回调给出的成员 ID。自动模式下，省略回调或返回 `ErrNextHopRequired` 会交给自动选路。回调给出其他错误时，写入方直接收到该错误；返回零 ID 且无错误时，写入方收到 `ErrNextHopRequired`。显式拓扑模式需要宿主指定下一跳。
 
 写往未知且可分配的主地址时，端口按目的地址暂存报文，通过已有认证邻居查询。查询完成后重新核对地址归属、本机发送权限和对端路径策略，再把报文移入成员队列。每个端口最多同时查询 8 个目的，每个目的最多暂存 64 包，暂存也计入端口总量。查找失败通过 `ObserveTransmit` 报告，未确定成员时 `Peer` 为零。关闭端口会取消查询并清空暂存。要提前确认路径，可调用 `ConnectPeer(ctx, dst)`。[地址查询](integration.md#按地址发现成员和下游网关)
 
-网关的 `RoutedPrefixes` 同时批准发往该范围的目的地址以及网关代表的源地址，支持下游主动发起的连接。已有默认出口时，调用 `RefreshIP(ctx, dst)` 可查询新加入的站点网关。给两个网关分别批准 `0.0.0.0/0` 与站点 `/24` 后，宿主可优先经站点网关发包；入站时两者都可以代表该站点。宿主可用 `InboundPolicy` 收窄入站来源。双栈默认出口另外需要批准 `::/0`。成员网段中的未分配地址和已保留的服务池始终按各自规则交付。[双出口示例](../examples/gateway/main.go)
+网关的 `RoutedPrefixes` 同时批准发往该范围的目的地址以及网关代表的源地址，支持下游主动发起的连接。已有默认出口时，调用 `RefreshIP(ctx, dst)` 可查询新通告该目的的站点。用 `DownstreamGateway(dst)` 核对自动拓扑中实际命中的本机规则和候选网关。给两个网关分别批准 `0.0.0.0/0` 与站点 `/24` 后，宿主可优先经站点网关发包；入站时两者都可以代表该站点。宿主可用 `InboundPolicy` 收窄入站来源。双栈默认出口另外需要批准 `::/0`。成员网段中的未分配地址和已保留的服务池始终按各自规则交付。[双出口示例](../examples/gateway/main.go)
 
 向因实例冲突而暂停交付的成员发送单播时，`WriteIP` 返回 `ErrInstanceConflict`，gVisor 网卡将其映射为 `tcpip.ErrNotPermitted`。组投递仍可向其他获准成员入队。
 

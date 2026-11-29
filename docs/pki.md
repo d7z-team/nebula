@@ -45,7 +45,7 @@ go build -o "$lab/nebula" ./cmd/nebula
 )
 ```
 
-`keygen` 默认生成 Ed25519 私钥，`-algorithm` 也可指定 `p256`、`rsa`（3072 位）或 `ml-dsa-44`。CLI 输出 PKCS#8 私钥和 PKCS#10 申请的 PEM 编码。
+`keygen` 默认生成 Ed25519 私钥，`-algorithm` 也可指定 `p256`、`rsa`（3072 位）或 `ml-dsa-44`。`keygen` 写出明文 PKCS#8 PEM，`request` 写出 PKCS#10 CSR。使用 Admin 保存带口令的 CA 私钥时，见[签发工作台](admin.md#ca-私钥口令)。
 
 `root` 和 `issue -role ca` 可用 `-signature-algorithm` 指定 CA 证书的签名算法，省略时由 Go 按签发密钥选择。例如 RSA 签发者可选 `SHA256-RSAPSS`。`nebula pki inspect -in ca.pem` 输出证书本身的公钥类型 `publicKey` 和签发时的签名算法 `signature`。
 
@@ -53,11 +53,11 @@ go build -o "$lab/nebula" ./cmd/nebula
 
 | 证书 | 签发配置 | `nebula pki inspect` |
 | --- | --- | --- |
-| 集群 CA | `issue -role ca -cluster -network demo -permit-ips IPv4网段,IPv6网段` 固定两个成员网段。可用 `-routes` 和 `-anycast-pools` 分别委派下游路由和服务池。 | `memberIPv4`、`memberIPv6` |
-| 站点 CA | `issue -role ca -permit-ips IPv4范围,IPv6范围` 指定双栈签发范围，同族可列多段。每段须在上级许可内，并避开上级排除范围。网络名取自签发链。CLI 和 Admin 创建的站点 CA 均带 mesh 扩展，路由留空便无下游路由签发权，任播池留空便无任播地址签发权。 | `permittedIPs` |
-| 集群授权 | `issue -role grant` 继承签发链的网络名，将两个主地址写入 SAN。用 `-routes` 授权下游前缀，用 `-anycast-ips` 授权精确服务地址。 | `peer`、`routes`、`anycastIPs` |
+| 集群 CA | `issue -role ca -cluster -network demo -permit-ips IPv4网段,IPv6网段` 固定两个成员网段。省略 `-routes` 时签入 `0.0.0.0/0` 和 `::/0`，可显式缩小；`-anycast-pools` 委派服务地址池。 | `memberIPv4`、`memberIPv6` |
+| 站点 CA | `issue -role ca -permit-ips IPv4范围,IPv6范围` 指定双栈签发范围，同族可列多段。每段须在上级许可内，并避开上级排除范围。网络名取自签发链。省略 `-routes` 时继承上级的有效路由范围。集群或站点签发时传 `-routes ''` 可将路由委派设为空。任播池默认空。 | `permittedIPs` |
+| 集群授权 | `issue -role grant` 继承签发链的网络名，将两个主地址写入 SAN。仅显式填写的 `-routes` 和 `-anycast-ips` 授权给节点，两者默认空。 | `peer`、`routes`、`anycastIPs` |
 
-通过 Go API 或外部 PKI 创建站点 CA 时，若整项 mesh 扩展缺失，该站点继承祖先对路由和任播池的限制。若要把站点限定为只签发普通成员，写入带网络名的 mesh 扩展，并将这两项留空。两种情况下，主地址都须符合签发链上的 IP 名称约束。
+通过 Go API 或外部 PKI 创建站点 CA 时，若整项 mesh 扩展缺失，该站点继承祖先对路由和任播池的限制。若要把站点限定为只签发普通成员，写入带网络名的 mesh 扩展，并将路由和任播池签为空列表。Go 调用 `IssueCA` 时用 `RoutedPrefixes: []netip.Prefix{}` 显式清空，`nil` 采用签发默认值。两种情况下，主地址都须符合签发链上的 IP 名称约束。
 
 通过站点签发时，`-ca` 文件从直属站点 CA 开始，依次包含其上级直至集群 CA。`-ca-key` 使用直属站点私钥。管理员从上级许可的范围内预留一对主地址。签发和验证授权时都会检查各级 CA 的许可与排除范围。[集群地址分配](addressing.md#签发和分配)
 

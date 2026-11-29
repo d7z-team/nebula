@@ -59,7 +59,7 @@ func TestAuthorizedPKIXPaths(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paths, 1)
 	require.True(t, paths[0][2].Equal(f.ca))
-	view, err := f.cfg.compile(f.cluster)
+	view, err := f.cfg.compile(f.cluster, f.cfg.Members[0].ID)
 	require.NoError(t, err)
 	n := &Node{id: f.cfg.Members[0].ID, roots: roots}
 	cutoff := now.Add(time.Minute)

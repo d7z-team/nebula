@@ -15,12 +15,14 @@
 
 ## 签发工作目录
 
-`nebula admin` 在签发工作目录的 `workspace.db` 中用 bbolt 事务保存 CA、签发密钥、成员和地址分配记录。运行节点按部署配置读取凭据，在自己的状态目录按签发者缓存验签后的 CRL（DER 文件）。`issuer.go` 在事务内解析和维护签发者，`member.go` 核对凭据，`lifecycle.go` 处理授权变更和撤权交接，`deployment.go` 将凭据及部署设置打成 ZIP。首次签发、地址预留和 ZIP 编码在同一事务完成。工作台持久化公共成员凭据，首次生成的节点私钥通过部署包交付。[证书生命周期](admin-pki-review.md) · [部署打包](../internal/admin/deployment.go)
+`nebula admin` 在签发工作目录的 `workspace.db` 中用 bbolt 事务保存 CA、签发密钥、成员和地址分配记录。运行节点按部署配置读取凭据，在自己的状态目录按签发者缓存验签后的 CRL（DER 文件）。`issuer.go` 在事务内解析和维护签发者，`member.go` 核对凭据，`lifecycle.go` 处理授权变更和撤权交接，`deployment.go` 将凭据及部署设置打成 ZIP。工作目录持久化公共成员凭据。现场生成的节点私钥随首次 ZIP 返回给申请方。[证书生命周期](admin-pki-review.md) · [部署打包](../internal/admin/deployment.go)
+
+每个本地 CA 的 `signers` 记录保存一段 PKCS#8 PEM，PEM 类型区分明文和密文。面板实例仅在内存中复用已解锁的签名器。操作需要锁定的 CA 时，事务回滚，HTTP 423 的 JSON 字段 `Issuer` 标识需解锁的 CA。`POST /api/issuers/{id}/unlock` 接收 `Password` 并核对密钥与 CA 公钥。成功后客户端重试原请求，撤权继续校验原预览令牌。外部 CA 由签发记录中缺少私钥标识。[密钥处理](../internal/admin/signing_key.go) · [工作台操作](admin.md#ca-私钥口令)
 
 `inventory.go` 为证书树提供成员与签发者摘要。成员历史详情和单个 CA 的吊销序列号按需读取；同一事务内复用解析后的证书和撤权索引。[工作目录查询](../internal/admin/inventory.go)
 
 ## 部署配置与预览
 
-集群 CA 保存共用物理入口，每个成员保存自己的入口。导出 YAML 和归档时均按节点入口、集群默认入口的顺序合并；同一协议、IP 和端口只保留一项。节点表单保留本地显式入口，归档记录保存退出时的有效列表。端口映射作为 `deploycfg.Deployment` 的一部分保存、校验和导出，`serve` 按同一套地址和冲突规则展开监听。每个 CA 保存一份 CRL 下载地址及访问网络，导出时取成员自己的签发链和显式选择的补充来源。[工作台操作](admin.md) · [节点配置](serve-config.md)
+成员记录保存节点自己的入口；导出时与集群默认入口合并，归档时保存当时的有效配置。工作台和 `serve` 共用 `deploycfg` 的路由与监听校验。导出器从已验证的授权链生成授权 PEM，再按签发者配置生成 CRL 订阅及所需的链外公共证书。[工作台操作](admin.md) · [节点配置](serve-config.md)
 
-浏览器通过同源回环 API 操作工作台。Vue 视图位于 `internal/admin/web/src/views`，表单和部署预览位于 `internal/admin/web/src/components`。文件树读取首次签发返回的 ZIP，预览文本时加载只读 Monaco 编辑器，导出直接交付同一 Blob。关闭预览时释放该部署包。[部署预览](../internal/admin/web/src/components/BundlePreview.vue)
+浏览器通过同源回环 API 操作工作台。Vue 视图位于 `internal/admin/web/src/views`，表单和部署预览位于 `internal/admin/web/src/components`。文件树读取首次签发返回的 ZIP，预览文本时加载只读 Monaco 编辑器，导出直接交付同一 Blob。哈希路由记录选中的证书、详情标签和操作。创建、续签和导入复用同一组弹窗表单。离开预览后释放首次收到的 ZIP，重访预览时按成员重新读取可导出的部署包。浏览器历史只保存导航位置。[部署预览](../internal/admin/web/src/components/BundlePreview.vue)

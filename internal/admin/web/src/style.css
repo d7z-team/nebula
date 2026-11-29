@@ -35,8 +35,7 @@ p {
   color: #53645e;
   line-height: 1.7;
 }
-code,
-pre {
+code {
   font-family: 'IBM Plex Mono', ui-monospace, monospace;
   font-size: 0.87em;
 }
@@ -96,16 +95,38 @@ header {
   border-radius: 10px;
   padding: var(--panel-padding);
 }
-main > .form,
 .detail {
   overflow: auto;
   overscroll-behavior: contain;
 }
-main > .form {
-  align-content: start;
-  width: min(100%, 64rem);
-  margin-inline: auto;
+.editor-modal.n-card {
+  width: min(52rem, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+}
+.editor-modal.compact {
+  width: min(28rem, calc(100% - 32px));
+}
+.editor-modal .editor-body,
+.editor-form {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
+}
+.editor-fields {
+  padding: var(--panel-padding);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.editor-form > .form-footer {
+  flex: none;
+  border-top: 1px solid #d8dfd7;
+  padding: 12px var(--panel-padding);
+}
+.editor-modal .n-alert {
+  max-height: 25dvh;
+  overflow: auto;
+  margin: var(--field-gap) var(--panel-padding) 0;
+  flex: none;
 }
 .n-dialog__content {
   max-height: 60dvh;
@@ -114,9 +135,6 @@ main > .form {
 .card-title {
   margin-bottom: var(--section-gap);
   flex-wrap: wrap;
-}
-.form > .card-title {
-  margin: 0;
 }
 .card-title h2 {
   display: flex;
@@ -137,23 +155,28 @@ main > .form {
   color: #40584b;
   font-size: 0.9rem;
 }
+.editor-fields,
+.deployment-form {
+  container-type: inline-size;
+}
 .grid {
   display: grid;
+  align-items: start;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+.grid > :only-child {
+  grid-column: 1 / -1;
+}
+@container (max-width: 32rem) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .actions {
   justify-content: flex-start;
   flex-wrap: wrap;
   gap: 12px;
-}
-.count {
-  font-size: 0.78rem;
-  background: #e6efe5;
-  border-radius: 4px;
-  padding: 3px 8px;
-  color: #37593d;
-  font-weight: 500;
 }
 dl {
   display: grid;
@@ -169,10 +192,6 @@ dd {
   margin: 0;
   overflow-wrap: anywhere;
 }
-.scroll,
-pre {
-  overflow: auto;
-}
 summary {
   cursor: pointer;
   color: #3b674e;
@@ -180,26 +199,11 @@ summary {
 details {
   margin: 8px 0;
 }
-pre {
-  background: #f2f5ef;
-  color: #284333;
-  padding: 14px;
-  border-radius: 5px;
-}
-.line {
-  display: block;
-  margin: 4px 0;
-}
-.error,
 .notice {
   padding: 12px 16px;
   border-radius: 5px;
   margin-block: 8px;
-  background: #f9e6de;
-  color: #893e31;
   overflow-wrap: anywhere;
-}
-.notice {
   background: #deebde;
   color: #245638;
 }
@@ -209,9 +213,6 @@ pre {
   }
   main {
     padding: 10px;
-  }
-  .grid {
-    grid-template-columns: minmax(0, 1fr);
   }
   header,
   .actions {
@@ -305,15 +306,8 @@ a:focus-visible {
   outline-offset: 2px;
 }
 
-.form .n-input-number {
-  width: 100%;
-}
 .form .n-form-item {
   min-width: 0;
-}
-.actions > .n-input {
-  width: auto;
-  max-width: 100%;
 }
 .workbench {
   display: grid;
@@ -437,7 +431,13 @@ details[open] > summary {
 .choose {
   align-self: center;
 }
+.empty-workspace {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
 .detail fieldset {
+  margin: 0;
   padding: 0;
   border: 0;
 }

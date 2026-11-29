@@ -28,6 +28,10 @@ func TestIssuanceBoundaries(t *testing.T) {
 	}
 	root, anchor, err := testClusterCA(t, key, profile)
 	require.NoError(t, err)
+	signed, present, err := CertificateScope(root)
+	require.NoError(t, err)
+	require.True(t, present)
+	require.ElementsMatch(t, []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}, signed.RoutedPrefixes)
 	issuer := Issuer{Chain: []*x509.Certificate{root}, Signer: key}
 	interKey, err := GenerateKey("ed25519")
 	require.NoError(t, err)
@@ -60,6 +64,9 @@ func TestIssuanceBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	leaf, err := interIssuer.IssueGrant(req, enroll)
 	require.NoError(t, err)
+	signed, _, err = CertificateScope(leaf)
+	require.NoError(t, err)
+	require.Empty(t, signed.RoutedPrefixes)
 	require.Empty(t, leaf.DNSNames)
 	require.Equal(t, enroll.Name, leaf.Subject.CommonName)
 	require.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, leaf.ExtKeyUsage)
@@ -221,6 +228,19 @@ func TestDualStackScopeAndDelegation(t *testing.T) {
 	profile.PermittedIPs = []netip.Prefix{prefix("10.1.2.0/27"), prefix("fd42::/120")}
 	profile.MaxPathLen = 0
 	approved := sha256.Sum256(req.RawSubjectPublicKeyInfo)
+	for _, tc := range []struct{ routes, want []netip.Prefix }{
+		{nil, scope.RoutedPrefixes},
+		{[]netip.Prefix{}, nil},
+	} {
+		site := profile
+		site.Scope = &Scope{Network: scope.Network, RoutedPrefixes: tc.routes}
+		cert, err := regional.IssueCA(req, site, approved)
+		require.NoError(t, err)
+		actual, present, err := CertificateScope(cert)
+		require.NoError(t, err)
+		require.True(t, present)
+		require.ElementsMatch(t, tc.want, actual.RoutedPrefixes)
+	}
 	beyondRegion := profile
 	beyondRegion.PermittedIPs = []netip.Prefix{prefix("10.1.0.0/16"), prefix("fd42::/120")}
 	_, err = regional.IssueCA(req, beyondRegion, approved)

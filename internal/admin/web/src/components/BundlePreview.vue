@@ -127,7 +127,7 @@ watch(
                 <dt>网络</dt>
                 <dd>{{ c.Scope.Network }}</dd>
                 <template v-if="c.Scope.RoutedPrefixes?.length">
-                  <dt>允许下游网段</dt>
+                  <dt>{{ c.Prefixes?.length ? '可委派的路由网段' : '授权路由网段' }}</dt>
                   <dd><ValueList :values="c.Scope.RoutedPrefixes" /></dd>
                 </template>
                 <template v-if="c.Scope.AnycastPools?.length">

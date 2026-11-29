@@ -31,20 +31,24 @@ func (p *IPPort) queueForDiscoveryLocked(cfg *topologyView, ip innerPacket, b []
 			p.pending = make(map[netip.Addr]*pendingLookup)
 		}
 		p.pending[ip.destination] = q
-		n.wg.Go(func() { p.discover(ctx, ip.destination, q) })
+		via := cfg.importRoute(ip.destination).Via
+		n.wg.Go(func() { p.discover(ctx, ip.destination, via, q) })
 	}
 	q.packets = append(q.packets, &outboundPacket{innerPacket: ip, data: slices.Clone(b)})
 	p.stats.Queued++
 	return nil
 }
 
-func (p *IPPort) discover(ctx context.Context, addr netip.Addr, q *pendingLookup) {
+func (p *IPPort) discover(ctx context.Context, addr, via netip.Addr, q *pendingLookup) {
 	defer q.cancel()
 	n := p.node
 	var id PeerID
 	var err error
 	primary := n.Cluster().ValidPrimary(addr)
-	if primary {
+	if via.IsValid() {
+		// Discover the configured gateway even when many other sites cover addr.
+		_, err = n.awaitResolution(ctx, via, n.exchangeDeadline(ctx))
+	} else if primary {
 		id, err = n.resolvePrimary(ctx, addr)
 	} else {
 		// Look beyond a cached default or single VIP replica on a cold flow.

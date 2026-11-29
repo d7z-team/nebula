@@ -12,7 +12,7 @@ import (
 // the local member, in which case it succeeds and ControlStatus().Ready is false.
 // Like Revalidate, it waits for pending grant writes after committing the view.
 func (n *Node) ApplyTopology(ctx context.Context, t Topology) error {
-	p, err := t.compile(n.Cluster())
+	p, err := t.compile(n.Cluster(), n.id)
 	if err != nil {
 		return err
 	}

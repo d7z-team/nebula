@@ -106,7 +106,7 @@ func requestKey(in memberInput, m member) (*x509.CertificateRequest, []byte, err
 	case len(m.CSR) > 0:
 		der = m.CSR
 	case in.Generate && len(m.Node) == 0 && !in.IdentityOnly:
-		key, encoded, err := generateSigningKey()
+		key, err := pki.GenerateKey("ed25519")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -115,7 +115,10 @@ func requestKey(in memberInput, m member) (*x509.CertificateRequest, []byte, err
 			return nil, nil, err
 		}
 		der = csr.Raw
-		keyPEM = encoded
+		keyPEM, err = marshalSigningKey(key, "")
+		if err != nil {
+			return nil, nil, err
+		}
 	default:
 		return nil, nil, errors.New("supply the member CSR and approved SPKI fingerprint")
 	}
@@ -169,54 +172,58 @@ func verifiedNode(store *issuerStore, der []byte, reissueExpired bool) (pki.Peer
 	return peer, nil
 }
 
+type verifiedGrant struct {
+	identity pki.Identity
+	cluster  pki.Cluster
+	chain    []*x509.Certificate // Leaf first, including the root.
+}
+
 // activeGrant checks both credentials and their live issuer chains.
-func (m member) activeGrant(store *issuerStore) (pki.Identity, pki.Cluster, error) {
-	var identity pki.Identity
-	var cluster pki.Cluster
+func (m member) activeGrant(store *issuerStore) (verifiedGrant, error) {
 	peer, err := verifiedNode(store, m.Node, false)
 	if err != nil {
-		return identity, cluster, err
+		return verifiedGrant{}, err
 	}
 	switch {
 	case m.IdentityArchived:
-		return identity, cluster, errors.New("node identity is archived")
+		return verifiedGrant{}, errors.New("node identity is archived")
 	case m.GrantArchived:
-		return identity, cluster, errors.New("cluster grant is archived")
+		return verifiedGrant{}, errors.New("cluster grant is archived")
 	case pending(store.tx, "identity", peer.String()):
-		return identity, cluster, errors.New("node identity withdrawal is pending")
+		return verifiedGrant{}, errors.New("node identity withdrawal is pending")
 	case pending(store.tx, "grant", peer.String()):
-		return identity, cluster, errors.New("cluster grant withdrawal is pending")
+		return verifiedGrant{}, errors.New("cluster grant withdrawal is pending")
 	}
 	grant, err := x509.ParseCertificate(m.Grant)
 	if err != nil {
-		return identity, cluster, err
+		return verifiedGrant{}, err
 	}
 	ca, err := store.path(m.Issuer, grant)
 	if err != nil {
-		return identity, cluster, err
+		return verifiedGrant{}, err
 	}
 	if len(ca.Chain) < 2 {
-		return identity, cluster, errors.New("expected grant issuer")
+		return verifiedGrant{}, errors.New("expected a grant issuer")
 	}
-	cluster, err = pki.ReadClusterCA(ca.Chain[len(ca.Chain)-2])
+	cluster, err := pki.ReadClusterCA(ca.Chain[len(ca.Chain)-2])
 	if err != nil {
-		return identity, cluster, err
+		return verifiedGrant{}, err
 	}
-	identity, err = verifyGrant(grant, ca, cluster, peer)
-	return identity, cluster, err
+	return verifyGrant(grant, ca, cluster, peer)
 }
 
-func verifyGrant(grant *x509.Certificate, ca pki.Issuer, cluster pki.Cluster, peer pki.PeerID) (pki.Identity, error) {
-	if err := grant.CheckSignatureFrom(ca.Chain[0]); err != nil {
-		return pki.Identity{}, err
+func verifyGrant(leaf *x509.Certificate, ca pki.Issuer, cluster pki.Cluster, peer pki.PeerID) (verifiedGrant, error) {
+	if err := leaf.CheckSignatureFrom(ca.Chain[0]); err != nil {
+		return verifiedGrant{}, err
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca.Chain[len(ca.Chain)-1])
-	_, err := pki.VerifyGrant(append([]*x509.Certificate{grant}, ca.Chain...), roots, cluster, peer, time.Now())
-	if err != nil {
-		return pki.Identity{}, err
+	chain := append([]*x509.Certificate{leaf}, ca.Chain...)
+	if _, err := pki.VerifyGrant(chain, roots, cluster, peer, time.Now()); err != nil {
+		return verifiedGrant{}, err
 	}
-	return pki.ReadIdentity(grant)
+	id, err := pki.ReadIdentity(leaf)
+	return verifiedGrant{identity: id, cluster: cluster, chain: chain}, err
 }
 
 type enrollment struct {
@@ -224,9 +231,9 @@ type enrollment struct {
 	archive []byte
 }
 
-func enroll(tx *bolt.Tx, in memberInput, peer, kind string) (*enrollment, error) {
+func (store *issuerStore) enroll(in memberInput, peer, kind string) (*enrollment, error) {
+	tx := store.tx
 	now := time.Now().UTC().Truncate(time.Second)
-	store := &issuerStore{tx: tx}
 	m := member{Name: in.Name, Issuer: cmp.Or(in.Issuer, "cluster")}
 	var err error
 	if peer != "" {
@@ -299,7 +306,7 @@ func enroll(tx *bolt.Tx, in memberInput, peer, kind string) (*enrollment, error)
 			if e != nil {
 				return nil, e
 			}
-			root.Signer, e = localSigner(tx, "root")
+			root.Signer, e = store.signer("root")
 			if e != nil {
 				return nil, e
 			}
@@ -339,20 +346,17 @@ func enroll(tx *bolt.Tx, in memberInput, peer, kind string) (*enrollment, error)
 	}
 	var id pki.PeerID
 	if kind == "grant" && len(m.Grant) > 0 {
-		previous, _, e := m.activeGrant(store)
+		previous, e := m.activeGrant(store)
 		if e != nil {
 			return nil, e
 		}
-		old, e := x509.ParseCertificate(m.Grant)
-		if e != nil {
-			return nil, e
-		}
+		old := previous.chain[0]
 		// A renewal preserves the registered authorization. Changes use a reviewed replacement.
 		in.Name, in.Issuer = old.Subject.CommonName, m.Issuer
-		in.IPv4, in.IPv6 = previous.IPv4, previous.IPv6
-		in.Routes, in.VIPs = previous.RoutedPrefixes, previous.AnycastIPs
+		in.IPv4, in.IPv6 = previous.identity.IPv4, previous.identity.IPv6
+		in.Routes, in.VIPs = previous.identity.RoutedPrefixes, previous.identity.AnycastIPs
 		m.Grants = append(m.Grants, leaf(m.Issuer, old))
-		id = previous.ID
+		id = previous.identity.ID
 	} else {
 		id, err = verifiedNode(store, m.Node, false)
 		if err != nil {
@@ -410,7 +414,7 @@ func (m *member) issueGrant(store *issuerStore, in memberInput, csr *x509.Certif
 		}
 		grant = chain[0]
 	} else {
-		ca.Signer, err = localSigner(tx, m.Issuer)
+		ca.Signer, err = store.signer(m.Issuer)
 		if err != nil {
 			return err
 		}
@@ -437,10 +441,11 @@ func (m *member) issueGrant(store *issuerStore, in memberInput, csr *x509.Certif
 	if _, found := store.loaded[m.Issuer].revokedAt[serial]; found {
 		return fmt.Errorf("issuer %s revoked serial %s", m.Issuer, grant.SerialNumber)
 	}
-	ident, err := verifyGrant(grant, ca, cluster, peer)
+	verified, err := verifyGrant(grant, ca, cluster, peer)
 	if err != nil {
 		return err
 	}
+	ident := verified.identity
 	for _, v := range m.Grants {
 		if v.Issuer == m.Issuer && v.Serial == serial {
 			return errors.New("grant serial already registered")

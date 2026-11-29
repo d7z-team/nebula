@@ -119,21 +119,13 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 		if a.Archived {
 			return w, errors.New("already archived")
 		}
-		branch := map[string]bool{}
+		branch, err := issuerBranch(tx, d.ID)
+		if err != nil {
+			return w, err
+		}
 		b := tx.Bucket([]byte(authorities))
 		if err = b.ForEach(func(k, v []byte) error {
 			id := string(k)
-			for p := id; p != ""; {
-				if p == d.ID {
-					branch[id] = true
-					break
-				}
-				parent, e := read[authority](tx, authorities, p)
-				if e != nil {
-					return e
-				}
-				p = parent.Parent
-			}
 			if !branch[id] {
 				return nil
 			}
@@ -141,11 +133,14 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 			if e := json.Unmarshal(v, &rec); e != nil {
 				return e
 			}
+			if rec.Archived {
+				return nil
+			}
 			c, e := x509.ParseCertificate(rec.Cert)
 			if e != nil {
 				return e
 			}
-			return add(target{"ca", id}, []leafVersion{leaf(rec.Parent, c)}, id == d.ID && rec.Parent != "")
+			return add(target{"ca", id}, []leafVersion{leaf(rec.Parent, c)}, id == d.ID)
 		}); err != nil {
 			return w, err
 		}
@@ -163,19 +158,14 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 			if e := json.Unmarshal(v, &m); e != nil {
 				return e
 			}
-			for _, kind := range []string{"identity", "grant"} {
-				if kind == "identity" && d.ID != "root" || kind == "grant" && (len(m.Grant) == 0 || !branch[m.Issuer]) {
-					continue
-				}
-				h, e := versions(m, kind)
-				if e != nil {
-					return e
-				}
-				if e = add(target{kind, string(k)}, h, false); e != nil {
-					return e
-				}
+			if m.GrantArchived || len(m.Grant) == 0 || !branch[m.Issuer] {
+				return nil
 			}
-			return nil
+			h, e := versions(m, "grant")
+			if e != nil {
+				return e
+			}
+			return add(target{"grant", string(k)}, h, false)
 		})
 		if err != nil {
 			return w, err
@@ -248,7 +238,9 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 // prepareGrantChange compares every unexpired version with the requested permissions.
 func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m member, history []leafVersion, d decision) error {
 	in := *d.Change
-	if _, _, err := m.activeGrant(&issuerStore{tx: tx}); err != nil {
+	store := issuerStore{tx: tx}
+	current, err := m.activeGrant(&store)
+	if err != nil {
 		return err
 	}
 	if !pki.ValidName(in.Name) || in.Issuer == "" {
@@ -256,6 +248,23 @@ func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m member, history []leafVers
 	}
 	if !in.IPv4.IsValid() || !in.IPv6.IsValid() {
 		return errors.New("specify both primary addresses")
+	}
+	for _, route := range m.Config.Routes.Accept {
+		if route.Via == in.IPv4 || route.Via == in.IPv6 {
+			return fmt.Errorf("update the gateway for %s before assigning %s to this node", route.Prefix, route.Via)
+		}
+	}
+	if in.Issuer != m.Issuer {
+		m.Issuer = in.Issuer
+		issuers, err := m.deploymentIssuers(&store)
+		if err != nil {
+			return err
+		}
+		for _, s := range issuers {
+			if err := s.validateSource(current.cluster, m.Config.Interface.Mode, false); err != nil {
+				return fmt.Errorf("%s: %w", s.id, err)
+			}
+		}
 	}
 	// Preview the approved scope without consuming a serial or requesting an external signature.
 	scope := pki.Scope{RoutedPrefixes: in.Routes, AnycastIPs: in.VIPs}
@@ -298,7 +307,8 @@ func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m member, history []leafVers
 }
 
 // issueReviewedGrant runs only after the reviewed scope has been confirmed under the write lock.
-func issueReviewedGrant(tx *bolt.Tx, next *grantReplacement, d decision) error {
+func (store *issuerStore) issueReviewedGrant(next *grantReplacement, d decision) error {
+	tx := store.tx
 	in := *d.Change
 	m, err := read[member](tx, members, d.ID)
 	if err != nil {
@@ -323,7 +333,7 @@ func issueReviewedGrant(tx *bolt.Tx, next *grantReplacement, d decision) error {
 	if err = peer.UnmarshalText([]byte(d.ID)); err != nil {
 		return err
 	}
-	if err = m.issueGrant(&issuerStore{tx: tx}, in, csr, peer); err != nil {
+	if err = m.issueGrant(store, in, csr, peer); err != nil {
 		return err
 	}
 	c, e := x509.ParseCertificate(m.Grant)
@@ -341,7 +351,11 @@ func issueReviewedGrant(tx *bolt.Tx, next *grantReplacement, d decision) error {
 	return nil
 }
 
-func decide(tx *bolt.Tx, d decision) (withdrawal, error) {
+func (store *issuerStore) decide(d decision) (withdrawal, error) {
+	tx := store.tx
+	if d.Kind == "ca" && (d.ID == "root" || d.ID == "cluster") {
+		return withdrawal{}, errors.New("only site CAs can be retired in this workspace")
+	}
 	if d.Token != "" {
 		if prior, e := read[withdrawal](tx, operations, "receipt/"+d.Token); e == nil && prior.Target == d.target {
 			return prior, nil
@@ -358,7 +372,7 @@ func decide(tx *bolt.Tx, d decision) (withdrawal, error) {
 		return w, errChanged
 	}
 	if w.Replacement != nil {
-		if err = issueReviewedGrant(tx, w.Replacement, d); err != nil {
+		if err = store.issueReviewedGrant(w.Replacement, d); err != nil {
 			return w, err
 		}
 	}
@@ -367,7 +381,7 @@ func decide(tx *bolt.Tx, d decision) (withdrawal, error) {
 		if len(w.External[issuer]) > 0 || tx.Bucket([]byte(signers)).Get([]byte(issuer)) == nil {
 			continue
 		}
-		number, err := publishCRL(tx, issuer, serials...)
+		number, err := store.publishCRL(issuer, nil, serials...)
 		if err != nil {
 			return w, err
 		}
@@ -378,6 +392,55 @@ func decide(tx *bolt.Tx, d decision) (withdrawal, error) {
 }
 
 var errChanged = errors.New("certificate scope changed; review the new preview")
+
+// resumeIssuance reverses a legacy root archive for issuers only. Site and
+// cluster retirements are permanent and have their own receipts.
+func (store *issuerStore) resumeIssuance() error {
+	root, err := store.get("root")
+	if err != nil || !root.Archived {
+		return err
+	}
+	tx := store.tx
+	var archived []target
+	retired := map[string]bool{}
+	prefix := []byte("receipt/")
+	c := tx.Bucket([]byte(operations)).Cursor()
+	for k, b := c.Seek(prefix); bytes.HasPrefix(k, prefix); k, b = c.Next() {
+		var w withdrawal
+		if err := json.Unmarshal(b, &w); err != nil {
+			return err
+		}
+		if !w.Completed || w.Target.Kind != "ca" {
+			continue
+		}
+		if w.Target.ID == "root" {
+			archived = w.Affected
+			continue
+		}
+		for _, t := range w.Affected {
+			if t.Kind == "ca" {
+				retired[t.ID] = true
+			}
+		}
+	}
+	if !slices.Contains(archived, target{"ca", "root"}) {
+		return errors.New("root archive receipt is missing")
+	}
+	for _, t := range archived {
+		if t.Kind != "ca" || retired[t.ID] {
+			continue
+		}
+		a, err := read[authority](tx, authorities, t.ID)
+		if err != nil {
+			return err
+		}
+		a.Archived = false
+		if err := put(tx, authorities, t.ID, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 	if len(w.External) > 0 {
