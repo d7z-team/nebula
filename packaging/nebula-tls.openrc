@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+
+description="Nebula TLS mesh node"
+command=/usr/bin/nebula-tls
+command_args="serve -c /etc/nebula-tls/node.yml"
+command_user=root:root
+supervisor=supervise-daemon
+respawn_delay=3
+umask=0077
+extra_started_commands="reload"
+description_reload="Reload credentials and revocation policy"
+
+export STATE_DIRECTORY=/var/lib/nebula-tls
+
+depend() {
+	after networking
+}
+
+start_pre() {
+	checkpath --directory --mode 0700 --owner root:root /run/nebula-tls "$STATE_DIRECTORY"
+}
+
+reload() {
+	ebegin "Reloading $RC_SVCNAME"
+	supervise-daemon "$RC_SVCNAME" --signal HUP
+	eend $?
+}

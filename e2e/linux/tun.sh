@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run with sudo and an absolute path to a freshly built nebula binary.
+# Run with sudo and an absolute path to a freshly built nebula-tls binary.
 set -euo pipefail
-binary=$(realpath "${1:?usage: tun.sh /path/to/nebula}")
+binary=$(realpath "${1:?usage: tun.sh /path/to/nebula-tls}")
 if [[ ${2:-} != isolated ]]; then
   exec unshare --mount --net --propagation private bash "$0" "$binary" isolated
 fi

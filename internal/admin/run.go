@@ -40,7 +40,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 		if err != nil {
 			return err
 		}
-		opts.Dir = filepath.Join(base, "nebula", "admin")
+		opts.Dir = filepath.Join(base, "nebula-tls", "admin")
 	}
 	ws, err := authority.Open(opts.Dir)
 	if err != nil {
@@ -86,12 +86,12 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 			scheme = "https"
 		}
 		issuerAddress = scheme + "://" + online.Addr().String()
-		if _, err = fmt.Fprintf(out, "Nebula issuer: %s\n", issuerAddress); err != nil {
+		if _, err = fmt.Fprintf(out, "nebula-tls issuer: %s\n", issuerAddress); err != nil {
 			return err
 		}
 	}
 	if local != nil {
-		if _, err = fmt.Fprintf(out, "Nebula admin: http://%s\n", local.Addr()); err != nil {
+		if _, err = fmt.Fprintf(out, "nebula-tls admin: http://%s\n", local.Addr()); err != nil {
 			return err
 		}
 	}

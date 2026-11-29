@@ -3,8 +3,8 @@
 从 Admin 导出的 ZIP 解压后即可作为节点部署目录。通过 CSR 签发时，把原节点私钥放到 `pki/node.key`。手动部署可以从[最小配置](../examples/config/minimal.yml)开始，并安装 `pki/root.pem`、`pki/node.pem`、`pki/node.key` 和 `pki/grant.pem`。授权文件以授权叶开头，经中间站点 CA 到集群 CA 为止。普通根从独立的 `root.pem` 加载。先校验，再启动。[凭据格式与默认路径](serve-config.md#节点配置)
 
 ```sh
-nebula serve -check -c node.yml
-nebula serve -c node.yml
+nebula-tls serve -check -c node.yml
+nebula-tls serve -c node.yml
 ```
 
 启动日志中的 `ready` 表示本机节点和接口已就绪，并列出公钥指纹和双栈地址。入口连接在后台建立。该配置使用用户态网络，在系统支持的地址族上监听 UDP 4242，等待成员接入。主动加入的一侧填写入口的物理地址。例如：
@@ -19,15 +19,15 @@ static_peers:
 
 ## 查询正在运行的节点
 
-Linux 上在 `node.yml` 写入 `management: true` 并启动服务，以服务用户运行以下命令。查询使用进程中已加载的凭据、吊销策略和路径快照。
+Linux 上在 `node.yml` 写入 `management: true` 并启动服务，以服务用户运行以下命令。查询读取运行中节点的凭据、吊销策略和路径快照。
 
 ```sh
-nebula status
-nebula status --ip 172.30.0.8
-nebula status --socket /run/nebula-edge/nebula.sock --ip fd13::2 --json
+nebula-tls status
+nebula-tls status --ip 172.30.0.8
+nebula-tls status --ip fd13::2 --json
 ```
 
-默认地址为 `$XDG_RUNTIME_DIR/nebula.sock`。缺少绝对运行目录时使用系统临时目录下的 `nebula-<有效 UID>/nebula.sock`。父目录由服务用户拥有、权限为 0700，套接字权限为 0600，服务端通过 Linux 对端凭据校验有效 UID。不同实例可分别用 `nebula serve -c node.yml --socket /绝对路径` 直接启用指定地址。同一路径已有服务时，新实例报告启动错误。崩溃遗留的空闲套接字会在下次启动时回收。
+安装包的 `serve` 和 `status` 共用编译时配置的 `/run/nebula-tls/nebula.sock`，运行 `sudo nebula-tls status` 即可查询。普通源码构建默认使用 `$XDG_RUNTIME_DIR/nebula.sock`，缺少绝对运行目录时使用系统临时目录下的 `nebula-<有效 UID>/nebula.sock`。为另一实例选址时，启动和查询都传入同一个 `--socket /绝对路径`。套接字父目录须由服务账户拥有，权限为 0700。套接字权限为 0600，服务端通过 Linux 对端凭据校验有效 UID。崩溃遗留的空闲套接字会在下次启动时回收。
 
 `Credentials ready` 显示本机凭据在当前策略下是否可用。`Authorized until` 还受 CA 和吊销清单期限约束，叶证书实际到期时间分别见 `Node expires` 和 `Grant expires`。启用在线续约时，`Renewal` 行给出各自的在途状态、下次尝试时间及最近的错误。已就绪的节点可以有零个直连邻居。
 
@@ -43,34 +43,48 @@ nebula status --socket /run/nebula-edge/nebula.sock --ip fd13::2 --json
 | `PUT /relay/drain` | 请求体 `{"enabled":true}` 排空中继，已有电路可继续使用。`false` 恢复新电路准入，重启后恢复默认值。 |
 
 ```sh
-sock=/run/nebula-edge/nebula.sock
-curl --unix-socket "$sock" http://localhost/paths
-curl --unix-socket "$sock" -X POST http://localhost/reload
-curl --unix-socket "$sock" -X PUT --json '{"enabled":true}' http://localhost/relay/drain
+sock=/run/nebula-tls/nebula.sock
+sudo curl --unix-socket "$sock" http://localhost/paths
+sudo curl --unix-socket "$sock" -X POST http://localhost/reload
+sudo curl --unix-socket "$sock" -X PUT --json '{"enabled":true}' http://localhost/relay/drain
 ```
 
-## 作为 systemd 服务运行
+## 安装 Linux 服务
 
-启用在线续约的实例可以把 `pki.cert` 和 `pki.grant` 指向服务账户可写目录中的证书，例如 `/var/lib/nebula-edge/credentials/node.pem` 和同目录的 `grant.pem`。先将当前两张凭据安装到这两个路径。根和私钥可继续从原有只读目录加载。
+从 **Linux packages** 工作流的成功运行下载 `nebula-tls-linux-<提交 SHA>` 制品，解压后运行 `sha256sum --check SHA256SUMS`。选择与发行版和架构匹配的文件。下表使用 1.2.3 的 x86_64 文件名。[Linux 构建产物](https://github.com/d7z-team/nebula/actions/workflows/packages.yml)
 
-安装二进制到 `/usr/local/bin/nebula`，创建系统用户和组 `nebula`。以实例 `edge` 为例，将配置和凭据放在 `/etc/nebula/edge/`，授予服务用户读取权限。此服务单元提供可写状态目录，已验签的名单自动保存在 `/var/lib/nebula-edge/crl/`。运行和状态目录由 systemd 创建。在该实例的 `node.yml` 中启用 `management: true` 后，即可执行下面的状态查询。[服务单元](../examples/systemd/nebula@.service)
+| 发行版 | 安装命令 |
+| --- | --- |
+| Debian / Ubuntu | `sudo apt install ./nebula-tls_1.2.3-1_amd64.deb` |
+| Fedora | `sudo dnf install ./nebula-tls-1.2.3-1.x86_64.rpm` |
+| Arch Linux | `sudo pacman -U ./nebula-tls-1.2.3-1-x86_64.pkg.tar.zst` |
+| Alpine | `sudo apk add --allow-untrusted ./nebula-tls_1.2.3-r1_x86_64.apk` |
+
+软件包安装 `/usr/bin/nebula-tls` 和 `/etc/nebula-tls/node.yml`，默认配置使用 netstack、UDP 4242 和本机管理接口。安装后先将节点的配置和 `pki/` 目录交付到 `/etc/nebula-tls/`，保留相对路径，节点私钥设为仅 root 可读。如果用导出的 `node.yml` 替换默认文件，在新配置中写入 `management: true` 以使用状态查询。服务以 root 运行，默认将已验签的名单缓存到 `/var/lib/nebula-tls/crl/`。[部署包交付](admin.md#签发与交付)
 
 ```sh
-sudo install -m 0644 examples/systemd/nebula@.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now nebula@edge
-sudo -u nebula /usr/local/bin/nebula status --socket /run/nebula-edge/nebula.sock
-sudo systemctl reload nebula@edge
-journalctl -u nebula@edge
+sudo env STATE_DIRECTORY=/var/lib/nebula-tls nebula-tls serve -check -c /etc/nebula-tls/node.yml
 ```
 
-默认单元适用于普通端口的 netstack。TUN 实例需允许服务用户访问 `/dev/net/tun`，并通过 `systemctl edit nebula@edge` 为该实例添加下列配置，重启后生效。宿主转发和策略路由按部署配置。
+**systemd** 使用单个 `nebula-tls.service`。校验通过后启用服务。[服务单元](../packaging/nebula-tls.service)
 
-```ini
-[Service]
-AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN
+```sh
+sudo systemctl enable --now nebula-tls.service
+sudo nebula-tls status
+sudo systemctl reload nebula-tls.service
+sudo journalctl -u nebula-tls.service
 ```
+
+**Alpine** 使用 OpenRC 管理同名服务。[OpenRC 脚本](../packaging/nebula-tls.openrc)
+
+```sh
+sudo rc-service nebula-tls start
+sudo rc-update add nebula-tls default
+sudo nebula-tls status
+sudo rc-service nebula-tls reload
+```
+
+升级时包管理器按各自的配置保护规则处理 `node.yml`。升级后重启服务，使用 systemd 时先执行 `sudo systemctl daemon-reload`。卸载前停止并取消开机启动，凭据和状态目录可用于恢复部署。
 
 ## 自动发现与中继
 
@@ -94,7 +108,7 @@ forwards:
       target: "[fd13::2]:53"
 ```
 
-每个已绑定的监听在 `nebula status --json` 的 `forwards` 中占一项。`direction`、`protocol`、`listen`、`target` 分别给出方向、协议、实际监听地址和转发目标。监听配置为 `127.0.0.1:0` 时，`listen` 包含已分配的端口。
+每个已绑定的监听在 `nebula-tls status --json` 的 `forwards` 中占一项。`direction`、`protocol`、`listen`、`target` 分别给出方向、协议、实际监听地址和转发目标。监听配置为 `127.0.0.1:0` 时，`listen` 包含已分配的端口。
 
 第一条让集群成员通过本节点的 8443 访问宿主服务。第二条让本机应用通过 UDP 5300 访问远端集群服务。目标看到转发端的源地址。TCP 保留半关闭，允许服务在请求方结束写入后继续响应。UDP 按客户端地址和端口维护独立套接字，每个监听默认容纳 1024 个会话，双向空闲两分钟后释放。取消转发会关闭活动套接字并唤醒阻塞的收发。仅需发现、传输或中继的节点可设置 `interface.mode` 为 `none`。
 
@@ -193,7 +207,7 @@ ip -6 route get 2001:db8:99::2
 
 ## 在线重载
 
-在 Unix 上向运行中的 `nebula serve` 进程发送 `kill -HUP PID`。进程先更新手动吊销名单，复查受影响的会话，再从启动时的路径读取节点证书、私钥和集群授权。可以同时提交这些更新。每组独立生效，文件无效时保留该组上一次有效内容。换证沿用同一节点公钥和双栈主地址。符合策略的在用会话继续使用原握手凭据。
+在 Unix 上向运行中的 `nebula-tls serve` 进程发送 `kill -HUP PID`。进程先更新手动吊销名单，复查受影响的会话，再从启动时的路径读取节点证书、私钥和集群授权。可以同时提交这些更新。每组独立生效，文件无效时保留该组上一次有效内容。换证沿用同一节点公钥和双栈主地址。符合策略的在用会话继续使用原握手凭据。
 
 每次处理信号会输出一行本地结果。下面这条日志中，凭据已经生效，监听地址会在重启后更新。
 
@@ -205,7 +219,7 @@ reload applied=["credentials"] unchanged=["revocation.manual"] failed=[] restart
 
 ### 在线续约恢复
 
-`pki.renew` 中的每个角色各有一项状态。Linux 上启用管理接口后用 `nebula status --json` 查看 `renewals`，嵌入应用可从 `Service.Status` 读取同一组结果。修复原因后，运行中的服务会在 `next_attempt` 重试；也可重载以立即重新检查续约窗口。手动换证并重载后，服务按新凭据安排续约，忽略旧凭据仍在途的续约结果。
+`pki.renew` 中的每个角色各有一项状态。Linux 上启用管理接口后用 `nebula-tls status --json` 查看 `renewals`，嵌入应用可从 `Service.Status` 读取同一组结果。修复原因后，运行中的服务会在 `next_attempt` 重试；也可重载以立即重新检查续约窗口。手动换证并重载后，服务按新凭据安排续约，忽略旧凭据仍在途的续约结果。
 
 | 状态 | 处理 |
 | --- | --- |
@@ -229,7 +243,7 @@ revocation:
     - incidents/alice-grant.pem
 ```
 
-若 Alice 的节点私钥泄漏，在她的节点证书上运行 `nebula pki inspect -fingerprint -in /path/to/alice/pki/node.pem`，将所得公钥指纹加入 `revocation.deny_peers`，即可一并拒绝同钥续签的证书。
+若 Alice 的节点私钥泄漏，在她的节点证书上运行 `nebula-tls pki inspect -fingerprint -in /path/to/alice/pki/node.pem`，将所得公钥指纹加入 `revocation.deny_peers`，即可一并拒绝同钥续签的证书。
 
 保存名单后触发在线重载。汇总中的 `applied` 包含 `revocation.policy` 时，进程已复查本机和在用会话；本机被吊销时显示 `ready=false`。每台节点分别执行自己的名单。
 
@@ -237,12 +251,12 @@ revocation:
 
 首次启动时，节点须拿到自身路径上已配置的每一份有效名单。缺少有效缓存时，节点在就绪前下载并验签该名单；已有有效缓存时，节点用缓存启动并立即在后台刷新。补充来源也在后台刷新。补充来源初次拉取或到期时，仅依赖该签发者的路径暂停授权，收到有效名单后自动复核。每份名单的 `nextUpdate` 也约束已有会话。分发站失联或扣留更新时，节点可能继续接受一份仍有效的旧名单，最长到其签署的到期时间。默认轮询间隔为五分钟，分发中断时仍以已接受名单与证书的有效期限为界。首次安装以通过验签及最低编号检查的名单为历史起点。后续完整名单如遗漏已撤销序列号，同样保留原名单并沿用原到期时间。工作台导出的配置自动带入签发者的已知名单编号，节点在后续更新和重启时检查编号单调性。
 
-在已启用管理接口的节点上，用 `nebula status` 核对每个来源：
+在已启用管理接口的节点上，用 `nebula-tls status` 核对每个来源：
 
 | 要确认什么 | 查看或执行 |
 | --- | --- |
 | 节点已接受哪一版名单？ | `number` 是已验签名单的编号。结合 `state`（`awaiting`、`valid`、`expired`）和 `last_error` 核对来源。 |
 | 这份名单何时到期？ | `next_update` 来自签发者写入 CRL 的到期时间。节点按配置的 `revocation.interval` 轮询来源。 |
-| 如何立即检查新名单？ | 发送 SIGHUP 或调用 Unix 接口 `POST /reload`。拉取在后台完成，同一来源复用在途请求；随后用 `nebula status` 核对编号。 |
+| 如何立即检查新名单？ | 发送 SIGHUP 或调用 Unix 接口 `POST /reload`。拉取在后台完成，同一来源复用在途请求；随后用 `nebula-tls status` 核对编号。 |
 
 离线 `-check` 验证凭据、手动规则及已有缓存，提示仍需下载的名单。状态目录由每个节点独占，备份或迁移时一同保留，以延续已接受的最高编号。缓存验签失败会报告文件路径，应从可信备份恢复，或从签发端重新导出当前部署配置后重建缓存。[离线签发 CRL](pki.md#离线签发-crl) · [字段参考](serve-config.md#吊销)

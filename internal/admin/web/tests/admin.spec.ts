@@ -18,7 +18,7 @@ declare global {
 }
 
 test('issue, inspect, renew and revoke a member', async ({ page }) => {
-  const binary = resolve(process.env.NEBULA_BIN || '../../../build/nebula')
+  const binary = resolve(process.env.NEBULA_BIN || '../../../build/nebula-tls')
   await access(binary).catch(() => {
     throw new Error('Build the Admin UI and binary with make build, or set NEBULA_BIN.')
   })
@@ -28,8 +28,9 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
       stdio: ['ignore', 'ignore', 'pipe']
     })
     const exit = once(server, 'exit')
+    const prefix = 'nebula-tls admin: '
     for await (const line of createInterface({ input: server.stderr })) {
-      if (line.startsWith('Nebula admin: ')) return { server, exit, address: line.slice('Nebula admin: '.length) }
+      if (line.startsWith(prefix)) return { server, exit, address: line.slice(prefix.length) }
     }
     throw new Error('Admin did not print its local URL')
   }
@@ -64,16 +65,13 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
       await select('签发方式', '生成节点私钥并签发')
     }
     await page.goto(address)
-    await click('添加签发者')
+    await click('创建或导入根 CA')
     const issuerDialog = page.getByRole('dialog', { name: '添加签发者' })
     await expect(issuerDialog).toBeVisible()
     await page.goBack()
     await expect(issuerDialog).toBeHidden()
     await page.goForward()
     await expect(issuerDialog).toBeVisible()
-    await issuerDialog.getByRole('button', { name: '取消' }).click()
-    await expect(page).toHaveURL(/#\/certificates$/)
-    await click('添加签发者')
     await page.getByLabel('私钥口令', { exact: true }).fill('test root')
     await page.getByLabel('确认私钥口令').fill('test root')
     await select('有效期限', '365 天')

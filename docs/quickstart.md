@@ -1,4 +1,4 @@
-# 用 nebula serve 连接两个节点
+# 用 nebula-tls serve 连接两个节点
 
 通过浏览器签发并下载节点配置，可直接从[签发工作台](admin.md)开始。
 
@@ -39,8 +39,8 @@ forwards:
       listen: "127.0.0.1:28080"
       target: "[fd13::1]:8080"
 YAML
-./nebula serve -check -c alice/node.yml
-./nebula serve -check -c bob/node.yml
+./nebula-tls serve -check -c alice/node.yml
+./nebula-tls serve -check -c bob/node.yml
 pwd
 ```
 
@@ -51,11 +51,11 @@ mkdir -p www && echo hello > www/index.html && python3 -m http.server 18080 --bi
 ```
 
 ```sh
-./nebula serve -c alice/node.yml
+./nebula-tls serve -c alice/node.yml
 ```
 
 ```sh
-./nebula serve -c bob/node.yml
+./nebula-tls serve -c bob/node.yml
 ```
 
 `ready` 表示本机监听已经就绪。Bob 输出 `connected` 确认已与入口建链后，运行 `curl http://127.0.0.1:28080/`，应得到 `hello`。请求经 Bob 的宿主监听口进入用户态网络，再由 Alice 转发到 HTTP 服务；用 Ctrl-C 停止进程。跨机器部署时填写实际可达的入口地址。[服务配置](serve.md)

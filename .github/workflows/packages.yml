@@ -1,0 +1,42 @@
+name: Linux packages
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          check-latest: true
+      - name: Build packages
+        shell: bash
+        run: |
+          version=0.0.0
+          release="$GITHUB_RUN_NUMBER"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="${GITHUB_REF_NAME#v}"
+            release=1
+          fi
+          make package VERSION="$version" RELEASE="$release"
+          cd build/packages
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nebula-tls-linux-${{ github.sha }}
+          path: build/packages/
+          if-no-files-found: error

@@ -71,7 +71,7 @@ func readChain(path string) ([]*x509.Certificate, error) {
 
 // Run executes an offline PKI command.
 func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
-	const usage = "usage: nebula pki {keygen|root|request|issue|inspect|verify} [flags]"
+	const usage = "usage: nebula-tls pki {keygen|root|request|issue|inspect|verify} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -80,7 +80,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		return err
 	}
 	op := args[0]
-	fs := flag.NewFlagSet(op, flag.ContinueOnError)
+	fs := flag.NewFlagSet("nebula-tls pki "+op, flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	var key, caFile, caKey, src, dst, alg, name, role, approved, rootFile, pin string
 	var peer pki.PeerID

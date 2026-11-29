@@ -4,11 +4,11 @@
 | --- | --- |
 | 节点部署文件 `node.yml` | `service.Start` 负责加载凭据、静态入口、网络接口、续约与吊销订阅。 |
 | 自行管理的凭据、套接字与拓扑 | `nebula.New` 创建节点，通过 API 更新本机视图和信任策略。[节点 API](#从节点-api-接入) |
-| CA 签发工作目录 | 在签发端调用 `authority.Open`，将 `Workspace.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。[签发服务示例](../examples/authority/main.go) · [接口约定](admin-design.md#节点签发接口) |
+| CA 签发工作目录 | 通过 `pki/authority` 在宿主中提供节点续约和签名吊销清单。[嵌入证书服务](#嵌入证书服务) |
 
 ## 从部署文件运行
 
-Go 应用可以直接加载 Admin 导出或手写的 `node.yml`。`service.Start` 与命令 `nebula serve` 使用相同的凭据、发现、路由、转发及签名 CRL 规则。传入控制实例生命周期的 context。本机接口和监听就绪后调用返回，已配置的物理入口在后台连接。离线校验可单独调用 `service.Check(ctx, path, opts)`。运行 `go run ./examples/service` 可启动一个临时节点并查询，带 `-c /path/to/node.yml` 可使用自己的部署。[完整示例](../examples/service/main.go) · [部署配置](serve-config.md)
+Go 应用可以直接加载 Admin 导出或手写的 `node.yml`。`service.Start` 与命令 `nebula-tls serve` 使用相同的凭据、发现、路由、转发及签名 CRL 规则。传入控制实例生命周期的 context。本机接口和监听就绪后调用返回，已配置的物理入口在后台连接。离线校验可单独调用 `service.Check(ctx, path, opts)`。运行 `go run ./examples/service` 可启动一个临时节点并查询，带 `-c /path/to/node.yml` 可使用自己的部署。[完整示例](../examples/service/main.go) · [部署配置](serve-config.md)
 
 ```go
 svc, err := service.Start(ctx, path, service.Options{Diagnostics: os.Stderr})
@@ -31,13 +31,19 @@ return svc.Wait()
 
 嵌入应用通过 `service.Options.StateDir` 指定每个部署的状态目录。显式的 `revocation.cache_dir` 优先，其次为 `StateDir/crl`，两者都省略时使用配置文件旁的 `state/crl`。相对路径以部署文件所在目录为准。
 
-直接管理实例无需开启 Unix 监听。独立的 Linux 客户端导入 `gopkg.d7z.net/nebula/service/localapi`，设置 `client := localapi.Client{SocketPath: path}`，或用 `localapi.Client{}` 连接约定路径。两者都提供 `Status(ctx, ip)`、`Paths(ctx)`、`Reload(ctx)` 和 `SetRelayDraining(ctx, enabled)`。[本机 HTTP 接口](serve.md#unix-http-api)
+同进程调用 `Service` 的管理方法。独立的 Linux 客户端导入 `gopkg.d7z.net/nebula/service/localapi`。使用会话默认套接字时可用 `localapi.Client{}`，连接自定义地址或安装包中的服务时填写 `localapi.Client{SocketPath: path}`。客户端与 `Service` 均提供 `Status(ctx, ip)`、`Paths(ctx)`、`Reload(ctx)` 和 `SetRelayDraining(ctx, enabled)`。[套接字路径与权限](serve.md#查询正在运行的节点) · [本机 HTTP 接口](serve.md#unix-http-api)
 
 ### 接入宿主 VPN 接口
 
 在部署文件中设置 `interface.mode: external`，通过 `service.Options.OpenInterface` 接入平台创建的设备。回调取得已验证的双栈主地址（前缀保留主机位）、已启用的任播地址、应安装的路由以及 MTU。宿主按这些值配置系统 VPN 后返回 `io.ReadWriteCloser`。每次读写对应一个完整的 IPv4 或 IPv6 包，首字节为 IP 头。设备须支持并发写和关闭，`Close` 必须能唤醒阻塞的读写。回调成功后由服务关闭设备，回调失败时由宿主清理尚未交付的资源。
 
-Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
+Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。使用该回调时，YAML 的 `transport.socket_mark` 留空。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
+
+## 嵌入证书服务
+
+在签发端导入 `gopkg.d7z.net/nebula/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，节点的 `pki.service` 填写带前缀的对外地址。
+
+`ws.ManagementHandler()` 提供签发、撤权和解锁操作，只挂载到宿主控制访问的管理入口。两个处理器共享工作目录及本进程中已解锁的签名器。获取 `CertificateHandler()` 时开始名单维护。关闭时先停止 HTTP 服务，等待在途请求结束，再调用 `ws.Close()`。[可运行的 HTTPS 示例](../examples/authority/main.go) · [命令行部署](admin.md#证书服务) · [证书服务协议](mesh.md#证书服务协议)
 
 ## 从节点 API 接入
 
@@ -283,7 +289,7 @@ opts.InboundCircuitLimits = nebula.InboundCircuitLimits{
 opts.RelayWeights = map[nebula.PeerID]uint16{backboneID: 8}
 ```
 
-原始 Go 节点的每邻居零额度仅受总量约束。`service.Start` 和 `nebula serve` 默认给每个入站邻居总量一半的名额，可通过 YAML 调整。[服务配置](serve-config.md#节点配置)
+原始 Go 节点的每邻居零额度仅受总量约束。`service.Start` 和 `nebula-tls serve` 默认给每个入站邻居总量一半的名额，可通过 YAML 调整。[服务配置](serve-config.md#节点配置)
 
 每个入站电路从开始建链起占用直接邻居的额度，包括在本机终止的电路。示例将普通邻居限制在 16 条，指定骨干的零值覆盖允许它使用本机总容量。本机始发电路只计入总量。`RelayStatus().InboundCircuits` 给出各邻居的当前占用，`RejectedCapacity`、`RejectedPeerLimit`、`RejectedDraining` 分别累计本机因总量、邻居额度和排空而拒绝的次数。
 

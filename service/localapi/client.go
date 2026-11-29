@@ -19,8 +19,14 @@ import (
 	"gopkg.d7z.net/nebula/service/internal/localsocket"
 )
 
-// DefaultSocket returns the conventional management socket for the current user.
+// Package builds can set defaultSocketPath with a linker flag.
+var defaultSocketPath string
+
+// DefaultSocket returns the build's configured socket or the current user's management socket.
 func DefaultSocket() string {
+	if defaultSocketPath != "" {
+		return defaultSocketPath
+	}
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(os.TempDir(), fmt.Sprintf("nebula-%d", os.Geteuid()))

@@ -1,6 +1,9 @@
 GOLANGCI_LINT_PACKAGE ?= github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+NFPM_PACKAGE ?= github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
+VERSION ?= 0.0.0
+RELEASE ?= 1
 
-.PHONY: check fmt lint test race vet tidy
+.PHONY: check fmt lint test race vet tidy web build package
 
 check: vet test
 
@@ -22,10 +25,32 @@ vet:
 tidy:
 	go mod tidy
 
-.PHONY: web
 web:
 	cd internal/admin/web && npm ci && npm run build
 
-.PHONY: build
 build: web
-	go build -o build/nebula ./cmd/nebula
+	go build -o build/nebula-tls ./cmd/nebula-tls
+
+package: export PKG_VERSION = $(VERSION)
+package: export PKG_RELEASE = $(RELEASE)
+package: web
+	mkdir -p build
+	@set -eu; \
+	stage=$$(mktemp -d build/.packages.XXXXXXXX); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	mkdir "$$stage/packages"; \
+	host_os=$$(go env GOHOSTOS); \
+	host_arch=$$(go env GOHOSTARCH); \
+	for arch in amd64 arm64; do \
+		binary="$$stage/nebula-tls-$$arch"; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath \
+			-ldflags "-s -w -X main.buildVersion=$$PKG_VERSION -X gopkg.d7z.net/nebula/service/localapi.defaultSocketPath=/run/nebula-tls/nebula.sock" \
+			-o "$$binary" ./cmd/nebula-tls; \
+		for format in apk deb rpm archlinux; do \
+			GOOS=$$host_os GOARCH=$$host_arch PKG_ARCH=$$arch PKG_BINARY="$$binary" go run $(NFPM_PACKAGE) package \
+				--config packaging/nfpm.yaml --packager "$$format" --target "$$stage/packages/"; \
+		done; \
+	done; \
+	(cd "$$stage/packages" && sha256sum nebula-tls* > SHA256SUMS); \
+	rm -rf build/packages; \
+	mv "$$stage/packages" build/packages

@@ -538,7 +538,7 @@ function canSign(issuer: string) {
         <template #icon><Settings /></template>
         证书服务
       </NButton>
-      <NButton v-if="editors.ca" secondary :disabled="busy" @click="openPanel('ca')">添加签发者</NButton>
+      <NButton v-if="rows.length && editors.ca" secondary :disabled="busy" @click="openPanel('ca')">添加签发者</NButton>
       <NDropdown
         v-if="editors['new-identity']"
         trigger="click"

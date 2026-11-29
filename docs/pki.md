@@ -9,7 +9,7 @@
 | 站点 CA（可选） | 集群 CA 或其下级 | 收窄成员地址和业务权限的签发范围。 |
 | 集群授权 | 集群 CA 或站点 CA | 包含该节点公钥、集群双栈地址和网络权限，TLS 建立后出示。 |
 
-`PeerID` 是公钥 SubjectPublicKeyInfo 的 DER 编码的 SHA-256 摘要，显示为 64 个小写十六进制字符。运行 `nebula pki inspect -fingerprint -in node.pem` 可查看此值。同钥续签节点证书时，各集群原有的有效授权仍然可用。换钥会产生新的身份，需要为新公钥签发授权，并更新引用旧 ID 的宿主配置。
+`PeerID` 是公钥 SubjectPublicKeyInfo 的 DER 编码的 SHA-256 摘要，显示为 64 个小写十六进制字符。运行 `nebula-tls pki inspect -fingerprint -in node.pem` 可查看此值。同钥续签节点证书时，各集群原有的有效授权仍然可用。换钥会产生新的身份，需要为新公钥签发授权，并更新引用旧 ID 的宿主配置。
 
 ## 签发证书
 
@@ -17,41 +17,41 @@
 
 ```sh
 lab=$(mktemp -d)
-go build -o "$lab/nebula" ./cmd/nebula
+go build -o "$lab/nebula-tls" ./cmd/nebula-tls
 (
   set -eu
   cd "$lab"
-  ./nebula pki keygen -out root.key
-  ./nebula pki root -key root.key -name "Identity Root" -path-len 2 -out root.pem
-  ./nebula pki keygen -out ca.key
-  ./nebula pki request -key ca.key -out ca.csr
-  ./nebula pki issue -role ca -cluster -network demo -name "Demo Cluster" -path-len 1 \
+  ./nebula-tls pki keygen -out root.key
+  ./nebula-tls pki root -key root.key -name "Identity Root" -path-len 2 -out root.pem
+  ./nebula-tls pki keygen -out ca.key
+  ./nebula-tls pki request -key ca.key -out ca.csr
+  ./nebula-tls pki issue -role ca -cluster -network demo -name "Demo Cluster" -path-len 1 \
     -permit-ips 10.13.0.0/24,fd13::/64 -ca root.pem -ca-key root.key -in ca.csr \
-    -approved-key "$(./nebula pki inspect -in ca.key -fingerprint)" -out ca.pem
+    -approved-key "$(./nebula-tls pki inspect -in ca.key -fingerprint)" -out ca.pem
   n=0
   for name in alice bob; do
     n=$((n + 1))
-    ./nebula pki keygen -out "$name.key"
-    ./nebula pki request -key "$name.key" -out "$name.csr"
-    id=$(./nebula pki inspect -in "$name.key" -fingerprint)
-    ./nebula pki issue -role node -ca root.pem -ca-key root.key -in "$name.csr" \
+    ./nebula-tls pki keygen -out "$name.key"
+    ./nebula-tls pki request -key "$name.key" -out "$name.csr"
+    id=$(./nebula-tls pki inspect -in "$name.key" -fingerprint)
+    ./nebula-tls pki issue -role node -ca root.pem -ca-key root.key -in "$name.csr" \
       -approved-key "$id" -days 7 -out "$name.pem"
-    ./nebula pki issue -role grant -ca ca.pem -ca-key ca.key -in "$name.csr" \
+    ./nebula-tls pki issue -role grant -ca ca.pem -ca-key ca.key -in "$name.csr" \
       -approved-key "$id" -ipv4 "10.13.0.$n" -ipv6 "fd13::$n" -days 7 -out "$name.leaf"
     cat "$name.leaf" ca.pem > "$name.grant"
-    ./nebula pki verify -root root.pem -peer "$id" -in "$name.pem"
-    ./nebula pki verify -role grant -root root.pem -cluster-ca ca.pem -peer "$id" -in "$name.grant"
+    ./nebula-tls pki verify -root root.pem -peer "$id" -in "$name.pem"
+    ./nebula-tls pki verify -role grant -root root.pem -cluster-ca ca.pem -peer "$id" -in "$name.grant"
   done
 )
 ```
 
 `keygen` 默认生成 Ed25519 私钥，`-algorithm` 也可指定 `p256`、`rsa`（3072 位）或 `ml-dsa-44`。`keygen` 写出明文 PKCS#8 PEM，`request` 写出 PKCS#10 CSR。使用 Admin 保存带口令的 CA 私钥时，见[签发工作台](admin.md#ca-私钥口令)。
 
-`root` 和 `issue -role ca` 可用 `-signature-algorithm` 指定 CA 证书的签名算法，省略时由 Go 按签发密钥选择。例如 RSA 签发者可选 `SHA256-RSAPSS`。`nebula pki inspect -in ca.pem` 输出证书本身的公钥类型 `publicKey` 和签发时的签名算法 `signature`。
+`root` 和 `issue -role ca` 可用 `-signature-algorithm` 指定 CA 证书的签名算法，省略时由 Go 按签发密钥选择。例如 RSA 签发者可选 `SHA256-RSAPSS`。`nebula-tls pki inspect -in ca.pem` 输出证书本身的公钥类型 `publicKey` 和签发时的签名算法 `signature`。
 
 ## 签发范围
 
-| 证书 | 签发配置 | `nebula pki inspect` |
+| 证书 | 签发配置 | `nebula-tls pki inspect` |
 | --- | --- | --- |
 | 集群 CA | `issue -role ca -cluster -network demo -permit-ips IPv4网段,IPv6网段` 固定两个成员网段。省略 `-routes` 时签入 `0.0.0.0/0` 和 `::/0`，可显式缩小；`-anycast-pools` 委派服务地址池。 | `memberIPv4`、`memberIPv6` |
 | 站点 CA | `issue -role ca -permit-ips IPv4范围,IPv6范围` 指定双栈签发范围，同族可列多段。每段须在上级许可内，并避开上级排除范围。网络名取自签发链。省略 `-routes` 时继承上级的有效路由范围。集群或站点签发时传 `-routes ''` 可将路由委派设为空。任播池默认空。 | `permittedIPs` |
@@ -97,7 +97,9 @@ openssl ca -batch -config crldb/openssl.cnf -gencrl -out cluster.crl
 openssl crl -in cluster.crl -noout -issuer -crlnumber -nextupdate
 ```
 
-`-gencrl` 使用数据库中的当前记录产生完整名单并递增编号。后续更新须带上此前登记的全部撤销条目，包含已过期证书的序列号。尚无撤销时也可生成带编号和有效期的空名单。把生成的名单导入工作台的“吊销清单 → 离线交接”。运行中的节点按证书服务地址订阅，节点侧接口使用 CA 证书指纹定位 DER 名单。[节点签发接口](admin-design.md#节点签发接口) · [节点吊销配置](serve-config.md#吊销)
+`-gencrl` 使用数据库中的当前记录产生完整名单并递增编号。后续更新须带上此前登记的全部撤销条目，包含已过期证书的序列号。尚无撤销时也可生成带编号和有效期的空名单。
+
+由 OpenSSL 管理的 CA 首次导入工作台时，将名单与 CA 证书一并提交。更新已登记的外部 CA 时，从“吊销清单 → 离线交接”导入同一签发者的新名单。部署节点通过对应签发者的证书服务获得更新。[离线签发与接管](admin.md#离线签发与接管) · [名单发布流程](admin.md#让验证节点收到新名单)
 
 ### 在 Go 中接收和查询 CRL
 

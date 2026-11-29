@@ -37,7 +37,10 @@ func TestMain(m *testing.M) {
 // Both command processes know only the hub. The first UDP request must survive
 // discovery, and two TCP proxies must preserve EOF while the target writes a reply.
 func TestServeProcesses(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	onLinux := runtime.GOOS == "linux"
+	if onLinux {
+		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(t.TempDir(), "run"))
+	}
 	a, b, h := demo.NewHost(1), demo.NewHost(2), demo.NewHost(3)
 	b.AnycastIPs = []netip.Addr{netip.MustParseAddr("10.13.0.200")}
 	opts, err := demo.NodeOptions(a, b, h)
@@ -90,13 +93,18 @@ func TestServeProcesses(t *testing.T) {
 		if i == 1 {
 			config += "anycast_ips: [10.13.0.200]\n"
 		}
-		require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
-		args := []string{"--", "serve", "-c", path}
-		socket := filepath.Join(dir, "run", "nebula.sock")
-		if runtime.GOOS == "linux" {
-			args = append(args, "--socket", socket)
+		var socketArgs []string
+		client := localapi.Client{}
+		if onLinux {
+			if i == 0 {
+				config += "management: true\n"
+			} else {
+				client.SocketPath = filepath.Join(dir, "run", "nebula.sock")
+				socketArgs = []string{"--socket", client.SocketPath}
+			}
 		}
-		cmd := exec.CommandContext(ctx, exe, args...)
+		require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+		cmd := exec.CommandContext(ctx, exe, append([]string{"--", "serve", "-c", path}, socketArgs...)...)
 		stderr, err := cmd.StderrPipe()
 		require.NoError(t, err)
 		require.NoError(t, cmd.Start())
@@ -105,20 +113,21 @@ func TestServeProcesses(t *testing.T) {
 			_ = cmd.Wait()
 		})
 		scanner := bufio.NewScanner(stderr)
-		if runtime.GOOS == "linux" {
-			client := localapi.Client{SocketPath: socket}
+		if onLinux {
 			require.Eventually(t, func() bool {
 				s, err := client.Status(ctx, netip.Addr{})
 				return err == nil && s.Node.Ready && s.DirectNeighbors == 1
 			}, 6*time.Second, 10*time.Millisecond)
-			out, err := exec.CommandContext(ctx, exe, "--", "status", "--socket", socket, "--json", "--ip", h.IPv4.String()).Output()
+			args := append([]string{"--", "status", "--json", "--ip", h.IPv4.String()}, socketArgs...)
+			out, err := exec.CommandContext(ctx, exe, args...).Output()
 			require.NoError(t, err)
 			var view localapi.Snapshot
 			require.NoError(t, json.Unmarshal(out, &view))
 			require.Equal(t, opts[i].Topology.Members[i].ID, view.Node.Peer)
-			require.True(t, view.Node.Ready)
-			require.Equal(t, 1, view.DirectNeighbors)
+			require.NotNil(t, view.Destination)
+			require.NotNil(t, view.Destination.Owner)
 			require.Equal(t, h.ID, *view.Destination.Owner)
+			require.NotNil(t, view.Destination.Path)
 			require.Equal(t, "tcp", view.Destination.Path.Transport)
 			if i == 0 {
 				require.Len(t, view.Forwards, 2)
@@ -205,14 +214,12 @@ func TestServeCheckConfiguration(t *testing.T) {
 	path := filepath.Join(dir, "node.yml")
 	minimal, err := os.ReadFile(filepath.Join("..", "..", "examples", "config", "minimal.yml"))
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, minimal, 0o600))
-	require.NoError(t, serve.Run(t.Context(), []string{"-check", "-c", path}, io.Discard))
-
 	// A dry run validates the configuration even when the requested port is busy.
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer listener.Close()
-	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, "transport: {listen: {tcp: ['%s']}}", listener.Addr()), 0o600))
+	config := fmt.Appendf(minimal, "\ntransport: {listen: {tcp: ['%s']}}\n", listener.Addr())
+	require.NoError(t, os.WriteFile(path, config, 0o600))
 	require.NoError(t, serve.Run(t.Context(), []string{"-check", "-c", path}, io.Discard))
 
 	for _, tc := range []struct{ body, want string }{

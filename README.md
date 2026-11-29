@@ -2,7 +2,7 @@
 
 Nebula is a Go library for connecting applications over a private IPv4/IPv6 network. Each node runs inside your process and has one certified address in each family. Peers communicate over QUIC or TLS 1.3 over TCP. They can use UDP hole punching to connect directly across NATs or reach each other through authorized relays.
 
-Handle IP packets in Go, open TCP and UDP sockets with the user-space stack, or attach a Linux host through a TUN device. The standalone `nebula serve` command runs the same library from a YAML deployment. Use `nebula admin` on a signing workstation to issue credentials and export that deployment.
+Handle IP packets in Go, open TCP and UDP sockets with the user-space stack, or attach a Linux host through a TUN device. The standalone `nebula-tls serve` command runs the same library from a YAML deployment. Use `nebula-tls admin` on a signing workstation to issue credentials and export that deployment.
 
 ## Installation
 
@@ -21,15 +21,17 @@ go run gopkg.d7z.net/nebula/examples/quickstart@latest
 To run a standalone node, build the command from the repository root and point it at your deployment. The walkthrough shows how to issue credentials and connect two nodes. [Two-process walkthrough](docs/quickstart.md) · [Deployment guide](docs/serve.md)
 
 ```sh
-go build -o nebula ./cmd/nebula
-./nebula serve -c path/to/node.yml
+go build -o nebula-tls ./cmd/nebula-tls
+./nebula-tls serve -c path/to/node.yml
 ```
+
+Linux builds also provide Alpine, Debian, RPM, and Arch Linux packages for amd64 and arm64. Each package includes the default node configuration and the distribution's service file. [Linux installation](docs/serve.md#安装-linux-服务)
 
 To issue certificates and prepare deployments in the browser, build the panel with Node.js 22.22+ (22.x) or 24.11+ and npm. Open the loopback URL printed by the command on your signing workstation. [Administration guide](docs/admin.md)
 
 ```sh
 make build
-./build/nebula admin
+./build/nebula-tls admin
 ```
 
 ## Usage
@@ -75,7 +77,7 @@ func Receive(ctx context.Context, opts nebula.Options, peer netip.Addr) error {
 
 To send packets as well, keep the port returned by `OpenIPPort` and call `port.WriteIP(nebula.PeerID{}, packet)`. For an unknown primary address, the node queues the first packet while it queries authenticated neighbors. [Two-node send and receive example](examples/quickstart/main.go)
 
-For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply credential updates, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `nebula status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
+For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula-tls serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply credential updates, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `nebula-tls status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
 
 ## Examples
 

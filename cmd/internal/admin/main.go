@@ -13,10 +13,10 @@ import (
 
 // Run parses the signing workspace and local panel options.
 func Run(ctx context.Context, args []string, diagnostics io.Writer) error {
-	f := flag.NewFlagSet("nebula admin", flag.ContinueOnError)
+	f := flag.NewFlagSet("nebula-tls admin", flag.ContinueOnError)
 	f.SetOutput(diagnostics)
 	var opts admin.Options
-	f.StringVar(&opts.Dir, "dir", "", "private signing workspace (default: user config directory/nebula/admin)")
+	f.StringVar(&opts.Dir, "dir", "", "private signing workspace (default: user config directory/nebula-tls/admin)")
 	f.StringVar(&opts.Listen, "listen", "127.0.0.1:0", "panel loopback IP:port, or off to run only the issuer")
 	f.StringVar(&opts.IssuerListen, "issuer-listen", "", "optional node-facing HTTP(S) listener")
 	f.StringVar(&opts.TLSCert, "issuer-tls-cert", "", "issuer HTTPS certificate file")

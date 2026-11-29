@@ -1,0 +1,20 @@
+[Unit]
+Description=Nebula TLS mesh node
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=root
+UMask=0077
+RuntimeDirectory=nebula-tls
+RuntimeDirectoryMode=0700
+StateDirectory=nebula-tls
+StateDirectoryMode=0700
+ExecStart=/usr/bin/nebula-tls serve -c /etc/nebula-tls/node.yml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

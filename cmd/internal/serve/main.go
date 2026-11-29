@@ -14,7 +14,7 @@ import (
 
 // Run parses serve flags, validates the configuration and runs until cancellation.
 func Run(ctx context.Context, args []string, diagnostics io.Writer) error {
-	f := flag.NewFlagSet("nebula serve", flag.ContinueOnError)
+	f := flag.NewFlagSet("nebula-tls serve", flag.ContinueOnError)
 	f.SetOutput(diagnostics)
 	path := f.String("c", "node.yml", "path to node YAML configuration")
 	socket := f.String("socket", "", "enable management at an absolute Unix socket path")

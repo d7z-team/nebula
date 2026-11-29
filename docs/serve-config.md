@@ -1,6 +1,6 @@
-# nebula serve 配置参考
+# nebula-tls serve 配置参考
 
-`nebula serve -c node.yml` 读取一个 YAML 文档，默认路径为当前目录的 `node.yml`。相对路径以该 YAML 所在目录为基准。时长使用 Go 的单位，例如 `500ms`、`4s`、`5m`。`nebula serve -check -c node.yml` 离线校验证书、配置和路由。网络监听、网卡接入和远程名单下载在实际启动时进行。[最小配置](../examples/config/minimal.yml) · [部署场景](serve.md)
+`nebula-tls serve -c node.yml` 读取一个 YAML 文档，拒绝未知字段。命令默认读取当前目录的 `node.yml`，Linux 安装包的服务读取 `/etc/nebula-tls/node.yml`。配置里的相对路径以 `node.yml` 所在目录为基准。时长写作 `500ms`、`4s`、`5m` 等。`nebula-tls serve -check -c node.yml` 离线校验证书、配置、路由和已有 CRL 缓存。实际启动时才绑定监听、接入网卡和下载远程名单。[最小配置](../examples/config/minimal.yml) · [Linux 服务](serve.md#安装-linux-服务)
 
 ## 节点配置
 
@@ -18,7 +18,7 @@
 | `anycast_ips` | 空列表 | 本机启用并通告的服务 VIP，每项须获本机授权。节点在 TUN 或 netstack 上配置这些地址；external 模式交给宿主安装。 |
 | `broadcast` | `false` | 向有效发现视图中的成员尽力分发 IPv4 广播。 |
 | `multicast.enabled`、`multicast.groups` | `false`、空列表 | 开启组播，列出本机订阅的具体组地址。普通组投递给已知订阅者，全节点组投递给已知成员。 |
-| `transport.listen.udp`、`.tcp` | 省略整个 `listen` 时在支持的 IPv4、IPv6 通配地址监听 UDP 4242 | 各为 IP:端口列表，每种协议、地址族最多一个。显式提供 `listen` 后只监听列出的套接字。仅向外拨 TCP 时可在 `listen` 下写 `udp: []`；UDP 入口需要同地址族监听 |
+| `transport.listen.udp`、`.tcp` | 省略整个 `listen` 时在支持的 IPv4、IPv6 通配地址监听 UDP 4242 | 各为 IP:端口列表，每种协议、地址族最多一个。显式提供 `listen` 后只监听列出的套接字。仅向外拨 TCP 时可写 `listen: {}`。向静态 UDP 入口拨号需要同地址族的 UDP 监听。 |
 | `transport.advertise.udp`、`.tcp` | 无显式通告地址 | 发布可达的物理 IP:端口列表，物理地址位于成员网段及 VIP 池之外 |
 | `transport.hide_endpoints` | `false` | 隐藏成员介绍中的本机物理端点；直接相连的邻居仍能看到对端套接字地址 |
 | `transport.socket_mark` | `0` | Linux 外层套接字及宿主侧 CRL、续约请求的 fwmark；配合系统策略路由 |
@@ -31,7 +31,7 @@
 | `interface.mtu` | `1300` | 网卡 MTU，以字节计，最小 1280，最大为节点收包上限。适用于 tun、netstack 和 external |
 | `routes.advertise` | 空列表 | 本机实际提供的下游 CIDR，须在本机授权内。 |
 | `routes.accept` | 空列表 | 每项填写集群许可内的目的 `prefix`，可选的 `via` 为其他节点的 IPv4 或 IPv6 集群主地址。相同前缀只填一次，重叠时按最长本地前缀。省略网关则自动选路，指定网关则仅使用它对该目的有效的签名通告。三个 IP 接口模式共用此策略。IPv4 和 IPv6 默认出口分别配置。变更前缀或网关需重启，仅调整顺序无需重启。 |
-| `forwards.mesh_to_host`、`forwards.host_to_mesh` | 空列表 | 仅限 netstack。每项必填 `protocol`（tcp/udp）、`listen`、`target`。宿主监听和目标用明确 IP:端口；集群监听可选单个主地址或已启用的 VIP。`:端口` 同时监听两个主地址，端口为 1–65535。显式 IP 监听可填端口 0 自动分配，实际端口见 `nebula status`。目标端口须非零。IPv6 端口地址形如 `"[fd13::2]:53"` |
+| `forwards.mesh_to_host`、`forwards.host_to_mesh` | 空列表 | 仅限 netstack。每项必填 `protocol`（tcp/udp）、`listen`、`target`。宿主监听和目标用明确 IP:端口；集群监听可选单个主地址或已启用的 VIP。`:端口` 同时监听两个主地址，端口为 1–65535。显式 IP 监听可填端口 0 自动分配，实际端口见 `nebula-tls status`。目标端口须非零。IPv6 端口地址形如 `"[fd13::2]:53"` |
 
 启动后用 Ctrl-C 或 SIGTERM 停止。Unix SIGHUP 或管理接口 `POST /reload` 可更新原路径的节点叶、私钥和授权，也会更新吊销名单并刷新已有远程订阅。替换信任锚、修改文件路径、连接入口、传输、接口、中继和路由、VIP、组投递、端口映射或探测参数，需要重启。日志中的 `restart_required` 列出与启动配置不同的静态 YAML 字段。普通根、集群 CA 及 CRL 签发者在启动时固定。配置了证书服务或签发者规则时，更换授权签发链需要重启，以便按新链重新确定吊销来源。[重载操作与日志](serve.md#在线重载)
 
@@ -39,11 +39,11 @@
 
 | 字段 | 缺省值 | 用法 |
 | --- | --- | --- |
-| `pki.service` | 空 | 证书服务在宿主网络上的 HTTPS 基址，可包含反向代理路径。节点从普通根和授权链识别签发者，轮询各自的签名吊销名单。 |
-| `pki.issuers_file` | 空 | Admin 生成的随包文件，包含外部 CA 地址例外、补充站点证书路径和导出时已知的名单编号。随部署包保留目录结构。 |
-| `pki.renew` | 空列表 | 选择自动续约的凭据，可填 `identity`、`grant` 或两者。每个已选角色均须能解析到签发者的证书服务地址。 |
+| `pki.service` | 空 | 证书服务在宿主网络上的 HTTPS 基址，可包含反向代理路径。普通根和授权链上的签发者默认共用此地址。 |
+| `pki.issuers_file` | 空 | Admin 随部署包生成的签发者设置，包含地址例外、补充站点证书路径和已知名单编号。其中显式的空地址会关闭对应 CA 的在线检查。安装时保留包内目录结构。 |
+| `pki.renew` | 空列表 | 选择 `identity`、`grant` 或两者。续约身份用普通根的证书服务地址，续约授权用直属签发者的地址。 |
 
-离线部署可以省略这三项。节点使用系统信任验证 HTTPS，每次请求超时 15 秒。更换地址、签发者配置或续约角色后重启。[签发端设置](admin.md#证书服务)
+离线部署可以省略这三项。节点使用系统信任验证 HTTPS，并通过签发者证书验证下载的名单。每次请求超时 15 秒。修改地址、签发者配置或续约角色后重启。[签发端设置](admin.md#证书服务) · [启动和断网时的行为](serve.md#证书吊销)
 
 ## 在线续约
 
