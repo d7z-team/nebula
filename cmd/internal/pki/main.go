@@ -89,8 +89,14 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	var profile pki.CAProfile
 	var days int
 	var fingerprint bool
-	fs.StringVar(&src, "in", "-", "input path or stdin")
-	fs.StringVar(&dst, "out", "-", "new output file or stdout")
+	if op == "issue" || op == "inspect" || op == "verify" {
+		fs.StringVar(&src, "in", "-", "input path or stdin")
+	}
+	if op == "keygen" {
+		fs.StringVar(&dst, "out", "-", "private key output file (required)")
+	} else {
+		fs.StringVar(&dst, "out", "-", "new output file or stdout")
+	}
 	switch op {
 	case "keygen":
 		fs.StringVar(&alg, "algorithm", "ed25519", "ed25519, p256, rsa or ml-dsa-44")
@@ -98,6 +104,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		fs.StringVar(&key, "key", "", "local PKCS#8 private key")
 		fs.StringVar(&name, "name", "", "subject common name")
 	case "issue":
+		fs.StringVar(&role, "role", "node", "node, grant or ca")
 		fs.StringVar(&caFile, "ca", "", "issuing CA PEM chain")
 		fs.StringVar(&caKey, "ca-key", "", "issuing CA key")
 		fs.StringVar(&name, "name", "", "approved subject common name")
@@ -113,6 +120,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	case "inspect":
 		fs.BoolVar(&fingerprint, "fingerprint", false, "print the SPKI SHA-256 digest")
 	case "verify":
+		fs.StringVar(&role, "role", "node", "node or grant")
 		fs.TextVar(&peer, "peer", pki.PeerID{}, "expected SPKI fingerprint")
 		fs.StringVar(&pin, "cluster-ca", "", "pinned cluster CA PEM certificate")
 		fs.StringVar(&rootFile, "root", "", "ordinary root certificate")
@@ -136,9 +144,6 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 			}
 			return fmt.Errorf("unknown CA signature algorithm %q", name)
 		})
-	}
-	if op == "issue" || op == "verify" {
-		fs.StringVar(&role, "role", "node", "node, grant or ca (issue only)")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

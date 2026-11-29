@@ -838,10 +838,6 @@ function canSign(issuer: string) {
                   <dd><ValueList :values="ca.Routes" /></dd>
                   <dt>任播池</dt>
                   <dd><ValueList :values="ca.Pools" /></dd>
-                  <template v-if="ca.Role !== 'cluster'">
-                    <dt>上级允许的路由范围</dt>
-                    <dd><ValueList :values="inventory.Issuers.find((i) => i.ID === ca?.Parent)?.Routes" /></dd>
-                  </template>
                 </template>
                 <dt>吊销清单编号</dt>
                 <dd>#{{ ca.Number }}</dd>

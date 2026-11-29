@@ -60,7 +60,6 @@ export function prefixWithin(prefix: string, ranges: string[]) {
   return contained(ip, bits, ranges)
 }
 
-// Help the operator correct a row while editing. Go also validates the deployment on save.
 export function networkErrors(values: string[], kind: NetworkKind, limits: Limits = {}) {
   const seen = new Set<string>()
   return values.map((value) => {

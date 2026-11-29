@@ -71,6 +71,7 @@ func TestHelp(t *testing.T) {
 	}{
 		{[]string{"-h"}, "keygen|root|request|issue|inspect|verify"},
 		{[]string{"issue", "-h"}, "-approved-key"},
+		{[]string{"verify", "-h"}, "node or grant"},
 	} {
 		var b bytes.Buffer
 		require.NoError(t, Run(tc.args, nil, &b, &b))

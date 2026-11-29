@@ -6,8 +6,6 @@
 
 日常格式化、静态检查、单元测试和竞态检查见[仓库验证约定](../AGENTS.md#验证)。
 
-常规 CI 在 Linux、macOS 和 Windows 上运行全包测试与自带凭据的示例。Linux 作业还运行竞态检查、共享端口、原生 TUN、带补丁的 gVisor 网关及内嵌面板测试。`cross-compile` 和 `mobile` 检查目标平台能否编译。`chaos` 在定时或手动运行时执行固定场景与种子重放。[CI 工作流](../.github/workflows/test.yml)
-
 双进程测试经同一入口发现对端，验证首个 UDP 请求及 TCP 半关闭后的应答。Linux 上分别使用默认套接字和显式 `--socket` 获取转发端口及到入口的路径。端口映射用例覆盖监听短暂故障和阻塞写入时取消。静态入口重连用例用虚拟时钟检查退避上限及恢复后的重试间隔。[双进程测试](../cmd/nebula-tls/main_test.go) · [端口映射](../portmap/portmap_test.go) · [重连](../service/transport_test.go)
 
 quic-go 的 `failed to sufficiently increase receive buffer size` 表示物理套接字缓冲区小于期望值。Linux 可用 `sysctl net.core.rmem_max net.core.wmem_max` 查看上限。gVisor 等虚拟套接字也可能产生 `connection doesn't allow setting of receive buffer size`。测试失败的具体断言位于 `--- FAIL` 下方。[quic-go 缓冲区说明](https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes)
@@ -58,18 +56,6 @@ npm test
 ```
 
 可用 `CHROME_BIN` 指定已有 Chromium 可执行文件，或用 `NEBULA_BIN` 指定要验收的已打包命令。[Playwright 验收用例](../internal/admin/web/tests/admin.spec.ts)
-
-## 构建 Linux 安装包
-
-使用 Linux、Go 1.27.4 或更高版本及上述 Node.js 工具链。nFPM 由 Makefile 使用固定版本调用。以下命令为 amd64 和 arm64 各生成 APK、DEB、RPM 和 Arch 包，输出到 `build/packages/`。
-
-```sh
-make package VERSION=1.2.3
-cd build/packages
-sha256sum --check SHA256SUMS
-```
-
-打包作业将八个包和校验文件上传为 CI 制品。`vX.Y.Z` 标签使用对应版本和发布号 1，分支构建使用 `0.0.0` 和工作流运行编号。二进制交叉编译为目标架构，nFPM 按构建机架构执行。解包检查 ELF 架构、默认配置和服务文件，再在同架构环境中用 `nebula-tls version` 和 `nebula-tls status -h` 核对链接时写入的版本与套接字路径。[打包配置](../packaging/nfpm.yaml) · [构建作业](../.github/workflows/packages.yml) · [安装步骤](serve.md#安装-linux-服务)
 
 ## 嵌入式服务
 

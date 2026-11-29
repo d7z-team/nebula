@@ -51,8 +51,6 @@ sudo curl --unix-socket "$sock" -X PUT --json '{"enabled":true}' http://localhos
 
 ## 安装 Linux 服务
 
-从 **Linux packages** 工作流的成功运行下载 `nebula-tls-linux-<提交 SHA>` 制品，解压后运行 `sha256sum --check SHA256SUMS`。选择与发行版和架构匹配的文件。下表使用 1.2.3 的 x86_64 文件名。[Linux 构建产物](https://github.com/d7z-team/nebula/actions/workflows/packages.yml)
-
 | 发行版 | 安装命令 |
 | --- | --- |
 | Debian / Ubuntu | `sudo apt install ./nebula-tls_1.2.3-1_amd64.deb` |

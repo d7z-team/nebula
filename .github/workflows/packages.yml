@@ -40,3 +40,36 @@ jobs:
           name: nebula-tls-linux-${{ github.sha }}
           path: build/packages/
           if-no-files-found: error
+          overwrite: true
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: nebula-tls-linux-${{ github.sha }}
+          path: build/packages/
+      - name: Publish GitHub Release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        working-directory: build/packages
+        run: |
+          sha256sum --check SHA256SUMS
+          tag="$GITHUB_REF_NAME"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              echo "$tag is already published"
+              exit 0
+            fi
+            gh release upload "$tag" --clobber nebula-tls* SHA256SUMS
+            gh release edit "$tag" --draft=false
+          else
+            gh release create "$tag" --verify-tag --generate-notes nebula-tls* SHA256SUMS
+          fi
