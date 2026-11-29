@@ -2,6 +2,7 @@ package admin
 
 import (
 	"embed"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 )
@@ -9,7 +10,7 @@ import (
 //go:embed all:web/dist
 var panelFiles embed.FS
 
-func panelHandler(management http.Handler) (http.Handler, error) {
+func panelHandler(management http.Handler, listener string) (http.Handler, error) {
 	files, err := fs.Sub(panelFiles, "web/dist")
 	if err != nil {
 		return nil, err
@@ -21,6 +22,10 @@ func panelHandler(management http.Handler) (http.Handler, error) {
 		})
 	}
 	panel := http.NewServeMux()
+	panel.HandleFunc("GET /api/listener", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(listener)
+	})
 	panel.Handle("/api/", management)
 	panel.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

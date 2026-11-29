@@ -61,17 +61,13 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 		}
 	}
 	var local net.Listener
-	var management http.Handler
+	var issuerAddress string
 	if opts.Listen != "off" {
 		local, err = net.Listen("tcp", opts.Listen)
 		if err != nil {
 			return err
 		}
 		defer local.Close()
-		management, err = panelHandler(ws.ManagementHandler())
-		if err != nil {
-			return err
-		}
 	}
 	var online net.Listener
 	if opts.IssuerListen != "" {
@@ -89,7 +85,8 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 			online = tls.NewListener(online, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 			scheme = "https"
 		}
-		if _, err = fmt.Fprintf(out, "Nebula issuer: %s://%s\n", scheme, online.Addr()); err != nil {
+		issuerAddress = scheme + "://" + online.Addr().String()
+		if _, err = fmt.Fprintf(out, "Nebula issuer: %s\n", issuerAddress); err != nil {
 			return err
 		}
 	}
@@ -110,10 +107,15 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 		go func() { ended <- srv.Serve(listener) }()
 	}
 	if local != nil {
-		start(local, management)
+		handler, err := panelHandler(ws.ManagementHandler(), issuerAddress)
+		if err != nil {
+			cancel()
+			return err
+		}
+		start(local, handler)
 	}
 	if online != nil {
-		start(online, ws.RenewalHandler())
+		start(online, ws.CertificateHandler())
 	}
 	select {
 	case <-ctx.Done():

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
@@ -24,14 +25,16 @@ type certificateView struct {
 	Archived, CanIssue                                     bool
 }
 type issuerView struct {
-	SyncCRL              bool
-	RenewalURL, KeyState string
+	ExternalService      string
+	AdditionalIssuers    []string `json:",omitempty"`
+	ServiceURL, KeyState string
 	DefaultStaticPeers   []string `json:",omitempty"`
 	certificateView
-	ID, Parent, Network, Number, URL, Via string
-	From, NextUpdate                      time.Time
-	Prefixes, Deployments                 []string
-	Routes, Pools                         []netip.Prefix
+	ID, Parent, Cluster, Network, Number string
+	From, NextUpdate                     time.Time
+	Prefixes                             []string
+	Deployments                          []target
+	Routes, Pools                        []netip.Prefix
 }
 type versionView struct {
 	Issuer, Serial, Fingerprint, CRL string
@@ -39,37 +42,43 @@ type versionView struct {
 	RevokedAt                        *time.Time
 }
 type sourceView struct {
-	ID, URL, Via string
-	OnPath       bool
+	ID, Service string
+	OnPath      bool
 }
 
 type memberSummary struct {
-	Name, Peer, Issuer string
-	Identity           certificateView
-	Grant              *certificateView
-	Addresses          pki.Addresses
-	AdvertisedRoutes   []netip.Prefix `json:",omitempty"`
+	Peer        string
+	Identity    certificateView
+	Memberships []membershipSummary
+}
+
+type membershipSummary struct {
+	Cluster, Issuer  string
+	Grant            certificateView
+	Addresses        pki.Addresses
+	AdvertisedRoutes []netip.Prefix `json:",omitempty"`
 }
 type memberDetails struct {
 	IdentityRenewal, GrantRenewal renewalPermission
 	HasCSR                        bool
 	ExportIssue                   string
-	CRLs                          []sourceView
+	Services                      []sourceView
 	Identities, Grants            []versionView
 	Routes                        []netip.Prefix
 	VIPs                          []netip.Addr
 	Settings                      deploycfg.Deployment
-	ExtraIssuers                  []string
 }
 type inventory struct {
-	Issuers []issuerView
-	Members []memberSummary
-	Pending []withdrawal
+	ServiceURL string
+	Issuers    []issuerView
+	Members    []memberSummary
+	Pending    []withdrawal
 }
 
 func (v *inventory) load(store *issuerStore) error {
 	tx := store.tx
 	*v = inventory{Issuers: []issuerView{}, Members: []memberSummary{}, Pending: []withdrawal{}}
+	v.ServiceURL = string(tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
 	issues := map[string]string{}
 	err := tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
 		id := string(k)
@@ -85,8 +94,8 @@ func (v *inventory) load(store *issuerStore) error {
 		return err
 	}
 	records := store.loaded
-	describe := func(role, name, id, issuer string, c *x509.Certificate, archived bool) certificateView {
-		row := certificateView{Role: role, Name: name, SignedName: c.Subject.CommonName, Subject: c.Subject.String(), Serial: c.SerialNumber.String(), Fingerprint: fmt.Sprintf("%x", sha256.Sum256(c.Raw)), Expires: c.NotAfter, Archived: archived, State: "active"}
+	describe := func(t target, name, issuer string, c *x509.Certificate, archived bool) certificateView {
+		row := certificateView{Role: t.Kind, Name: name, SignedName: c.Subject.CommonName, Subject: c.Subject.String(), Serial: c.SerialNumber.String(), Fingerprint: fmt.Sprintf("%x", sha256.Sum256(c.Raw)), Expires: c.NotAfter, Archived: archived, State: "active"}
 		child := c
 		for parent := issuer; parent != ""; parent = records[parent].Parent {
 			if _, ok := records[parent].revokedAt[child.SerialNumber.String()]; ok {
@@ -118,7 +127,7 @@ func (v *inventory) load(store *issuerStore) error {
 				row.State = "expiring"
 			}
 		}
-		if pending(tx, role, id) || role == "grant" && pending(tx, "identity", id) {
+		if tx.Bucket([]byte(operations)).Get([]byte("lock/"+t.key())) != nil || t.Kind == "grant" && pending(tx, "identity", t.ID) {
 			row.State = "pending"
 		}
 		row.Issue = issues[issuer]
@@ -128,24 +137,34 @@ func (v *inventory) load(store *issuerStore) error {
 		return row
 	}
 	issuerIndex := make(map[string]int, len(records))
+	activeCluster := false
 	for _, id := range slices.Sorted(maps.Keys(records)) {
 		a, c, list := records[id], records[id].cert, records[id].list
 		scope, _, e := pki.CertificateScope(c)
 		if e != nil {
 			return e
 		}
-		row := describe("ca", cmp.Or(a.Alias, id), id, a.Parent, c, a.Archived)
+		row := describe(target{Kind: "ca", ID: id}, cmp.Or(a.Alias, id), a.Parent, c, a.Archived)
 		row.Role = "site"
-		if id == "root" || id == "cluster" {
-			row.Role = id
+		if id == "root" {
+			row.Role = "root"
+		} else if a.Parent == "root" {
+			row.Role = "cluster"
+			activeCluster = activeCluster || issues[id] == ""
 		}
 		key := tx.Bucket([]byte(signers)).Get([]byte(id))
 		row.CanIssue = len(key) > 0
 		row.Issue = issues[id]
-		if row.Role == "site" && !row.Archived && row.State != "pending" {
+		if id != "root" && !row.Archived && row.State != "pending" {
 			row.Actions = append(row.Actions, "retire")
 		}
-		i := issuerView{SyncCRL: a.SyncCRL, RenewalURL: a.RenewalURL, certificateView: row, DefaultStaticPeers: a.DefaultStaticPeers, ID: id, Parent: a.Parent, Network: scope.Network, Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate, URL: a.URL, Via: a.Via}
+		i := issuerView{ExternalService: a.ExternalService, AdditionalIssuers: a.AdditionalIssuers, ServiceURL: a.serviceURL, certificateView: row, DefaultStaticPeers: a.DefaultStaticPeers, ID: id, Parent: a.Parent, Network: scope.Network, Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate}
+		if id != "root" {
+			i.Cluster, e = store.clusterOf(id)
+			if e != nil {
+				return e
+			}
+		}
 		i.KeyState = "ready"
 		if !row.CanIssue {
 			i.KeyState = "external"
@@ -160,83 +179,94 @@ func (v *inventory) load(store *issuerStore) error {
 		issuerIndex[id] = len(v.Issuers)
 		v.Issuers = append(v.Issuers, i)
 	}
-	err = tx.Bucket([]byte(members)).ForEach(func(k, data []byte) error {
-		var m member
-		if e := json.Unmarshal(data, &m); e != nil {
-			return e
+	describeLeaf := func(t target, name, issuer string, c *x509.Certificate, archived bool, history []leafVersion) certificateView {
+		result := describe(t, name, issuer, c, archived)
+		result.CanIssue = v.Issuers[issuerIndex[issuer]].CanIssue
+		for _, item := range history {
+			result.HistoryKeys = append(result.HistoryKeys, item.Serial, fmt.Sprintf("%x", sha256.Sum256(item.DER)))
 		}
-		id := string(k)
-		row := memberSummary{Name: m.Name, Peer: id, Issuer: m.Issuer}
-		for _, role := range []string{"identity", "grant"} {
-			der, issuer, archived, history := m.Node, "root", m.IdentityArchived, m.Identities
-			if role == "grant" {
-				der, issuer, archived, history = m.Grant, m.Issuer, m.GrantArchived, m.Grants
-			}
-			if len(der) == 0 {
-				continue
-			}
-			c, e := x509.ParseCertificate(der)
-			if e != nil {
-				return e
-			}
-			credential := describe(role, m.Name, id, issuer, c, archived)
-			credential.CanIssue = v.Issuers[issuerIndex[issuer]].CanIssue
-			for _, v := range history {
-				credential.HistoryKeys = append(credential.HistoryKeys, v.Serial, fmt.Sprintf("%x", sha256.Sum256(v.DER)))
-			}
-			if role == "identity" {
-				row.Identity = credential
-				continue
-			}
-			row.Grant = &credential
-			ident, e := pki.ReadIdentity(c)
-			if e != nil {
-				return e
-			}
-			row.Addresses = ident.Addresses
-			if !credential.Archived {
-				sources, e := m.deploymentIssuers(store)
-				if e != nil {
-					return e
-				}
-				for _, src := range sources {
-					i := issuerIndex[src.id]
-					v.Issuers[i].Deployments = append(v.Issuers[i].Deployments, id)
-				}
-			}
+		if !result.Archived && result.State != "pending" {
+			result.Actions = append(result.Actions, "retire")
 		}
-		for _, c := range []*certificateView{&row.Identity, row.Grant} {
-			if c == nil {
-				continue
-			}
-			if !c.Archived && c.State != "pending" && !pending(tx, "grant", id) {
-				c.Actions = append(c.Actions, "retire")
-			}
-			if c.Role == "identity" && c.State == "expired" && c.Issue == "" && !c.Archived {
-				c.Actions = append(c.Actions, "reissue")
-			}
-			if c.Archived || c.Issue != "" || c.State != "active" && c.State != "expiring" {
-				continue
-			}
-			if c.Role == "grant" {
-				if row.Identity.Archived || row.Identity.Issue != "" || row.Identity.State != "active" && row.Identity.State != "expiring" {
-					continue
-				}
-				row.AdvertisedRoutes = m.Config.Routes.Advertise
-				c.Actions = append(c.Actions, "edit-deployment")
-			}
-			c.Actions = append(c.Actions, "renew")
-			if c.Role == "grant" {
-				c.Actions = append(c.Actions, "replace")
-			} else if idx, ok := issuerIndex["cluster"]; ok && v.Issuers[idx].Issue == "" && !pending(tx, "grant", id) {
-				if row.Grant == nil {
-					c.Actions = append(c.Actions, "grant")
-				} else if m.GrantArchived {
-					c.Actions = append(c.Actions, "readmit")
-				}
-			}
+		return result
+	}
+	usable := func(c certificateView) bool {
+		return !c.Archived && c.Issue == "" && (c.State == "active" || c.State == "expiring")
+	}
+	memberIndex := make(map[string]int)
+	err = tx.Bucket([]byte(identities)).ForEach(func(k, data []byte) error {
+		var m nodeIdentity
+		if err := json.Unmarshal(data, &m); err != nil {
+			return err
 		}
+		c, err := x509.ParseCertificate(m.Node)
+		if err != nil {
+			return err
+		}
+		peer := string(k)
+		row := memberSummary{Peer: peer, Identity: describeLeaf(target{Kind: "identity", ID: peer}, m.Name, "root", c, m.IdentityArchived, m.Identities)}
+		if usable(row.Identity) {
+			row.Identity.Actions = append(row.Identity.Actions, "renew")
+			if activeCluster {
+				row.Identity.Actions = append(row.Identity.Actions, "grant")
+			}
+		} else if row.Identity.State == "expired" && row.Identity.Issue == "" && !row.Identity.Archived {
+			row.Identity.Actions = append(row.Identity.Actions, "reissue")
+		}
+		memberIndex[peer] = len(v.Members)
 		v.Members = append(v.Members, row)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	err = tx.Bucket([]byte(memberships)).ForEach(func(k, data []byte) error {
+		peer, cluster, _ := strings.Cut(string(k), "/")
+		index, ok := memberIndex[peer]
+		if !ok {
+			return fmt.Errorf("membership %q has no identity", k)
+		}
+		m := memberRecord{cluster: cluster}
+		if err := json.Unmarshal(data, &m.membership); err != nil {
+			return err
+		}
+		c, err := x509.ParseCertificate(m.Grant)
+		if err != nil {
+			return err
+		}
+		id, err := pki.ReadIdentity(c)
+		if err != nil {
+			return err
+		}
+		t := target{Kind: "grant", ID: peer, Cluster: cluster}
+		row := membershipSummary{
+			Cluster: cluster, Issuer: m.Issuer, Addresses: id.Addresses,
+			Grant: describeLeaf(t, cmp.Or(m.Alias, c.Subject.CommonName), m.Issuer, c, m.GrantArchived, m.Grants),
+		}
+		owner := &v.Members[index]
+		if usable(owner.Identity) {
+			if usable(row.Grant) {
+				row.AdvertisedRoutes = m.Config.Routes.Advertise
+				row.Grant.Actions = append(row.Grant.Actions, "renew", "replace", "edit-deployment")
+			}
+			if m.GrantArchived && issues[cluster] == "" && row.Grant.State != "pending" {
+				row.Grant.Actions = append(row.Grant.Actions, "readmit")
+			}
+		}
+		if row.Grant.State == "pending" {
+			owner.Identity.Actions = slices.DeleteFunc(owner.Identity.Actions, func(action string) bool { return action == "retire" })
+		}
+		if !row.Grant.Archived {
+			sources, err := m.deploymentIssuers(store)
+			if err != nil {
+				return err
+			}
+			for _, src := range sources {
+				i := issuerIndex[src.id]
+				v.Issuers[i].Deployments = append(v.Issuers[i].Deployments, t)
+			}
+		}
+		owner.Memberships = append(owner.Memberships, row)
 		return nil
 	})
 	if err != nil {
@@ -254,10 +284,10 @@ func (v *inventory) load(store *issuerStore) error {
 }
 
 // details loads the selected member's history and verifies the export against the current transaction.
-func (m member) details(store *issuerStore) (memberDetails, error) {
-	row := memberDetails{IdentityRenewal: m.IdentityRenewal, GrantRenewal: m.GrantRenewal, HasCSR: len(m.CSR) > 0, Settings: m.Config, ExtraIssuers: m.ExtraIssuers}
+func (m memberRecord) details(store *issuerStore) (memberDetails, error) {
+	row := memberDetails{IdentityRenewal: m.IdentityRenewal, GrantRenewal: m.GrantRenewal, HasCSR: len(m.CSR) > 0, Settings: m.Config}
 	for _, role := range []string{"identity", "grant"} {
-		history, err := versions(m, role)
+		history, err := leafVersions(m, role)
 		if err != nil {
 			return row, err
 		}
@@ -291,15 +321,12 @@ func (m member) details(store *issuerStore) (memberDetails, error) {
 		return row, err
 	}
 	row.Routes, row.VIPs = id.RoutedPrefixes, id.AnycastIPs
-	plan, err := m.deploymentPlan(store, true)
+	plan, err := m.deploymentPlan(store)
 	if err != nil {
 		row.ExportIssue = err.Error()
 	}
 	for _, src := range plan.issuers {
-		if src.onPath && src.URL == "" {
-			continue
-		}
-		row.CRLs = append(row.CRLs, sourceView{ID: src.id, OnPath: src.onPath, URL: src.URL, Via: src.Via})
+		row.Services = append(row.Services, sourceView{ID: src.id, OnPath: src.onPath, Service: src.serviceURL})
 	}
 	return row, nil
 }

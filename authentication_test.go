@@ -310,7 +310,7 @@ func TestGrantDisclosure(t *testing.T) {
 			second.ca, second.key = otherCA, key
 			opts := f.opts[1]
 			opts.Auth.ClusterCA = otherCA
-			addresses := pki.Addresses{IPv4: netip.MustParseAddr("10.13.0.89"), IPv6: netip.MustParseAddr("fd42::89")}
+			addresses := b.Addresses()
 			opts.Auth.Certificates.Grant = second.issue(b.Addresses().IPv4, pki.Scope{}, addresses).Grant
 			opts.Transport = TransportOptions{}
 			opts.Topology = Topology{Network: "lab", Members: []Member{{ID: b.ID(), IPv4: addresses.IPv4, IPv6: addresses.IPv6}}}

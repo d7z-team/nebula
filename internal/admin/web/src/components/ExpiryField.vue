@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NDatePicker, NSelect } from 'naive-ui'
+import { NDatePicker, NFormItem, NSelect } from 'naive-ui'
 import { date } from '../forms'
 
 const props = defineProps<{ limit?: string; current?: string; fallback: string }>()
@@ -25,20 +25,40 @@ function select(value: string) {
 }
 </script>
 <template>
-  <fieldset>
-    <legend>证书到期时间</legend>
+  <div class="form expiry">
     <div class="grid">
-      <label>
-        有效期限
+      <NFormItem label="有效期限" :show-feedback="false">
         <NSelect aria-label="有效期限" :value="preset" @update:value="select" :options="choices" />
-      </label>
-      <label v-if="preset === 'custom'">
-        本地到期时间
+      </NFormItem>
+      <NFormItem v-if="preset === 'custom'" label="本地到期时间" :show-feedback="false">
         <NDatePicker aria-label="本地到期时间" type="datetime" clearable :value="timestamp" @update:value="setDate" />
-      </label>
-      <p v-else-if="timestamp">到期时间 {{ date(new Date(timestamp).toISOString()) }}</p>
+      </NFormItem>
+      <dl v-else-if="timestamp">
+        <dt>到期时间</dt>
+        <dd>{{ date(new Date(timestamp).toISOString()) }}</dd>
+      </dl>
     </div>
-    <p v-if="current">当前有效至 {{ date(current) }}</p>
-    <p v-if="limit">签发上限 {{ date(limit) }}</p>
-  </fieldset>
+    <dl v-if="current || limit">
+      <template v-if="current">
+        <dt>当前有效至</dt>
+        <dd>{{ date(current) }}</dd>
+      </template>
+      <template v-if="limit">
+        <dt>签发上限</dt>
+        <dd>{{ date(limit) }}</dd>
+      </template>
+    </dl>
+  </div>
 </template>
+<style scoped>
+.expiry {
+  gap: 6px;
+}
+.expiry dl {
+  margin: 0;
+  align-self: center;
+}
+.expiry :deep(.n-date-picker) {
+  width: 100%;
+}
+</style>

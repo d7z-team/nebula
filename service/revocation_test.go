@@ -14,7 +14,6 @@ import (
 	"log"
 	"math/big"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -28,7 +27,7 @@ import (
 	"gopkg.d7z.net/nebula/examples/demo"
 	"gopkg.d7z.net/nebula/internal/deploycfg"
 	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/nebulagvisor"
+	"gopkg.d7z.net/nebula/internal/testutil"
 	"gopkg.d7z.net/nebula/pki"
 
 	"github.com/stretchr/testify/require"
@@ -67,10 +66,12 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	initial := signedList(t, root, 1, end)
 	newer := signedList(t, root, 2, end, site.Chain[0].SerialNumber)
 	body.Store(initial)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1); _, _ = w.Write(body.Load().([]byte)) }))
+	server := testutil.HTTPS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1); _, _ = w.Write(body.Load().([]byte)) }))
 	defer server.Close()
 	c := config{opts: opts[0], settings: &settings{path: filepath.Join(dir, "node.yml")}}
-	c.Revocation = deploycfg.Revocation{CacheDir: filepath.Join(dir, "state"), Interval: time.Hour, CRLs: []deploycfg.CRLSource{{Issuer: fmt.Sprintf("%x", sha256.Sum256(root.Chain[0].Raw)), MinNumber: "1", URL: server.URL}}}
+	c.Revocation = deploycfg.Revocation{CacheDir: filepath.Join(dir, "state"), Interval: time.Hour}
+	fp := pkihttp.Fingerprint(root.Chain[0].Raw)
+	c.issuerRules = map[string]deploycfg.IssuerRule{fp: {Service: &server.URL, MinNumber: "1"}}
 	var controlled atomic.Int32
 	c.host.SocketControl = func(string, string, syscall.RawConn) error { controlled.Add(1); return nil }
 	var diagnostics bytes.Buffer
@@ -92,7 +93,7 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	client := pkihttp.NewClient(c.hostDialer().DialContext)
 	defer client.CloseIdleConnections()
 	update := func() error {
-		data, err := pkihttp.FetchCRL(t.Context(), client, server.URL)
+		data, err := pkihttp.FetchCRL(t.Context(), client, s.URL)
 		if err != nil {
 			return err
 		}
@@ -132,7 +133,7 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = restarted.check(t.Context(), check)
 	require.ErrorContains(t, err, "revoked certificate")
-	c.Revocation.CRLs[0].MinNumber = "5"
+	c.issuerRules[fp] = deploycfg.IssuerRule{Service: &server.URL, MinNumber: "5"}
 	_, err = c.openRevocations(t.Context(), false)
 	require.ErrorContains(t, err, "initial CRL")
 	expired := signedList(t, root, 5, time.Now().Add(-time.Minute), site.Chain[0].SerialNumber)
@@ -168,8 +169,8 @@ func TestStartupCRLPoll(t *testing.T) {
 	clusterList := signedList(t, cluster, 1, end)
 	var requests, clusterRequests atomic.Int32
 	var unavailable atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/cluster" {
+	server := testutil.HTTPS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/crls/"+pkihttp.Fingerprint(cluster.Chain[0].Raw) {
 			clusterRequests.Add(1)
 			_, _ = w.Write(clusterList)
 			return
@@ -183,8 +184,8 @@ func TestStartupCRLPoll(t *testing.T) {
 	}))
 	defer server.Close()
 	path := filepath.Join(dir, "node.yml")
-	const deployment = "transport: {listen: {tcp: ['127.0.0.1:0']}}\nrevocation:\n  interval: 1h\n  crls:\n    - issuer: %x\n      url: %s\n"
-	config := fmt.Sprintf(deployment, sha256.Sum256(root.Chain[0].Raw), server.URL)
+	config := fmt.Sprintf("transport: {listen: {tcp: ['127.0.0.1:0']}}\npki:\n  service: %s\n  issuers_file: issuers.yml\nrevocation:\n  interval: 1h\n", server.URL)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "issuers.yml"), fmt.Appendf(nil, "%s: {service: ''}\n", pkihttp.Fingerprint(cluster.Chain[0].Raw)), 0o600))
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	ctx := t.Context()
 	s, err := Start(ctx, path, Options{StateDir: state})
@@ -212,7 +213,7 @@ func TestStartupCRLPoll(t *testing.T) {
 	// On restart the root has a valid cache but its server is offline. The
 	// newly configured cluster issuer must still be fetched before readiness.
 	unavailable.Store(true)
-	config += fmt.Sprintf("    - issuer: %x\n      url: %s/cluster\n  cache_dir: %q\n", sha256.Sum256(cluster.Chain[0].Raw), server.URL, filepath.Join(state, "crl"))
+	config = strings.Replace(config, "  issuers_file: issuers.yml\n", "", 1) + fmt.Sprintf("  cache_dir: %q\n", filepath.Join(state, "crl"))
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	warm, err := Start(ctx, path, Options{StateDir: dir})
 	require.NoError(t, err)
@@ -221,13 +222,13 @@ func TestStartupCRLPoll(t *testing.T) {
 		status, e := warm.Status(ctx, netip.Addr{})
 		return e == nil && status.Node.Ready && len(status.CRLs) == 2 && status.CRLs[0].State == "valid" &&
 			status.CRLs[1].State == "valid" && !status.CRLs[1].Pending &&
-			strings.Contains(status.CRLs[0].LastError, "503")
+			(strings.Contains(status.CRLs[0].LastError, "503") || strings.Contains(status.CRLs[1].LastError, "503"))
 	}, 3*time.Second, 5*time.Millisecond)
 	require.EqualValues(t, 3, requests.Load())
 	require.EqualValues(t, 1, clusterRequests.Load())
 }
 
-func TestMeshSubscriptionAndManualReload(t *testing.T) {
+func TestSupplementalCRLRevalidatesSessions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	root, issuer, err := demo.NewIssuers()
@@ -235,7 +236,7 @@ func TestMeshSubscriptionAndManualReload(t *testing.T) {
 	hosts := []demo.Host{demo.NewHost(1), demo.NewHost(2), demo.NewHost(3)}
 	opts, err := demo.NodeOptionsWithIssuers(root, issuer, hosts...)
 	require.NoError(t, err)
-	b, target := hosts[1], hosts[2]
+	target := hosts[2]
 	dir := t.TempDir()
 	key, err := pki.GenerateKey("ed25519")
 	require.NoError(t, err)
@@ -250,42 +251,31 @@ func TestMeshSubscriptionAndManualReload(t *testing.T) {
 	require.NoError(t, err)
 	leaf, err := site.IssueGrant(targetCSR, enrollment)
 	require.NoError(t, err)
+	t.Run("new grant issuer requires new service resolution", func(t *testing.T) {
+		deployment := t.TempDir()
+		require.NoError(t, demo.WriteCredentials(deployment, opts[2].Auth))
+		path := filepath.Join(deployment, "node.yml")
+		require.NoError(t, os.WriteFile(path, []byte("pki: {service: https://pki.example, issuers_file: issuers.yml}\ntransport: {listen: {tcp: ['127.0.0.1:0']}}\n"), 0o600))
+		// Both original issuers are offline. The new site's CRL would use the default service.
+		rules := fmt.Sprintf("%s: {service: ''}\n%s: {service: ''}\n", pkihttp.Fingerprint(root.Chain[0].Raw), pkihttp.Fingerprint(issuer.Chain[0].Raw))
+		require.NoError(t, os.WriteFile(filepath.Join(deployment, "issuers.yml"), []byte(rules), 0o600))
+		svc, err := Start(t.Context(), path, Options{})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, svc.Close()) }()
+		writePEM(t, filepath.Join(deployment, "pki", "grant.pem"), "CERTIFICATE", leaf.Raw, siteCert.Raw, issuer.Chain[0].Raw)
+		report, err := svc.Reload(t.Context())
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(report.Failed, " "), "restart to change the grant issuer chain")
+	})
 	opts[2].Auth.Certificates.Grant = [][]byte{leaf.Raw, siteCert.Raw, issuer.Chain[0].Raw}
 	writePEM(t, filepath.Join(dir, "site.pem"), "CERTIFICATE", siteCert.Raw)
 	c := config{opts: opts[0], settings: &settings{path: filepath.Join(dir, "node.yml")}}
-	c.Revocation = deploycfg.Revocation{CacheDir: dir, Interval: time.Hour, CRLs: []deploycfg.CRLSource{{Issuer: fmt.Sprintf("%x", sha256.Sum256(siteCert.Raw)), IssuerFile: "site.pem", Via: "mesh", URL: "http://[fd13::2]:8080/list"}}}
-	c.cluster, err = pki.ReadClusterCA(opts[0].Auth.ClusterCA)
-	require.NoError(t, err)
-	c.Interface.Mode = "external"
-	c.logger = log.New(io.Discard, "", 0)
-	r, err := c.openRevocations(ctx, false)
-	require.NoError(t, err)
-	_, err = r.check(ctx, nebula.ChainCheck{Chain: append([]*x509.Certificate{leaf}, site.Chain...)})
-	require.ErrorContains(t, err, "no current CRL")
 	end := time.Now().Add(time.Hour)
-	opts[0].Auth.CheckChain = r.check
-	nodes, err := demo.Listen(ctx, "tcp", opts)
-	require.NoError(t, err)
-	for _, node := range nodes {
-		t.Cleanup(func() { node.Close() })
-	}
-	networks := make([]*nebulagvisor.Network, 2)
-	for i := range networks {
-		networks[i], err = nebulagvisor.NewNetwork(nodes[i], nebulagvisor.Options{}, nebula.RouteTable{})
-		require.NoError(t, err)
-		t.Cleanup(networks[i].Close)
-	}
-	for _, n := range nodes {
-		require.NoError(t, n.Start())
-	}
-
-	listener, err := networks[1].ListenTCP(netip.AddrPortFrom(b.IPv6, 8080))
-	require.NoError(t, err)
 	initialPoll := signedList(t, site, 2, end)
 	newer := signedList(t, site, 3, end, leaf.SerialNumber)
 	var requests atomic.Int32
 	release := make(chan struct{})
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	server := testutil.HTTPS(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch requests.Add(1) {
 		case 1:
 			_, _ = w.Write(initialPoll)
@@ -298,14 +288,32 @@ func TestMeshSubscriptionAndManualReload(t *testing.T) {
 			}
 		}
 		_, _ = w.Write(newer)
-	})}
-	go func() { _ = server.Serve(listener) }()
+	}))
 	defer server.Close()
+	c.Revocation = deploycfg.Revocation{CacheDir: dir, Interval: time.Hour}
+	c.issuerRules = map[string]deploycfg.IssuerRule{pkihttp.Fingerprint(siteCert.Raw): {Certificate: "site.pem", Service: &server.URL}}
+	c.cluster, err = pki.ReadClusterCA(opts[0].Auth.ClusterCA)
+	require.NoError(t, err)
+	c.Interface.Mode = "external"
+	c.logger = log.New(io.Discard, "", 0)
+	r, err := c.openRevocations(ctx, false)
+	require.NoError(t, err)
+	_, err = r.check(ctx, nebula.ChainCheck{Chain: append([]*x509.Certificate{leaf}, site.Chain...)})
+	require.ErrorContains(t, err, "no current CRL")
+	opts[0].Auth.CheckChain = r.check
+	nodes, err := demo.Listen(ctx, "tcp", opts)
+	require.NoError(t, err)
+	for _, node := range nodes {
+		t.Cleanup(func() { node.Close() })
+	}
+	for _, n := range nodes {
+		require.NoError(t, n.Start())
+	}
+
 	svc := Service{ctx: ctx, node: nodes[0], requests: make(chan managementRequest)}
 	done := make(chan error, 1)
 
-	c.host.DialMesh = networks[0].DialContext
-	go func() { done <- c.monitor(ctx, nodes[0], nil, r, svc.requests) }()
+	go func() { done <- c.monitor(ctx, nodes[0], r, svc.requests) }()
 	defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
 	require.Eventually(t, func() bool {
 		s, err := svc.Status(ctx, netip.Addr{})

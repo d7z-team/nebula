@@ -6,7 +6,7 @@
 
 日常格式化、静态检查、单元测试和竞态检查见[仓库验证约定](../AGENTS.md#验证)。
 
-常规 CI 在 Linux、macOS 和 Windows 上运行测试及自带凭据的用户态示例，Linux 另测竞态、共享端口与打过补丁的 gVisor 网关。
+常规 CI 在 Linux、macOS 和 Windows 上运行全包测试与自带凭据的示例。Linux 还验证竞态、共享端口、原生 TUN、带补丁的 gVisor 网关及已打包面板。移动端作业交叉编译嵌入式服务。固定混沌场景和种子重放由定时或手动 CI 触发。[CI 工作流](../.github/workflows/test.yml)
 
 双进程测试经同一入口发现对端，验证首个 UDP 请求及 TCP 半关闭后的应答。在 Linux 上，测试通过管理接口取得已分配的端口及到入口的路径。端口映射用例覆盖监听短暂故障和阻塞写入时取消；静态入口重连用例用虚拟时钟检查退避上限及恢复后的重试间隔。[双进程测试](../cmd/nebula/main_test.go) · [端口映射](../portmap/portmap_test.go) · [重连](../service/transport_test.go)
 
@@ -20,12 +20,12 @@ go test -race ./pki/authority ./internal/admin ./service/... ./cmd/nebula
 
 | 场景 | 验收行为 |
 | --- | --- |
-| 服务启动与重载 | 对冷启动和缓存重启统计 CRL 请求，检查分发站断网时的就绪状态。延迟内网响应期间连续重载，核对在途请求合并与会话撤权。凭据文件不完整时，手动吊销仍能独立生效。[订阅](../service/revocation_test.go) · [重载](../service/reload_test.go) |
-| 证书签发与撤权 | 验证地址预留、父级有效期、签发历史和事务回滚。外部 CRL 部分到达时保留待办，切换来源时丢弃在途旧响应，全部到齐后完成交接。归档保留当时的有效入口，重新入网使用当前集群默认值。[工作目录](../pki/authority/admin_test.go) · [生命周期](../pki/authority/lifecycle_test.go) |
+| 服务启动与重载 | 对冷启动和缓存重启统计 CRL 请求，检查分发站断网时的就绪状态。延迟补充站点的 HTTPS 响应期间连续重载，核对在途请求合并与会话撤权。凭据文件不完整时，手动吊销仍能独立生效。[订阅](../service/revocation_test.go) · [重载](../service/reload_test.go) |
+| 证书签发与撤权 | 验证同集群地址预留、跨集群地址复用、父级有效期、签发历史和事务回滚。外部 CRL 部分到达时保留待办，切换来源时丢弃在途旧响应，全部到齐后完成交接。归档保留当时的有效入口，重新入网使用当前集群默认值。[工作目录](../pki/authority/admin_test.go) · [生命周期](../pki/authority/lifecycle_test.go) |
 | 在线续约 | 从外部签发的身份启动。HTTPS 反代丢失已签身份响应时，客户端继续更新授权，并重试取回同一身份。重启核对两张叶的期限，并确认跨越续签的撤权预览覆盖新旧序列号。[端到端用例](../pki/authority/renewal_test.go) |
 | CA 私钥解锁 | 核对 OpenSSL 双向读写。重启后在跨 CA 撤权中穿插续签与并发确认，检查旧预览失效、CRL 只递增一次。[密钥与事务测试](../pki/authority/signing_key_test.go) |
 | 管理命令 | 核对 Unix 套接字权限与异常退出后的恢复，通过真实部署验证状态、热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/nebula/main_test.go) |
-| 浏览器 | 从签发、预览并导出 ZIP 到退出、续签和重新入群。核对双栈、任播、双向端口映射和继承入口，比较导出文件与首次签发响应的 SHA-256。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
+| 浏览器 | 验证签发、续签、退出和重新入群，以及窄屏下从失效授权链接返回证书树。核对证书服务地址、双栈转发、任播和继承入口，比较导出 ZIP 与首次签发响应的 SHA-256。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
 ### 前端开发与构建
 
@@ -63,7 +63,7 @@ npm test
 
 ## Linux 原生 TUN
 
-在有 `/dev/net/tun`、iproute2、util-linux、ping、OpenSSL、Python 3 和网络命名空间权限的 Linux 上运行。脚本在独立网络和挂载命名空间内启动四个节点和两个下游网络，验证冷发现、双栈站点与默认路由、换证期间同一业务 TCP 连接的收发、外层重连、全隧道下物理与集群地址的 CRL 订阅和设备清理。[部署说明](serve.md#linux-主机与站点网关)
+在有 `/dev/net/tun`、iproute2、util-linux、ping、OpenSSL、Python 3 和网络命名空间权限的 Linux 上运行。脚本在独立网络和挂载命名空间内启动四个节点和两个下游网络，验证冷发现、双栈站点与默认路由、换证期间同一业务 TCP 连接的收发、外层重连、全隧道下宿主 HTTPS 证书服务的轮询和设备清理。[部署说明](serve.md#linux-主机与站点网关)
 
 ```sh
 go build -o /tmp/nebula ./cmd/nebula
@@ -94,7 +94,9 @@ sudo bash e2e/linux/tun.sh /tmp/nebula
 
 ## 重放故障
 
-根包的路由与流量整形混沌、`pki/authority` 的续约与撤权混沌已纳入常规全包测试。定时和手动 CI 另外在独占套接字上运行固定混沌场景，再在共享端口上运行整套扩展端到端测试。`-extended` 启用较长的故障场景，`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。[CI 工作流](../.github/workflows/test.yml)
+全包测试覆盖根包的路由与流量整形，以及 `pki/authority` 的续约与撤权。多集群用例复用同一身份和双栈地址，核对授权续约、导出与撤权分别作用于选定集群，并在一个集群等待外部 CRL 时更新另一个集群的授权。[多集群测试](../pki/authority/clusters_test.go)
+
+扩展故障场景用 `-extended` 启用。`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。按 CI 的混沌作业先执行独占端口的固定场景，再运行共享端口的整套扩展测试。
 
 ```sh
 go test -race -count=1 -timeout=5m -run '^TestChaos' ./e2e -args -extended

@@ -4,33 +4,28 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
-	"errors"
-	"fmt"
 	"maps"
 	"slices"
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/pki"
 
-	bolt "go.etcd.io/bbolt"
 	"go.yaml.in/yaml/v3"
 )
 
 type deployment struct {
+	pki      deploycfg.PKI
 	settings deploycfg.Deployment
 	grant    verifiedGrant
 	issuers  []deploymentIssuer
 }
 
-func (m *member) setDeployment(cfg deploycfg.Deployment, extra []string) {
+func (m *memberRecord) setDeployment(cfg deploycfg.Deployment) {
 	m.Config = cfg
 	m.Config.Interface.Mode = cmp.Or(cfg.Interface.Mode, deploycfg.DefaultMode)
-	slices.Sort(extra)
-	m.ExtraIssuers = slices.Compact(extra)
 }
 
 func staticPeerURLs(cluster pki.Cluster, peers []string) ([]string, error) {
@@ -45,19 +40,32 @@ func staticPeerURLs(cluster pki.Cluster, peers []string) ([]string, error) {
 	return urls, nil
 }
 
-func (m member) deploymentPlan(store *issuerStore, exporting bool) (deployment, error) {
+func (m memberRecord) deploymentPlan(store *issuerStore) (deployment, error) {
 	plan := deployment{settings: m.Config}
 	var err error
 	plan.issuers, err = m.deploymentIssuers(store)
 	if err != nil {
 		return plan, err
 	}
+	plan.pki.Service = string(store.tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
+	for _, src := range plan.issuers {
+		if src.serviceURL == "" {
+			continue
+		}
+		if src.id == "root" && m.IdentityRenewal.Enabled {
+			plan.pki.Renew = append(plan.pki.Renew, pkihttp.Identity)
+		}
+		if src.id == m.Issuer && m.GrantRenewal.Enabled {
+			plan.pki.Renew = append(plan.pki.Renew, pkihttp.Grant)
+		}
+	}
+	slices.Sort(plan.pki.Renew)
 	plan.grant, err = m.activeGrant(store)
 	if err != nil {
 		return plan, err
 	}
 	cluster := plan.grant.cluster
-	defaults, err := store.get("cluster")
+	defaults, err := store.get(m.cluster)
 	if err != nil {
 		return plan, err
 	}
@@ -68,11 +76,6 @@ func (m member) deploymentPlan(store *issuerStore, exporting bool) (deployment, 
 	if err := plan.settings.Validate(cluster, plan.grant.identity); err != nil {
 		return plan, err
 	}
-	for _, s := range plan.issuers {
-		if err := s.validateSource(cluster, plan.settings.Interface.Mode, exporting); err != nil {
-			return plan, fmt.Errorf("%s: %w", s.id, err)
-		}
-	}
 	return plan, nil
 }
 
@@ -82,41 +85,26 @@ type deploymentIssuer struct {
 	onPath bool
 }
 
-func (s deploymentIssuer) validateSource(cluster pki.Cluster, mode string, exporting bool) error {
-	if s.URL == "" {
-		if exporting && !s.onPath {
-			return errors.New("configure the download URL for the additional CRL subscription")
-		}
-		return nil
-	}
-	if s.onPath && s.Via == "mesh" {
-		return errors.New("the local certificate chain requires a host CRL URL")
-	}
-	return (deploycfg.CRLSource{URL: s.URL, Via: s.Via}).Validate(cluster, mode)
-}
-
-func (m member) deploymentIssuers(store *issuerStore) ([]deploymentIssuer, error) {
+func (m memberRecord) deploymentIssuers(store *issuerStore) ([]deploymentIssuer, error) {
 	var issuers []deploymentIssuer
 	seen := make(map[string]bool)
-	for id := m.Issuer; id != ""; {
-		a, err := store.get(id)
-		if err != nil {
-			return nil, err
-		}
-		issuers = append(issuers, deploymentIssuer{parsedAuthority: a, id: id, onPath: true})
-		seen[id] = true
-		id = a.Parent
+	cluster, err := store.get(m.cluster)
+	if err != nil {
+		return nil, err
 	}
-	for _, id := range m.ExtraIssuers {
-		if seen[id] {
-			continue
+	for i, start := range slices.Concat([]string{m.Issuer}, cluster.AdditionalIssuers) {
+		for id := start; id != "" && !seen[id]; {
+			a, err := store.get(id)
+			if err != nil {
+				return nil, err
+			}
+			if i > 0 && a.Archived {
+				break
+			}
+			issuers = append(issuers, deploymentIssuer{parsedAuthority: a, id: id, onPath: i == 0})
+			seen[id] = true
+			id = a.Parent
 		}
-		a, err := store.get(id)
-		if err != nil {
-			return nil, err
-		}
-		issuers = append(issuers, deploymentIssuer{parsedAuthority: a, id: id})
-		seen[id] = true
 	}
 	return issuers, nil
 }
@@ -134,8 +122,8 @@ func issuedChainPEM(chain []*x509.Certificate) []byte {
 	return out
 }
 
-func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
-	plan, err := m.deploymentPlan(store, true)
+func bundle(store *issuerStore, m memberRecord, key []byte) ([]byte, error) {
+	plan, err := m.deploymentPlan(store)
 	if err != nil {
 		return nil, err
 	}
@@ -148,28 +136,33 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 	if len(key) > 0 {
 		files["pki/node.key"] = key
 	}
-	cfg := deploycfg.File{Deployment: plan.settings}
+	cfg := deploycfg.File{Deployment: plan.settings, PKI: plan.pki}
+	rules := make(map[string]deploycfg.IssuerRule)
 	for _, src := range plan.issuers {
-		if src.id == "root" && m.IdentityRenewal.Enabled {
-			cfg.Renewal.Identity = src.RenewalURL
+		var rule deploycfg.IssuerRule
+		if src.serviceURL != cfg.PKI.Service {
+			rule.Service = &src.serviceURL
 		}
-		if src.id == m.Issuer && m.GrantRenewal.Enabled {
-			cfg.Renewal.Grant = src.RenewalURL
-		}
-		if src.URL == "" {
+		if src.serviceURL != "" {
+			rule.MinNumber = src.list.Number.String()
+			if !src.onPath {
+				rule.Certificate = "pki/ca-" + src.id + ".pem"
+				files[rule.Certificate] = certificatePEM(src.Cert)
+			}
+		} else if !src.onPath {
 			continue
 		}
-		spec := deploycfg.CRLSource{
-			Issuer: fmt.Sprintf("%x", sha256.Sum256(src.Cert)), URL: src.URL, Via: src.Via, MinNumber: src.list.Number.String(),
+		if rule != (deploycfg.IssuerRule{}) {
+			rules[pkihttp.Fingerprint(src.Cert)] = rule
 		}
-		if spec.Via == "host" {
-			spec.Via = ""
+	}
+	if len(rules) > 0 {
+		cfg.PKI.IssuersFile = "pki/issuers.yml"
+		data, err := yaml.Marshal(rules)
+		if err != nil {
+			return nil, err
 		}
-		if !src.onPath {
-			spec.IssuerFile = "pki/ca-" + src.id + ".pem"
-			files[spec.IssuerFile] = certificatePEM(src.Cert)
-		}
-		cfg.Revocation.CRLs = append(cfg.Revocation.CRLs, spec)
+		files[cfg.PKI.IssuersFile] = data
 	}
 	if cfg.Interface.Mode == deploycfg.DefaultMode {
 		cfg.Interface.Mode = ""
@@ -197,75 +190,4 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), nil
-}
-
-func setCRLSource(tx *bolt.Tx, id string, src deploycfg.CRLSource, syncCRL bool) error {
-	store := issuerStore{tx: tx}
-	a, err := store.get(id)
-	if err != nil {
-		return err
-	}
-
-	if syncCRL && (src.URL == "" || src.Via == "mesh" || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil) {
-		return errors.New("workspace CRL subscription requires an external issuer and host download URL")
-	}
-	a.SyncCRL = syncCRL
-	a.URL, a.Via = src.URL, src.Via
-	if a.URL == "" {
-		a.Via = ""
-		return put(tx, authorities, id, a.authority)
-	}
-	var cluster pki.Cluster
-	if a.Via == "mesh" {
-		rec, err := store.get("cluster")
-		if err != nil {
-			return err
-		}
-		cluster, err = pki.ReadClusterCA(rec.cert)
-		if err != nil {
-			return err
-		}
-	}
-	source := deploymentIssuer{parsedAuthority: a, id: id, onPath: id == "root" || id == "cluster"}
-	if err := source.validateSource(cluster, deploycfg.DefaultMode, false); err != nil {
-		return err
-	}
-	if a.Via != "mesh" {
-		return put(tx, authorities, id, a.authority)
-	}
-
-	branch, err := issuerBranch(tx, id)
-	if err != nil {
-		return err
-	}
-	waiting, err := pendingDecisions(tx)
-	if err != nil {
-		return err
-	}
-	incoming := make(map[string]bool)
-	for _, op := range waiting {
-		if op.Replacement != nil && branch[op.Replacement.Issuer] {
-			incoming[op.Target.ID] = true
-		}
-	}
-	err = tx.Bucket([]byte(members)).ForEach(func(key, v []byte) error {
-		var m member
-		if err := json.Unmarshal(v, &m); err != nil {
-			return err
-		}
-		if m.GrantArchived || len(m.Grant) == 0 {
-			return nil
-		}
-		source.onPath = branch[m.Issuer] || incoming[string(key)]
-		if source.onPath || slices.Contains(m.ExtraIssuers, id) {
-			if err := source.validateSource(cluster, m.Config.Interface.Mode, false); err != nil {
-				return fmt.Errorf("%s: %w", m.Name, err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return put(tx, authorities, id, a.authority)
 }

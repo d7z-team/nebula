@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { NButton, NFormItem, NInput, NSelect, NText } from 'naive-ui'
-import { Plus, Minus } from '@lucide/vue'
+import { Plus, Trash2 } from '@lucide/vue'
 import { socketIP } from '../network-fields'
 import type { Forward } from '../api'
 
@@ -106,7 +106,7 @@ defineExpose({ rules, invalid: computed(() => errors.value.some(Boolean)) })
       <div class="toolbar">
         <NSelect aria-label="转发协议" v-model:value="row.protocol" :options="protocols" />
         <NButton quaternary :aria-label="'删除' + title + ' ' + (index + 1)" @click="rows.splice(index, 1)">
-          <template #icon><Minus /></template>
+          <template #icon><Trash2 /></template>
         </NButton>
       </div>
       <div class="socket">
@@ -143,9 +143,9 @@ defineExpose({ rules, invalid: computed(() => errors.value.some(Boolean)) })
   display: grid;
   gap: 6px;
   min-width: 0;
-  padding-block: 4px;
-  padding-left: 10px;
-  border-left: 2px solid #d8dfd7;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 .toolbar {
   display: flex;

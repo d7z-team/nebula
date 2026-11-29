@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import UnlockIssuer from './components/UnlockIssuer.vue'
 import { unlockPrompt } from './api'
 import { RouterView } from 'vue-router'
-import { NAlert, NButton, NConfigProvider, NDialogProvider, zhCN, dateZhCN } from 'naive-ui'
+import { NAlert, NButton, NConfigProvider, NDialogProvider, NSpin, zhCN, dateZhCN } from 'naive-ui'
 import { act, busy, error, sync } from './workspace'
 const ready = ref(false)
 async function openWorkspace() {
@@ -32,7 +32,7 @@ onMounted(openWorkspace)
             {{ error }}
             <NButton secondary :loading="busy" @click="openWorkspace">重试</NButton>
           </NAlert>
-          <p v-else role="status">正在读取工作目录…</p>
+          <NSpin v-else class="selection-state" role="status" aria-label="正在读取工作目录" />
         </template>
         <RouterView v-else />
       </main>

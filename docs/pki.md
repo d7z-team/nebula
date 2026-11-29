@@ -71,7 +71,7 @@ go build -o "$lab/nebula" ./cmd/nebula
 
 ## 离线签发 CRL
 
-在上面创建的实验目录中运行以下 OpenSSL 命令，由集群 CA 撤销 Bob 当前的授权叶。签发端保留数据库、编号和 CA 私钥；分发端只需要生成的 CRL。为普通根或站点 CA 发布名单时，每个签发者使用独立数据库和编号。
+在上面创建的实验目录中运行以下 OpenSSL 命令，由集群 CA 撤销 Bob 当前的授权叶。每个签发者独立保管自己的数据库、编号和 CA 私钥。
 
 ```sh
 cd "$lab"
@@ -97,7 +97,7 @@ openssl ca -batch -config crldb/openssl.cnf -gencrl -out cluster.crl
 openssl crl -in cluster.crl -noout -issuer -crlnumber -nextupdate
 ```
 
-`-gencrl` 使用数据库中的当前记录产生完整名单并递增编号。Nebula 在同一签发者的完整名单序列中保留全部历史撤销条目，包含已过期证书的序列号。外部签发者应保留对应数据库记录。首次发布时也应生成有编号和到期时间的空名单。用 `openssl crl -in cluster.crl -outform DER -out cluster.der` 转为 DER，发布到验证节点配置的 URL。在到期前重新生成、发布；私钥泄漏时还要停用旧公钥并换钥。[服务配置](serve-config.md#吊销)
+`-gencrl` 使用数据库中的当前记录产生完整名单并递增编号。后续更新须带上此前登记的全部撤销条目，包含已过期证书的序列号。尚无撤销时也可生成带编号和有效期的空名单。把生成的名单导入工作台的“吊销清单 → 离线交接”。运行中的节点按证书服务地址订阅，节点侧接口使用 CA 证书指纹定位 DER 名单。[节点签发接口](admin-design.md#节点签发接口) · [节点吊销配置](serve-config.md#吊销)
 
 ### 在 Go 中接收和查询 CRL
 

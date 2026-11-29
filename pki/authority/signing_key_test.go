@@ -63,7 +63,7 @@ func TestChaosUnlockDuringWithdrawal(t *testing.T) {
 	w := testWorkspace(t)
 	w.call("POST", "issuers", authorityInput{ID: "root", Password: "root pass"}, 201)
 	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Password: "cluster pass", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}}, 201)
-	w.call("POST", "members", memberInput{Name: "edge", Generate: true}, 200)
+	w.call("POST", "members?cluster=cluster", memberInput{Name: "edge", Generate: true}, 200)
 	dir := filepath.Dir(w.db.Path())
 	require.NoError(t, w.Close())
 	db, err := Open(dir)
@@ -72,14 +72,14 @@ func TestChaosUnlockDuringWithdrawal(t *testing.T) {
 	w = workspaceTest{t, db, db.ManagementHandler()}
 	m := w.view().Members[0]
 	path := "members/" + m.Peer
-	w.call("GET", path+"/bundle", nil, 200)
-	retire := decision{target: target{"identity", m.Peer}}
+	w.call("GET", path+"/bundle?cluster=cluster", nil, 200)
+	retire := decision{target: target{Kind: "identity", ID: m.Peer}}
 	preview := w.decision(retire, 200)
 	require.Empty(t, preview.External)
 	retire.Token = preview.Token
 	require.JSONEq(t, `{"Issuer":"cluster"}`, string(w.call("POST", "decisions", retire, 423)))
 	w.call("POST", "issuers/cluster/unlock", map[string]string{"Password": "wrong"}, 400)
-	require.JSONEq(t, `{"Issuer":"cluster"}`, string(w.call("POST", path+"/grant", memberInput{}, 423)))
+	require.JSONEq(t, `{"Issuer":"cluster"}`, string(w.call("POST", path+"/grant?cluster=cluster", memberInput{}, 423)))
 	w.call("POST", "issuers/cluster/unlock", map[string]string{"Password": "cluster pass"}, 204)
 
 	before := w.call("GET", "issuers/cluster/list.crl", nil, 200)
@@ -87,7 +87,7 @@ func TestChaosUnlockDuringWithdrawal(t *testing.T) {
 	require.Equal(t, before, w.call("GET", "issuers/cluster/list.crl", nil, 200))
 	require.Empty(t, w.view().Pending)
 	// Renew the grant while the first operator is unlocking the root.
-	w.call("POST", path+"/grant", memberInput{}, 204)
+	w.call("POST", path+"/grant?cluster=cluster", memberInput{}, 204)
 	w.call("POST", "issuers/root/unlock", map[string]string{"Password": "root pass"}, 204)
 	review := w.decision(retire, 409)
 	require.NotEqual(t, retire.Token, review.Token)

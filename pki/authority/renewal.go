@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"reflect"
@@ -56,9 +57,9 @@ func (c *challengeSet) consume(token string) bool {
 	return time.Now().Before(end)
 }
 
-// RenewalHandler returns the node-facing API. Mount it behind HTTPS, including when TLS
+// CertificateHandler returns the node-facing API. Mount it behind HTTPS, including when TLS
 // terminates at a reverse proxy. Request authentication uses the signed CSR.
-func (ws *Workspace) RenewalHandler() http.Handler {
+func (ws *Workspace) CertificateHandler() http.Handler {
 	ws.online.Do(func() { ws.workers.Go(ws.maintainCRLs) })
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/challenge", func(w http.ResponseWriter, _ *http.Request) {
@@ -105,12 +106,16 @@ func (ws *Workspace) RenewalHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(data)
 	})
-	mux.HandleFunc("GET /v1/crls/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/crls/{fingerprint}", func(w http.ResponseWriter, r *http.Request) {
 		var list []byte
 		err := ws.db.View(func(tx *bolt.Tx) error {
-			a, err := read[authority](tx, authorities, r.PathValue("id"))
-			if err != nil || a.URL == "" {
+			id := tx.Bucket([]byte(fingerprints)).Get([]byte(r.PathValue("fingerprint")))
+			if id == nil || tx.Bucket([]byte(signers)).Get(id) == nil {
 				return errors.New("unpublished CRL")
+			}
+			a, err := read[authority](tx, authorities, string(id))
+			if err != nil {
+				return err
 			}
 			list = a.CRL
 			return nil
@@ -127,7 +132,7 @@ func (ws *Workspace) RenewalHandler() http.Handler {
 
 // Only a successful automatic renewal marks the previous version for lost-response recovery.
 func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nodeDER []byte) ([]byte, error) {
-	peer, err := verifiedNode(s, nodeDER, false)
+	peer, err := verifyNodeIdentity(s, nodeDER, false)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +140,21 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	if err != nil || peer != id {
 		return nil, errors.New("identity key mismatch")
 	}
-	m, err := read[member](s.tx, members, peer.String())
+	var cluster string
+	if b.Role == pkihttp.Grant {
+		cluster = string(s.tx.Bucket([]byte(fingerprints)).Get([]byte(hex.EncodeToString(b.Authority))))
+		if cluster == "" {
+			return nil, errors.New("unknown cluster authority")
+		}
+		a, err := s.get(cluster)
+		if err != nil {
+			return nil, err
+		}
+		if a.Parent != "root" {
+			return nil, errors.New("expected cluster authority")
+		}
+	}
+	m, err := readMember(s.tx, peer.String(), cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +172,7 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	var chain []*x509.Certificate // The verified leaf through the ordinary root.
 	var identity pki.Identity
 	if b.Role == pkihttp.Grant {
-		grant, err := m.grantFor(s, peer)
+		grant, err := m.verifyMembershipGrant(s, peer)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +184,7 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 			return nil, errors.New("inactive identity")
 		}
 		if !bytes.Equal(nodeDER, m.Node) {
-			if _, err := verifiedNode(s, m.Node, false); err != nil {
+			if _, err := verifyNodeIdentity(s, m.Node, false); err != nil {
 				return nil, err
 			}
 		}
@@ -177,6 +196,9 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	}
 	if !bytes.Equal(b.Authority, pkihttp.Digest(domain.Raw)) {
 		return nil, errors.New("issuer mismatch")
+	}
+	if s.tx.Bucket([]byte(signers)).Get([]byte(issuer)) == nil {
+		return nil, errors.New("renewal is managed by an external issuer")
 	}
 	current := chain[0]
 	if !bytes.Equal(b.Target, pkihttp.Digest(current.Raw)) {
@@ -211,7 +233,7 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	if err != nil {
 		return nil, err
 	}
-	prev := leaf(issuer, current)
+	prev := recordLeafVersion(issuer, current)
 	prev.OnlineSuccessor = true
 	var next *x509.Certificate
 	if b.Role == pkihttp.Identity {
@@ -230,10 +252,12 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	}
 	if b.Role == pkihttp.Identity {
 		m.Identities, m.Node = append(m.Identities, prev), next.Raw
+		err = put(s.tx, identities, peer.String(), m.nodeIdentity)
 	} else {
 		m.Grants, m.Grant = append(m.Grants, prev), next.Raw
+		err = m.saveMembership(s.tx, peer.String())
 	}
-	if err := put(s.tx, members, peer.String(), m); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	chain[0] = next

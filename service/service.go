@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"path/filepath"
 	"runtime"
@@ -35,8 +34,6 @@ type Options struct {
 	// SocketControl runs before binding physical listeners or dialing physical TCP,
 	// host CRL and renewal services, and their DNS servers. It is mutually exclusive with socket_mark.
 	SocketControl func(network, address string, conn syscall.RawConn) error
-	// DialMesh dials additional mesh-side CRL sources in external mode.
-	DialMesh func(context.Context, string, string) (net.Conn, error)
 }
 
 // InterfaceConfig describes the verified addresses, enabled VIPs and effective
@@ -137,11 +134,6 @@ func (c *config) prepare(ctx context.Context, check bool) (*nebula.Node, *revoca
 	if !check && c.Interface.Mode == "external" {
 		if opts.OpenInterface == nil {
 			return nil, nil, errors.New("external mode requires OpenInterface")
-		}
-		for _, source := range c.Revocation.CRLs {
-			if source.Via == "mesh" && opts.DialMesh == nil {
-				return nil, nil, errors.New("external mesh CRL subscription requires DialMesh")
-			}
 		}
 	}
 	management := c.Management || opts.SocketPath != ""
@@ -271,5 +263,5 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 		return err
 	}
 	close(ready)
-	return c.monitor(ctx, node, network, revoked, s.requests)
+	return c.monitor(ctx, node, revoked, s.requests)
 }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { NButton, NText, NInput, NSelect } from 'naive-ui'
+import { NButton, NText, NInput, NInputGroup, NSelect, NTag } from 'naive-ui'
 import { computed, nextTick, useId } from 'vue'
 import { parseEndpoint } from '../network-fields'
-import { Plus, Minus } from '@lucide/vue'
+import { Plus, Trash2 } from '@lucide/vue'
 const props = defineProps<{
   label: string
   placeholder: string
@@ -73,7 +73,7 @@ function paste(event: ClipboardEvent, index: number) {
     <div class="field-label">{{ label }}</div>
     <div class="list-row" v-for="(row, index) in rows" :key="row.key">
       <div class="network-entry">
-        <div class="network-row">
+        <NInputGroup class="network-row">
           <NSelect
             v-if="endpoint"
             class="protocol"
@@ -98,14 +98,14 @@ function paste(event: ClipboardEvent, index: number) {
             @update:value="(v) => edit(index, v)"
             @paste="!row.source && paste($event, index)"
           />
-        </div>
+        </NInputGroup>
         <NText v-if="!row.source && errors[index]" type="error" :id="listID + index" class="row-error">
           {{ errors[index] }}
         </NText>
       </div>
-      <NText v-if="row.source" class="row-source" depth="3">{{ row.source }}</NText>
+      <NTag v-if="row.source" class="row-source" size="small" :bordered="false">{{ row.source }}</NTag>
       <NButton v-else quaternary :aria-label="'删除' + label + ' ' + (index + 1)" @click="replace(index)">
-        <template #icon><Minus /></template>
+        <template #icon><Trash2 /></template>
       </NButton>
     </div>
     <span v-if="archived && !rows.length">未配置</span>
@@ -120,7 +120,7 @@ function paste(event: ClipboardEvent, index: number) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   justify-items: start;
-  gap: 6px 4px;
+  gap: 6px 8px;
 }
 .network-list > * {
   grid-column: 1 / -1;
@@ -145,10 +145,9 @@ function paste(event: ClipboardEvent, index: number) {
 .network-row {
   display: flex;
   width: 100%;
-  gap: 6px;
 }
 .network-row .protocol {
-  flex: 0 0 80px;
+  flex: 0 0 69px;
 }
 .network-row .n-input,
 .network-entry {

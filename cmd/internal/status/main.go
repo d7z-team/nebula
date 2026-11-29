@@ -39,7 +39,7 @@ func format(s localapi.Snapshot) string {
 		fmt.Fprintf(&b, "Forward %s %s: %s -> %s\n", f.Direction, f.Protocol, f.Listen, f.Target)
 	}
 	for _, crl := range s.CRLs {
-		fmt.Fprintf(&b, "CRL %s via %s (%s): state=%s pending=%t", crl.URL, crl.Via, crl.Issuer, crl.State, crl.Pending)
+		fmt.Fprintf(&b, "CRL %s (%s): state=%s pending=%t", crl.URL, crl.Issuer, crl.State, crl.Pending)
 		if crl.Number != "" {
 			fmt.Fprintf(&b, " number=%s entries=%d next_update=%s", crl.Number, crl.Entries, crl.NextUpdate.UTC().Format(time.RFC3339))
 		}

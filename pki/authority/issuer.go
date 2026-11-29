@@ -14,16 +14,16 @@ import (
 	"sync"
 	"time"
 
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/pki"
 
 	bolt "go.etcd.io/bbolt"
 )
 
 type authority struct {
-	SyncCRL            bool     `json:",omitempty"`
-	RenewalURL         string   `json:",omitempty"`
+	ExternalService    string   `json:",omitempty"`
 	DefaultStaticPeers []string `json:",omitempty"`
-	URL, Via           string
+	AdditionalIssuers  []string `json:",omitempty"`
 	Parent             string
 	Cert, CRL          []byte
 	Alias              string
@@ -37,6 +37,7 @@ type issuerStore struct {
 	unlocked *sync.Map
 }
 type parsedAuthority struct {
+	serviceURL string
 	authority
 	cert      *x509.Certificate
 	list      *x509.RevocationList
@@ -68,11 +69,36 @@ func (s *issuerStore) get(id string) (*parsedAuthority, error) {
 		return nil, err
 	}
 	a := &parsedAuthority{authority: record, cert: cert, list: list, revokedAt: revocationTimes(list)}
+	a.serviceURL = record.ExternalService
+	if s.tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
+		a.serviceURL = string(s.tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
+	} else if a.serviceURL == "" && a.Parent != "" && s.tx.Bucket([]byte(signers)).Get([]byte(a.Parent)) == nil {
+		parent, err := s.get(a.Parent)
+		if err != nil {
+			return nil, err
+		}
+		a.serviceURL = parent.serviceURL
+	}
 	if s.loaded == nil {
 		s.loaded = make(map[string]*parsedAuthority)
 	}
 	s.loaded[id] = a
 	return a, nil
+}
+
+// clusterOf follows the stored issuer chain to the child of the ordinary root.
+func (s *issuerStore) clusterOf(id string) (string, error) {
+	for id != "" && id != "root" {
+		a, err := s.get(id)
+		if err != nil {
+			return "", err
+		}
+		if a.Parent == "root" {
+			return id, nil
+		}
+		id = a.Parent
+	}
+	return "", errors.New("expected a cluster or site issuer")
 }
 
 // issuerBranch returns the issuer and its descendants using only the stored parent IDs.
@@ -119,13 +145,29 @@ func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, erro
 		}
 		// An unpublished local issuer owns its withdrawal records. NextUpdate
 		// governs distributed lists and copies obtained from external issuers.
-		if !now.Before(a.list.NextUpdate) && (a.URL != "" || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
+		if !now.Before(a.list.NextUpdate) && (a.serviceURL != "" || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
 			return path, fmt.Errorf("refresh the expired %s CRL", id)
 		}
 		path.Chain = append(path.Chain, a.cert)
 		child, id = a.cert, a.Parent
 	}
 	return path, pki.ValidateIssuerChain(path.Chain, now)
+}
+
+func (s *issuerStore) grantIssuer(id, clusterID string, grant *x509.Certificate) (pki.Issuer, pki.Cluster, error) {
+	cluster, err := s.clusterOf(id)
+	if err != nil {
+		return pki.Issuer{}, pki.Cluster{}, err
+	}
+	if cluster != clusterID {
+		return pki.Issuer{}, pki.Cluster{}, errors.New("issuer belongs to another cluster")
+	}
+	path, err := s.path(id, grant)
+	if err != nil {
+		return pki.Issuer{}, pki.Cluster{}, err
+	}
+	scope, err := pki.ReadClusterCA(path.Chain[len(path.Chain)-2])
+	return path, scope, err
 }
 
 type authorityInput struct {
@@ -163,19 +205,8 @@ func (store *issuerStore) addAuthority(in authorityInput) error {
 	}
 	var parent pki.Issuer
 	var err error
-	switch in.ID {
-	case "root":
-		if in.Parent != "" {
-			return errors.New("root has no parent")
-		}
-	case "cluster":
-		if in.Parent != "root" {
-			return errors.New("cluster requires the root issuer")
-		}
-	default:
-		if in.Parent == "" || in.Parent == "root" {
-			return errors.New("site requires a cluster or site issuer")
-		}
+	if (in.ID == "root") != (in.Parent == "") {
+		return errors.New("only the ordinary root has no parent")
 	}
 	if in.Parent != "" {
 		parent, err = store.path(in.Parent, nil)
@@ -264,6 +295,9 @@ func (store *issuerStore) addAuthority(in authorityInput) error {
 		}
 		record.CRL = list.Raw
 	}
+	if err = tx.Bucket([]byte(fingerprints)).Put([]byte(pkihttp.Fingerprint(record.Cert)), []byte(in.ID)); err != nil {
+		return err
+	}
 	if err = put(tx, authorities, in.ID, record); err != nil {
 		return err
 	}
@@ -303,10 +337,10 @@ func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	if cert.KeyUsage&x509.KeyUsageCRLSign == 0 {
 		return nil, errors.New("issuer requires CRL signing usage")
 	}
-	if in.ID != "root" && in.ID != "cluster" {
+	if in.Parent != "" {
 		scope, present, err := pki.CertificateScope(cert)
-		if err != nil || !present || scope.Cluster {
-			return nil, errors.New("expected scoped site CA")
+		if err != nil || !present || scope.Cluster != (in.Parent == "root") {
+			return nil, errors.New("certificate role does not match the issuer hierarchy")
 		}
 	}
 	if in.CRL == "" && !in.FirstCRL {
@@ -332,14 +366,14 @@ func createCA(key crypto.Signer, in authorityInput, parent pki.Issuer, now time.
 		return pki.CreateRoot(key, profile)
 	}
 
-	if in.ID != "cluster" {
+	if in.Parent != "root" {
 		scope, _, err := pki.CertificateScope(parent.Chain[0])
 		if err != nil {
 			return nil, err
 		}
 		in.Network = scope.Network
 	}
-	profile.Scope = &pki.Scope{Cluster: in.ID == "cluster", Network: in.Network, RoutedPrefixes: in.Routes, AnycastPools: in.Pools}
+	profile.Scope = &pki.Scope{Cluster: in.Parent == "root", Network: in.Network, RoutedPrefixes: in.Routes, AnycastPools: in.Pools}
 	if n := parent.Chain[0].MaxPathLen; n > 0 {
 		profile.MaxPathLen = n - 1
 	}

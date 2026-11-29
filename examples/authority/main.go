@@ -31,7 +31,7 @@ func run() (result error) {
 	}
 	defer func() { result = errors.Join(result, workspace.Close()) }()
 	mux := http.NewServeMux()
-	mux.Handle("/issuer/", http.StripPrefix("/issuer", workspace.RenewalHandler()))
+	mux.Handle("/issuer/", http.StripPrefix("/issuer", workspace.CertificateHandler()))
 	server := httptest.NewTLSServer(mux)
 	defer server.Close()
 	resp, err := server.Client().Post(server.URL+"/issuer/v1/challenge", "application/json", nil)

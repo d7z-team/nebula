@@ -50,7 +50,7 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			status, err := svc.Status(t.Context(), netip.Addr{})
-			if err != nil || len(status.Renewals) != 2 || !status.Node.GrantExpires.After(old[0].NotAfter) {
+			if err != nil || len(status.CRLs) != 2 || len(status.Renewals) != 2 || !status.Node.GrantExpires.After(old[0].NotAfter) {
 				return false
 			}
 			return status.Node.Ready && status.Node.NodeExpires.After(old[0].NotAfter)
@@ -96,8 +96,8 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	require.NoError(t, err)
 	grant, err := ca[1].IssueGrant(csr, pki.Enrollment{Name: "edge", PublicKeyHash: peer, IPv4: netip.MustParseAddr("10.13.0.1"), IPv6: netip.MustParseAddr("fd13::1"), Scope: pki.Scope{Network: "lab"}, NotBefore: start, NotAfter: end})
 	require.NoError(t, err)
-	w.call("POST", "members", memberInput{Name: "edge", NodePEM: string(certificatePEM(identity.Raw)), GrantPEM: string(certificatePEM(grant.Raw))}, 200)
-	backend := httptest.NewServer(w.RenewalHandler())
+	w.call("POST", "members?cluster=cluster", memberInput{Name: "edge", NodePEM: string(certificatePEM(identity.Raw)), GrantPEM: string(certificatePEM(grant.Raw))}, 200)
+	backend := httptest.NewServer(w.CertificateHandler())
 	defer backend.Close()
 	upstream, err := url.Parse(backend.URL)
 	require.NoError(t, err)
@@ -140,10 +140,10 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	require.Equal(t, 403, code)
 	memberPath := "members/" + peer.String()
 	horizon := now.Add(time.Hour)
-	for role, id := range map[string]string{"identity": "root", "grant": "cluster"} {
-		w.call("PUT", "issuers/"+id+"/renewal", map[string]string{"URL": base}, 204)
-		w.call("PUT", memberPath+"/renewal/"+role, renewalPermission{Enabled: true, Until: &horizon}, 204)
-	}
+	w.call("PUT", "workspace/service", map[string]string{"URL": base}, 204)
+	permission := renewalPermission{Enabled: true, Until: &horizon}
+	w.call("PUT", memberPath+"/renewal/identity", permission, 204)
+	w.call("PUT", memberPath+"/renewal/grant?cluster=cluster", permission, 204)
 	code, _ = send("/v1/renew/identity", proof("identity", ca[1].Chain[0].Raw, identity.Raw, identity.Raw))
 	require.Equal(t, 403, code)
 	req := proof("identity", root, identity.Raw, identity.Raw)
@@ -157,9 +157,9 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	tampered.CSR[len(tampered.CSR)-1] ^= 1
 	code, _ = send("/v1/renew/identity", tampered)
 	require.Equal(t, 403, code)
-	retirement := decision{target: target{"identity", peer.String()}}
+	retirement := decision{target: target{Kind: "identity", ID: peer.String()}}
 	retirement.Token = w.decision(retirement, 200).Token
-	files := unzip(t, w.call("GET", memberPath+"/bundle", nil, 200))
+	files := unzip(t, w.call("GET", memberPath+"/bundle?cluster=cluster", nil, 200))
 	files["pki/node.key"], err = marshalSigningKey(key, "")
 	require.NoError(t, err)
 	files["initial.pem"] = files["pki/node.pem"]
@@ -191,7 +191,7 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	require.True(t, dropped.Load())
 	m := w.view().Members[0]
 	require.True(t, m.Identity.Expires.Equal(horizon))
-	require.True(t, m.Grant.Expires.Equal(horizon))
+	require.True(t, m.Memberships[0].Grant.Expires.Equal(horizon))
 	versions := w.details(peer.String())
 	require.Len(t, versions.Identities, 2)
 	require.Len(t, versions.Grants, 2)
@@ -202,7 +202,7 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	require.Equal(t, 200, code)
 	grantChain, err := pki.ParseCertificatesPEM(pemGrant)
 	require.NoError(t, err)
-	require.Equal(t, m.Grant.Serial, grantChain[0].SerialNumber.String())
+	require.Equal(t, m.Memberships[0].Grant.Serial, grantChain[0].SerialNumber.String())
 	// Retirement was previewed before the two writes. Both successors must enter the reviewed CRLs.
 	latest := w.decision(retirement, 409)
 	require.Len(t, latest.Versions["root"], 2)
@@ -212,18 +212,17 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	code, _ = send("/v1/renew/identity", proof("identity", root, identity.Raw, identity.Raw))
 	require.Equal(t, 403, code)
 	for id, cert := range map[string]*x509.Certificate{"root": identity, "cluster": grant} {
-		path := base + "/v1/crls/" + id
-		w.call("PUT", "issuers/"+id+"/source", map[string]string{"URL": path}, 204)
+		issuer := ca[0].Chain[0]
+		if id == "cluster" {
+			issuer = ca[1].Chain[0]
+		}
+		path := pkihttp.CRLURL(base, pkihttp.Fingerprint(issuer.Raw))
 		resp, err := client.Get(path)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		data, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
-		issuer := ca[0].Chain[0]
-		if id == "cluster" {
-			issuer = ca[1].Chain[0]
-		}
 		crl, err := pki.ParseFullCRL(data, issuer)
 		require.NoError(t, err)
 		require.Len(t, crl.RevokedCertificateEntries, 2)
@@ -256,12 +255,12 @@ func TestPublishedCRLRefreshOnUnlock(t *testing.T) {
 			return put(tx, authorities, "root", ca.authority)
 		}))
 		w.unlocked.Delete("root")
-		handler := w.RenewalHandler()
-		w.call("PUT", "issuers/root/source", map[string]string{"URL": "https://issuer.example/v1/crls/root"}, 204)
+		handler := w.CertificateHandler()
+		path := "/v1/crls/" + w.view().Issuers[0].Fingerprint
 		readList := func() *x509.RevocationList {
 			synctest.Wait()
 			res := httptest.NewRecorder()
-			handler.ServeHTTP(res, httptest.NewRequest("GET", "/v1/crls/root", nil))
+			handler.ServeHTTP(res, httptest.NewRequest("GET", path, nil))
 			require.Equal(t, http.StatusOK, res.Code)
 			list, err := x509.ParseRevocationList(res.Body.Bytes())
 			require.NoError(t, err)

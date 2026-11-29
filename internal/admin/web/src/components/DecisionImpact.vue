@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { NAlert, NCollapse, NCollapseItem } from 'naive-ui'
 import type { Decision, MemberInput } from '../api'
 import ValueList from './ValueList.vue'
 import RecordTable from './RecordTable.vue'
@@ -34,12 +35,18 @@ defineProps<{ decision: Decision; change?: MemberInput; name: string }>()
         <dd><ValueList :values="decision.RemovedVIPs" /></dd>
       </template>
     </dl>
-    <details v-for="(serials, issuer) in decision.Versions" :key="issuer">
-      <summary>
-        {{ issuer }}（{{ serials.length }} 个版本{{ decision.External[issuer]?.length ? '，待外部名单' : '' }}）
-      </summary>
-      <ValueList :values="serials" />
-    </details>
+    <NCollapse v-if="Object.keys(decision.Versions || {}).length">
+      <NCollapseItem
+        v-for="(serials, issuer) in decision.Versions"
+        :key="issuer"
+        :name="issuer"
+        :title="
+          issuer + '（' + serials.length + ' 个版本' + (decision.External[issuer]?.length ? '，待外部名单' : '') + '）'
+        "
+      >
+        <ValueList :values="serials" />
+      </NCollapseItem>
+    </NCollapse>
     <section v-if="decision.RemovedForwards?.length" class="form">
       <h3>停止集群监听</h3>
       <RecordTable label="停止集群监听" :columns="['协议', '监听地址', '目标地址']">
@@ -54,6 +61,6 @@ defineProps<{ decision: Decision; change?: MemberInput; name: string }>()
         </tr>
       </RecordTable>
     </section>
-    <p v-if="!change && decision.Target.Kind === 'identity'">根身份撤权可影响其他集群。</p>
+    <NAlert v-if="!change && decision.Target.Kind === 'identity'" type="warning">根身份吊销会影响其他集群。</NAlert>
   </div>
 </template>

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch, h } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
-import { certificatePage } from '../router'
+import { useRouter, useRoute, type RouteLocationRaw } from 'vue-router'
 import {
   NAlert,
   NButton,
   NModal,
   NFormItem,
+  NSpin,
   NTree,
   NInput,
   NSelect,
@@ -19,14 +19,19 @@ import {
   useDialog,
   type TreeOption
 } from 'naive-ui'
+import { ArrowLeft, ChevronDown, FileCheck, FileKey, Search, Settings, Shield } from '@lucide/vue'
 import { unzipSync } from 'fflate'
 import {
   json,
+  operationError,
   request,
   send,
   type Credential,
   type Decision,
+  type Target,
   type IssuerInput,
+  unlockIssuer,
+  type Issuer,
   type MemberInput,
   type Member,
   type MemberDetails,
@@ -39,7 +44,8 @@ import MemberForm from '../components/MemberForm.vue'
 import BundlePreview from '../components/BundlePreview.vue'
 import DeploymentFields from '../components/DeploymentFields.vue'
 import ClusterDefaults from '../components/ClusterDefaults.vue'
-import RenewalSettings from '../components/RenewalSettings.vue'
+import MemberRenewal from '../components/MemberRenewal.vue'
+import SigningService from '../components/SigningService.vue'
 import IssuerLists from '../components/IssuerLists.vue'
 import ValueList from '../components/ValueList.vue'
 import RecordTable from '../components/RecordTable.vue'
@@ -50,7 +56,33 @@ const route = useRoute(),
   router = useRouter(),
   dialog = useDialog()
 const root = computed(() => inventory.value.Issuers.find((c) => c.ID === 'root'))
-const cluster = computed(() => inventory.value.Issuers.find((c) => c.ID === 'cluster'))
+const clusters = computed(() => inventory.value.Issuers.filter((c) => c.Role === 'cluster'))
+const clusterFilter = computed(() => clusters.value.find((c) => c.ID === route.query.cluster)?.ID || '')
+function certificatePage(selected = '', tab = 'overview', action = '', filter?: string) {
+  if (filter === undefined && clusterFilter.value) {
+    const [role, id, scope] = selected.split('/')
+    let group: string | undefined
+    if (role === 'ca') group = inventory.value.Issuers.find((c) => c.ID === id)?.Cluster
+    else if (role === 'grant' && clusters.value.some((c) => c.ID === scope)) group = scope
+    filter = group || clusterFilter.value
+  }
+  return {
+    name: 'certificates',
+    query: {
+      selected: selected || undefined,
+      tab: tab === 'overview' ? undefined : tab,
+      action: action || undefined,
+      cluster: filter || undefined
+    }
+  }
+}
+function targetKey(t: Target) {
+  return t.Kind + '/' + t.ID + (t.Cluster ? '/' + t.Cluster : '')
+}
+function inCluster(path: string, cluster = selectedCluster.value) {
+  if (!cluster) return path
+  return path + (path.includes('?') ? '&' : '?') + 'cluster=' + encodeURIComponent(cluster)
+}
 const selected = computed(() => (typeof route.query.selected === 'string' ? route.query.selected : '')),
   action = computed(() => (typeof route.query.action === 'string' ? route.query.action : '')),
   query = ref(''),
@@ -72,43 +104,49 @@ const labels: Record<string, string> = {
   revoked: '已吊销',
   'ancestor-revoked': '上级已吊销'
 }
-const kind = computed(() => selected.value.split('/')[0]),
-  id = computed(() => selected.value.split('/')[1])
-const ca = computed(() => (kind.value === 'ca' ? inventory.value.Issuers.find((c) => c.ID === id.value) : undefined))
+const selection = computed(() => selected.value.split('/'))
+const kind = computed(() => selection.value[0]),
+  id = computed(() => selection.value[1]),
+  selectedCluster = computed(() => (kind.value === 'grant' ? selection.value[2] || '' : ''))
+const ca = computed(() =>
+  kind.value === 'ca' && selection.value.length === 2
+    ? inventory.value.Issuers.find((c) => c.ID === id.value)
+    : undefined
+)
 const summary = computed(() =>
-  kind.value !== 'ca' ? inventory.value.Members.find((m) => m.Peer === id.value) : undefined
+  kind.value === 'identity' || kind.value === 'grant'
+    ? inventory.value.Members.find((m) => m.Peer === id.value)
+    : undefined
+)
+const membership = computed(() => summary.value?.Memberships?.find((m) => m.Cluster === selectedCluster.value))
+const cluster = computed(() =>
+  clusters.value.find((c) => c.ID === (selectedCluster.value || ca.value?.Cluster || clusterFilter.value))
 )
 const member = shallowRef<Member>()
-watch(
-  summary,
-  async (row, _, invalidate) => {
-    let active = true
-    invalidate(() => {
-      active = false
-    })
-    if (member.value?.Peer !== row?.Peer) member.value = undefined
-    if (!row) return
-    try {
-      const details = await json<MemberDetails>('members/' + row.Peer)
-      if (active) member.value = { ...row, ...details }
-    } catch (e) {
-      if (active) {
-        member.value = undefined
-        error.value = String(e)
-      }
-    }
-  },
-  { immediate: true }
-)
+const loadingMember = ref(false)
 const current = computed(() => ca.value || (kind.value === 'grant' ? member.value?.Grant : member.value?.Identity))
+const serviceTarget = computed(() => route.query.service)
+const externalService = computed(() =>
+  inventory.value.Issuers.find((i) => !i.CanIssue && serviceTarget.value === 'ca/' + i.ID)
+)
+function openService(issuer?: Issuer) {
+  return router.push({
+    query: { ...route.query, service: issuer && !issuer.CanIssue ? 'ca/' + issuer.ID : 'workspace' }
+  })
+}
+function closeService(saved = false) {
+  const query = { ...route.query }
+  delete query.service
+  returnToLocation({ query })
+  if (saved) notice.value = '地址已更新。使用此地址的节点需重新安装部署配置并重启。'
+}
 const deploymentIssue = computed(() => {
   const m = member.value
   if (!m?.Grant) return '尚未签发集群授权'
-  if (m.Grant.RevokedBy)
-    return m.Grant.RevokedBy + ' 的当前 CRL #' + m.Grant.RevokedCRL + ' 包含已吊销序列号 ' + m.Grant.RevokedSerial
+  if (m.Grant.RevokedBy) return '该授权已被 ' + m.Grant.RevokedBy + ' 吊销。吊销清单 #' + m.Grant.RevokedCRL
   if (m.Identity.Archived || m.Identity.State === 'pending') return '节点身份' + labels[m.Identity.State]
   if (m.Grant.Archived || m.Grant.State === 'pending') return '集群授权' + labels[m.Grant.State]
-  return m.ExportIssue
+  return operationError(m.ExportIssue)
 })
 const history = computed(() => (kind.value === 'grant' ? member.value?.Grants || [] : member.value?.Identities || []))
 const creating = computed(() => action.value.startsWith('new-'))
@@ -123,7 +161,7 @@ const formKind = computed(
       | 'reissue'
 )
 const pendingList = computed(() =>
-  inventory.value.Pending.filter((p) => p.Affected.some((t) => t.Kind + '/' + t.ID === selected.value))
+  inventory.value.Pending.filter((p) => p.Affected.some((t) => targetKey(t) === selected.value))
 )
 function select(key: string, section = 'overview') {
   return router.push(certificatePage(key, section))
@@ -132,32 +170,40 @@ function openPanel(name: string) {
   return router.push(certificatePage(selected.value, tab.value, name))
 }
 function returnTo(key = selected.value, section = tab.value) {
-  const location = certificatePage(key, section)
+  returnToLocation(certificatePage(key, section))
+}
+function returnToLocation(location: RouteLocationRaw) {
   if (router.options.history.state.back === router.resolve(location).fullPath) router.back()
   else void router.replace(location)
 }
-type Row = { key: string; parent: string; certificate: Credential; detail: string; search: string }
+type Row = { key: string; parent: string; certificate: Credential; detail: string; search: string; clusters: string[] }
 const rows = computed(() => {
   const list: Row[] = inventory.value.Issuers.map((c) => ({
     key: 'ca/' + c.ID,
     parent: c.Parent ? 'ca/' + c.Parent : '',
     certificate: c,
     detail: c.ID,
-    search: c.ID
+    search: c.ID,
+    clusters: [c.Cluster]
   }))
   for (const m of inventory.value.Members) {
-    for (const [role, c, parent] of [
-      ['grant', m.Grant, m.Issuer],
-      ['identity', m.Identity, 'root']
-    ] as const) {
-      if (c)
-        list.push({
-          key: role + '/' + m.Peer,
-          parent: 'ca/' + parent,
-          certificate: c,
-          detail: role === 'grant' ? m.Addresses.ipv4 : m.Peer.slice(0, 10),
-          search: [m.Peer, m.Addresses.ipv4, m.Addresses.ipv6, ...(c.HistoryKeys || [])].join(' ')
-        })
+    list.push({
+      key: 'identity/' + m.Peer,
+      parent: 'ca/root',
+      certificate: m.Identity,
+      detail: m.Peer.slice(0, 10),
+      search: [m.Peer, ...(m.Identity.HistoryKeys || [])].join(' '),
+      clusters: (m.Memberships || []).map((m) => m.Cluster)
+    })
+    for (const grant of m.Memberships || []) {
+      list.push({
+        key: targetKey({ Kind: 'grant', ID: m.Peer, Cluster: grant.Cluster }),
+        parent: 'ca/' + grant.Issuer,
+        certificate: grant.Grant,
+        detail: grant.Addresses.ipv4,
+        search: [m.Peer, grant.Addresses.ipv4, grant.Addresses.ipv6, ...(grant.Grant.HistoryKeys || [])].join(' '),
+        clusters: [grant.Cluster]
+      })
     }
   }
   return list
@@ -169,6 +215,8 @@ const tree = computed(() => {
     roots: TreeOption[] = []
   for (const row of rows.value) {
     const c = row.certificate
+    const filter = clusterFilter.value
+    if (filter && row.key !== 'ca/root' && !row.clusters.includes(filter)) continue
     if (
       (roleFilter.value && roleFilter.value !== c.Role) ||
       (statusFilter.value === 'current' && c.Archived) ||
@@ -202,33 +250,97 @@ const tree = computed(() => {
   return roots
 })
 const byKey = computed(() => new Map(rows.value.map((r) => [r.key, r])))
+let loadedMember = ''
+watch(
+  [selected, summary, membership],
+  async ([key, row, grant], _, invalidate) => {
+    if (!row || !byKey.value.has(key)) {
+      member.value = undefined
+      loadingMember.value = false
+      return
+    }
+    if (loadedMember !== key) member.value = undefined
+    loadingMember.value = true
+    let active = true
+    invalidate(() => {
+      active = false
+    })
+    try {
+      const details = await json<MemberDetails>(inCluster('members/' + row.Peer, grant?.Cluster))
+      if (active) {
+        loadedMember = key
+        member.value = {
+          ...row,
+          ...details,
+          Name: grant?.Grant.Name || row.Identity.Name,
+          Grant: grant?.Grant,
+          Issuer: grant?.Issuer || '',
+          Addresses: grant?.Addresses
+        }
+      }
+    } catch (e) {
+      if (active) {
+        member.value = undefined
+        error.value = operationError(e)
+      }
+    } finally {
+      if (active) loadingMember.value = false
+    }
+  },
+  { immediate: true }
+)
 function renderLabel({ option }: { option: TreeOption }) {
   return h('span', { class: 'tree-label', title: [option.label, option.detail].join(' · ') }, [
-    h('span', option.label as string),
-    h('small', labels[option.role as string] + ' · ' + option.detail)
+    h(option.role === 'identity' ? FileKey : option.role === 'grant' ? FileCheck : Shield, {
+      size: 15,
+      'aria-hidden': true
+    }),
+    h('span', { class: 'tree-text' }, [
+      h('span', option.label as string),
+      h('small', labels[option.role as string] + (option.label === option.detail ? '' : ' · ' + option.detail))
+    ])
   ])
 }
 const tab = computed(() => {
   const section = route.query.tab
-  if (section === 'renewal' && (ca.value || summary.value)) return section
-  if (ca.value && (section === 'crl' || section === 'children' || (section === 'defaults' && id.value === 'cluster')))
+  if (
+    ca.value &&
+    (section === 'crl' || section === 'children' || (section === 'defaults' && ca.value.Role === 'cluster'))
+  )
     return section
-  if (summary.value && (section === 'history' || (section === 'deployment' && kind.value === 'grant'))) return section
+  if (section === 'history' && (membership.value || (kind.value === 'identity' && summary.value))) return section
+  if (section === 'deployment' && membership.value) return section
   return 'overview'
 })
+function tabButton(section: string) {
+  return {
+    role: 'button',
+    tabindex: 0,
+    'aria-pressed': tab.value === section,
+    onKeydown: (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      void select(selected.value, section)
+    }
+  }
+}
 const editors = computed<Record<string, string | false | undefined>>(() => {
   const row = byKey.value.get(selected.value)?.certificate
   const can = row?.Actions || []
   const rootActive = root.value && !root.value.Issue
-  const clusterActive = cluster.value && !cluster.value.Issue
+  const clusterActive = clusters.value.some((c) => !c.Issue && !c.Archived)
   return {
-    ca: (!root.value || (cluster.value ? clusterActive : rootActive)) && '添加签发者',
+    ca: (!root.value || rootActive) && '添加签发者',
     'new-identity': rootActive && '登记或签发身份',
     'new-pair': rootActive && clusterActive && '签发部署凭据',
+    policy: row && (kind.value === 'identity' || kind.value === 'grant') && '编辑自动续约',
     alias: row && '编辑显示名称',
     renew:
-      can.includes('renew') && (row?.CanIssue ? (kind.value === 'grant' ? '续签授权' : '续签身份') : '导入签发结果'),
-    grant: can.includes('grant') && '签发集群授权',
+      can.includes('renew') && (row?.CanIssue ? (kind.value === 'grant' ? '续签授权' : '续签身份') : '导入已签发证书'),
+    grant:
+      can.includes('grant') &&
+      clusters.value.some((c) => !c.Issue && !summary.value?.Memberships?.some((m) => m.Cluster === c.ID)) &&
+      '签发集群授权',
     change: can.includes('replace') && '修改授权',
     reissue: can.includes('reissue') && '重新核验并签发身份',
     readmit: can.includes('readmit') && '重新授权加入集群'
@@ -262,10 +374,10 @@ watch(
       bundle.value = null
       return
     }
-    if (bundle.value?.peer === id.value) return
+    if (bundle.value?.peer === selected.value) return
     bundle.value = null
-    const row = summary.value
-    if (!row?.Grant) {
+    const row = membership.value
+    if (!row) {
       error.value = '找不到此集群授权。'
       return
     }
@@ -274,22 +386,15 @@ watch(
       active = false
     })
     try {
-      const archive = await readBundle(await request('members/' + row.Peer + '/bundle'), row.Name)
-      if (active) bundle.value = { ...archive, peer: row.Peer }
+      const archive = await readBundle(await request(inCluster('members/' + id.value + '/bundle')), row.Grant.Name)
+      if (active) bundle.value = { ...archive, peer: selected.value }
     } catch (e) {
-      if (active) error.value = String(e)
+      if (active) error.value = operationError(e)
     }
   },
   { immediate: true }
 )
 
-async function resumeIssuance() {
-  const restored = await act(async () => {
-    await request('workspace/resume-issuance', {})
-    return sync()
-  })
-  if (restored) await select('ca/root')
-}
 async function saveCA(data: IssuerInput) {
   const saved = await act(async () => {
     await request('issuers', data)
@@ -297,12 +402,12 @@ async function saveCA(data: IssuerInput) {
   })
   if (saved) returnTo('ca/' + data.ID, 'overview')
 }
-async function saveLeaf(data: MemberInput) {
+async function saveLeaf(data: MemberInput, cluster: string) {
   if (action.value === 'change') return review(data)
   const fresh = creating.value,
     scope = formKind.value
   const result = await act(async () => {
-    const response = await request(fresh ? 'members' : 'members/' + id.value + '/' + scope, data)
+    const response = await request(inCluster(fresh ? 'members' : 'members/' + id.value + '/' + scope, cluster), data)
     const peer = response.headers.get('X-Nebula-Peer')!
     const archive =
       response.status === 204 ? null : await readBundle(response, data.Name || member.value?.Name || 'deployment')
@@ -311,10 +416,10 @@ async function saveLeaf(data: MemberInput) {
   if (!result) return
   const { peer, archive } = result
   const identity = scope === 'identity' || scope === 'reissue'
-  const key = (identity ? 'identity/' : 'grant/') + peer
+  const key = targetKey({ Kind: identity ? 'identity' : 'grant', ID: peer, Cluster: cluster })
   if (archive) {
     await router.replace(certificatePage(key))
-    bundle.value = { ...archive, peer }
+    bundle.value = { ...archive, peer: key }
     await router.push(certificatePage(key, 'overview', 'preview'))
     await act(sync)
   } else {
@@ -335,11 +440,11 @@ async function saveLeaf(data: MemberInput) {
       operation + '，有效至 ' + date(inventory.value.Members.find((m) => m.Peer === peer)?.Identity.Expires) + '。'
   }
   if (scope === 'readmit') notice.value = '新集群授权已签发。'
-  if (!fresh && scope === 'grant') notice.value = '授权已签发，原路径更新同权凭据后可重载。'
+  if (!fresh && scope === 'grant') notice.value = '授权已签发，原路径更新证书后可重载。'
 }
 async function saveAlias() {
   const saved = await act(async () => {
-    await request('alias/' + selected.value, { Name: alias.value }, 'PUT')
+    await request(inCluster('alias/' + kind.value + '/' + id.value), { Name: alias.value }, 'PUT')
     return sync()
   })
   if (saved) returnTo()
@@ -347,7 +452,7 @@ async function saveAlias() {
 function saveDeployment() {
   if (!deployment.value || deployment.value.invalid || !current.value?.Actions?.includes('edit-deployment')) return
   void act(async () => {
-    await request('members/' + id.value + '/deployment', deployment.value!.values(), 'PUT')
+    await request(inCluster('members/' + id.value + '/deployment'), deployment.value!.values(), 'PUT')
     await sync()
     notice.value = '部署配置已保存。重新导出并安装后重启服务。'
   })
@@ -361,7 +466,7 @@ const decisionTitle = computed(
     })[kind.value] || '确认'
 )
 async function review(change?: MemberInput) {
-  const target = { Kind: kind.value, ID: id.value },
+  const target = { Kind: kind.value, ID: id.value, Cluster: selectedCluster.value || undefined },
     label = change ? '确认授权变更' : decisionTitle.value
   const show = (w: Decision) =>
     dialog.warning({
@@ -383,7 +488,7 @@ async function review(change?: MemberInput) {
           notice.value = !result.Completed
             ? '待外部签发者更新名单。'
             : change
-              ? '授权已更新。安装部署包后，主地址、部署配置或 CRL 来源变更需重启；同址同配置可重载。'
+              ? '授权已更新。请安装新部署包。变更地址、签发者或部署设置时重启节点，仅换证时可重载。'
               : '变更已保存。'
           return true
         })
@@ -400,9 +505,14 @@ function revoke(v: Leaf) {
     negativeText: '取消',
     onPositiveClick: () =>
       act(async () => {
-        await request('history/' + selected.value + '/' + v.Serial + '?issuer=' + encodeURIComponent(v.Issuer), {})
+        await request(
+          inCluster(
+            'history/' + kind.value + '/' + id.value + '/' + v.Serial + '?issuer=' + encodeURIComponent(v.Issuer)
+          ),
+          {}
+        )
         await sync()
-        notice.value = '完整 CRL 已保存。'
+        notice.value = '吊销清单已更新。'
       })
   })
 }
@@ -411,16 +521,23 @@ function canSign(issuer: string) {
 }
 </script>
 <template>
-  <div v-if="!showEditor && (error || notice)" class="workspace-status">
-    <NAlert v-if="error" type="error" role="alert">{{ error }}</NAlert>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-  </div>
-  <header>
+  <header class="workspace-bar">
     <div class="workspace-heading">
       <h1>证书</h1>
-      <span v-if="cluster" class="context">集群 · {{ cluster.Network }}</span>
+      <NSelect
+        v-if="clusters.length"
+        class="cluster-filter"
+        aria-label="集群筛选"
+        :value="clusterFilter"
+        :options="[{ label: '全部集群', value: '' }, ...clusters.map((c) => ({ label: c.Name, value: c.ID }))]"
+        @update:value="(filter) => router.push(certificatePage(filter ? 'ca/' + filter : '', 'overview', '', filter))"
+      />
     </div>
     <div v-if="action !== 'preview'" class="actions">
+      <NButton secondary :disabled="busy" @click="openService()">
+        <template #icon><Settings /></template>
+        证书服务
+      </NButton>
       <NButton v-if="editors.ca" secondary :disabled="busy" @click="openPanel('ca')">添加签发者</NButton>
       <NDropdown
         v-if="editors['new-identity']"
@@ -435,27 +552,41 @@ function canSign(issuer: string) {
         ]"
         @select="openPanel"
       >
-        <NButton type="primary" :disabled="busy">添加证书</NButton>
+        <NButton type="primary" icon-placement="right" :disabled="busy">
+          添加证书
+          <template #icon><ChevronDown /></template>
+        </NButton>
       </NDropdown>
     </div>
   </header>
-  <NAlert v-if="root?.Archived" type="warning" title="工作目录已归档">
-    可恢复随工作目录归档的签发者。已单独退役的 CA 和归档成员保留原状态。
-    <NButton :disabled="busy" @click="resumeIssuance">恢复工作目录签发</NButton>
-  </NAlert>
+  <div v-if="!showEditor && (error || notice)" class="workspace-status">
+    <NAlert v-if="error" type="error" role="alert">{{ error }}</NAlert>
+    <NAlert v-if="notice" type="success" closable @close="notice = ''">
+      <span role="status">{{ notice }}</span>
+    </NAlert>
+  </div>
   <template v-if="action === 'preview'">
     <BundlePreview v-if="bundle" :bundle="bundle" @close="returnTo()" />
-    <div v-else class="card form">
-      <p v-if="!error" role="status">正在读取部署包…</p>
+    <div v-else class="card preview-pending selection-state form">
+      <NSpin v-if="!error" role="status" aria-label="正在读取部署包" />
       <NButton secondary @click="returnTo()">关闭预览</NButton>
     </div>
   </template>
   <section v-else-if="!rows.length" class="card empty-workspace">
-    <NEmpty description="尚无签发者" />
+    <NEmpty description="尚无签发者">
+      <template #extra><NButton type="primary" @click="openPanel('ca')">创建或导入根 CA</NButton></template>
+    </NEmpty>
   </section>
-  <div v-else class="workbench" :class="{ chosen: !!current }">
-    <section class="card picker">
-      <NInput placeholder="名称、IP、指纹或序列号" clearable v-model:value="query" />
+  <div v-else class="workbench" :class="{ chosen: !!selected }">
+    <section class="card picker" aria-label="证书目录">
+      <NInput
+        placeholder="名称、IP、指纹或序列号"
+        clearable
+        v-model:value="query"
+        :input-props="{ 'aria-label': '搜索证书' }"
+      >
+        <template #prefix><Search :size="16" aria-hidden="true" /></template>
+      </NInput>
       <div class="filters">
         <NSelect
           aria-label="证书类型"
@@ -469,7 +600,7 @@ function canSign(issuer: string) {
           aria-label="证书状态"
           v-model:value="statusFilter"
           :options="[
-            { value: 'current', label: '活动目录' },
+            { value: 'current', label: '未归档' },
             { value: 'all', label: '全部状态' },
             ...['archived', 'revoked', 'expiring', 'expired', 'pending'].map((value) => ({
               value,
@@ -478,33 +609,39 @@ function canSign(issuer: string) {
           ]"
         />
       </div>
-      <NTree
-        v-if="tree.length"
-        :key="[query, roleFilter, statusFilter].join('/')"
-        ellipsis
-        virtual-scroll
-        :data="tree"
-        :selected-keys="[selected]"
-        :render-label="renderLabel"
-        :node-props="
-          ({ option }) => ({
-            role: 'treeitem',
-            'aria-label': option.label + ' ' + labels[option.role as string] + ' ' + option.detail
-          })
-        "
-        default-expand-all
-        block-line
-        :cancelable="false"
-        @update:selected-keys="(k) => k.length && select(String(k[0]))"
-      />
+      <div v-if="tree.length" class="certificate-tree" role="tree" aria-label="证书树">
+        <NTree
+          :key="[query, roleFilter, statusFilter].join('/')"
+          ellipsis
+          virtual-scroll
+          :data="tree"
+          :selected-keys="[selected]"
+          :render-label="renderLabel"
+          :node-props="
+            ({ option }) => ({
+              role: 'treeitem',
+              'aria-label': option.label + ' ' + labels[option.role as string] + ' ' + option.detail,
+              'aria-selected': option.key === selected
+            })
+          "
+          default-expand-all
+          block-line
+          :cancelable="false"
+          @update:selected-keys="(k) => k.length && select(String(k[0]))"
+        />
+      </div>
       <NEmpty v-else description="没有匹配的证书" />
     </section>
     <section v-if="current" :key="selected" class="card detail">
-      <NButton class="back-tree" text @click="select('')">返回证书树</NButton>
+      <NButton class="back-tree" text type="primary" @click="select('')">
+        <template #icon><ArrowLeft /></template>
+        返回证书树
+      </NButton>
       <div class="card-title">
         <h2>
           <span>{{ current.Name }}</span>
-          <NTag size="small">{{ labels[current.Role] }}</NTag>
+          <NTag size="small" :bordered="false">{{ labels[current.Role] }}</NTag>
+          <NTag v-if="kind === 'grant' && cluster" size="small" :bordered="false">{{ cluster.Name }}</NTag>
           <NTag v-if="current.State !== 'active'" size="small" :type="current.RevokedBy ? 'error' : 'warning'">
             {{ labels[current.State] }}
           </NTag>
@@ -526,7 +663,11 @@ function canSign(issuer: string) {
           <NButton v-if="editors.grant" type="primary" @click="openPanel('grant')">
             {{ editors.grant }}
           </NButton>
-          <NButton v-if="kind === 'grant' && member && !member.ExportIssue" secondary @click="openPanel('preview')">
+          <NButton
+            v-if="kind === 'grant' && member?.Grant && !member.ExportIssue"
+            secondary
+            @click="router.push(certificatePage(selected, 'overview', 'preview'))"
+          >
             预览部署包
           </NButton>
           <NDropdown
@@ -543,175 +684,236 @@ function canSign(issuer: string) {
             ]"
             @select="(k) => (k === 'delete' ? review() : openPanel(k))"
           >
-            <NButton secondary>更多</NButton>
+            <NButton secondary icon-placement="right">
+              更多
+              <template #icon><ChevronDown /></template>
+            </NButton>
           </NDropdown>
         </div>
       </div>
-      <p v-if="current.Issue && !current.RevokedBy" class="notice">{{ current.Issue }}</p>
-      <RecordTable
-        v-for="w in pendingList"
-        :key="w.Token"
-        label="吊销进度"
-        :columns="['签发者', '状态', '清单或待撤销序列号']"
+
+      <NTabs
+        :value="tab"
+        class="detail-tabs"
+        pane-class="detail-pane"
+        :pane-style="{ padding: 'var(--panel-padding)' }"
+        type="line"
+        show-scroll-button
+        @update:value="(section) => select(selected, section)"
       >
-        <tr v-for="(number, issuer) in w.Signed" :key="issuer">
-          <td>{{ issuer }}</td>
-          <td>已签署</td>
-          <td>CRL #{{ number }}</td>
-        </tr>
-        <tr v-for="(serials, issuer) in w.External" :key="issuer">
-          <td>{{ issuer }}</td>
-          <td>待外部名单</td>
-          <td><ValueList :values="serials" /></td>
-        </tr>
-      </RecordTable>
-      <NTabs :value="tab" type="line" @update:value="(section) => select(selected, section)">
-        <NTabPane name="overview" tab="概览">
-          <div class="section-heading">
-            <h3>证书信息</h3>
-            <NButton
-              v-if="ca"
-              text
-              type="primary"
-              size="small"
-              @click="
-                act(async () =>
-                  saveFile(await (await request('issuers/' + ca!.ID + '/ca.pem')).blob(), ca!.ID + '.pem')
-                )
-              "
-            >
-              导出公共证书
-            </NButton>
-            <NButton
-              v-if="kind === 'identity' && member"
-              text
-              type="primary"
-              size="small"
-              @click="
-                act(async () =>
-                  saveFile(
-                    await (
-                      await request('history/identity/' + id + '/' + member!.Identity.Serial + '?issuer=root')
-                    ).blob(),
-                    'node.pem'
-                  )
-                )
-              "
-            >
-              导出身份 PEM
-            </NButton>
-            <NButton
-              v-if="kind === 'grant' && editors.renew"
-              text
-              type="primary"
-              size="small"
-              @click="
-                act(async () => saveFile(await (await request('members/' + id + '/grant.pem')).blob(), 'grant.pem'))
-              "
-            >
-              导出授权 PEM
-            </NButton>
-          </div>
-          <dl>
-            <template v-if="current.RevokedBy">
-              <dt>撤权签发者</dt>
-              <dd>{{ current.RevokedBy }}</dd>
-              <dt>当前撤权清单</dt>
-              <dd>#{{ current.RevokedCRL }}</dd>
-              <dt>被撤销的序列号</dt>
-              <dd>
-                <code>{{ current.RevokedSerial }}</code>
-              </dd>
-            </template>
-            <dt>签名主题</dt>
-            <dd>{{ current.Subject }}</dd>
-            <dt>直属签发者</dt>
-            <dd>{{ ca ? ca.Parent || '自签根' : kind === 'identity' ? 'root' : member?.Issuer }}</dd>
-            <dt>有效至</dt>
-            <dd>{{ date(current.Expires) }}</dd>
-            <dt>序列号</dt>
-            <dd class="serial">{{ current.Serial }}</dd>
-            <dt>DER SHA-256</dt>
-            <dd class="copy-field">
-              <code>{{ current.Fingerprint }}</code>
-              <NButton text @click="act(() => clipboard.writeText(current!.Fingerprint))">复制</NButton>
-            </dd>
-            <template v-if="ca">
-              <dt>签发方式</dt>
-              <dd>{{ ca.CanIssue ? '本机签发' : '外部签发' }}</dd>
-              <template v-if="ca.Parent">
-                <dt>成员网段</dt>
-                <dd><ValueList :values="ca.Prefixes" /></dd>
-                <dt>可委派的路由网段</dt>
-                <dd><ValueList :values="ca.Routes" /></dd>
-                <dt>任播池</dt>
-                <dd><ValueList :values="ca.Pools" /></dd>
-                <template v-if="ca.ID !== 'cluster'">
-                  <dt>上级委派范围</dt>
-                  <dd><ValueList :values="inventory.Issuers.find((i) => i.ID === ca?.Parent)?.Routes" /></dd>
-                </template>
-              </template>
-              <dt>本地 CRL</dt>
-              <dd>#{{ ca.Number }}</dd>
-              <dt>名单下次更新</dt>
-              <dd>{{ date(ca.NextUpdate) }}</dd>
-            </template>
-            <template v-if="member">
-              <dt>PeerID</dt>
-              <dd class="copy-field">
-                <code>{{ member.Peer }}</code>
+        <NTabPane name="overview" tab="概览" :tab-props="tabButton('overview')">
+          <NAlert v-if="current.Issue && !current.RevokedBy" type="warning">{{ operationError(current.Issue) }}</NAlert>
+          <RecordTable
+            v-for="w in pendingList"
+            :key="w.Token"
+            label="吊销进度"
+            :columns="['签发者', '状态', '清单或待撤销序列号']"
+          >
+            <tr v-for="(number, issuer) in w.Signed" :key="issuer">
+              <td>{{ issuer }}</td>
+              <td>已签署</td>
+              <td>清单 #{{ number }}</td>
+            </tr>
+            <tr v-for="(serials, issuer) in w.External" :key="issuer">
+              <td>{{ issuer }}</td>
+              <td>待外部名单</td>
+              <td><ValueList :values="serials" /></td>
+            </tr>
+          </RecordTable>
+          <div class="overview">
+            <section class="record-section">
+              <div class="section-heading">
+                <h3>证书信息</h3>
                 <NButton
-                  v-if="kind === 'identity'"
-                  text
-                  @click="
-                    act(async () => {
-                      await clipboard.writeText('revocation:\n  deny_peers:\n    - ' + member!.Peer)
-                      notice = '已复制本地拒绝配置。'
-                    })
-                  "
-                >
-                  复制拒绝配置
-                </NButton>
-              </dd>
-              <template v-if="kind === 'grant'">
-                <dt>IPv4 主地址</dt>
-                <dd>
-                  <code>{{ member.Addresses.ipv4 }}</code>
-                </dd>
-                <dt>IPv6 主地址</dt>
-                <dd>
-                  <code>{{ member.Addresses.ipv6 }}</code>
-                </dd>
-                <dt>授权路由网段</dt>
-                <dd><ValueList :values="member.Routes" /></dd>
-                <dt>证书允许任播</dt>
-                <dd><ValueList :values="member.VIPs" /></dd>
-              </template>
-              <dt>同钥证书</dt>
-              <dd>
-                <NButton
-                  v-if="member.Grant || kind === 'grant'"
+                  v-if="ca"
                   text
                   type="primary"
-                  @click="select((kind === 'grant' ? 'identity/' : 'grant/') + id)"
+                  size="small"
+                  @click="
+                    act(async () =>
+                      saveFile(await (await request('issuers/' + ca!.ID + '/ca.pem')).blob(), ca!.ID + '.pem')
+                    )
+                  "
                 >
-                  {{ kind === 'grant' ? '查看节点身份' : '查看集群授权' }}
+                  导出公共证书
                 </NButton>
-                <span v-else>尚未签发授权</span>
-              </dd>
-            </template>
-          </dl>
-          <p v-if="kind === 'grant' && member?.ExportIssue" class="notice">部署包不可导出：{{ deploymentIssue }}</p>
+                <NButton
+                  v-if="kind === 'identity' && member"
+                  text
+                  type="primary"
+                  size="small"
+                  @click="
+                    act(async () =>
+                      saveFile(
+                        await (
+                          await request('history/identity/' + id + '/' + member!.Identity.Serial + '?issuer=root')
+                        ).blob(),
+                        'node.pem'
+                      )
+                    )
+                  "
+                >
+                  导出身份证书
+                </NButton>
+                <NButton
+                  v-if="kind === 'grant' && editors.renew"
+                  text
+                  type="primary"
+                  size="small"
+                  @click="
+                    act(async () =>
+                      saveFile(await (await request(inCluster('members/' + id + '/grant.pem'))).blob(), 'grant.pem')
+                    )
+                  "
+                >
+                  导出集群授权
+                </NButton>
+              </div>
+              <dl>
+                <template v-if="current.RevokedBy">
+                  <dt>吊销方</dt>
+                  <dd>{{ current.RevokedBy }}</dd>
+                  <dt>吊销清单编号</dt>
+                  <dd>#{{ current.RevokedCRL }}</dd>
+                  <dt>被吊销的证书序列号</dt>
+                  <dd>
+                    <code>{{ current.RevokedSerial }}</code>
+                  </dd>
+                </template>
+                <dt>证书主题</dt>
+                <dd>{{ current.Subject }}</dd>
+                <dt>直属签发者</dt>
+                <dd>{{ ca ? ca.Parent || '自签根' : kind === 'identity' ? 'root' : member?.Issuer }}</dd>
+                <dt>有效至</dt>
+                <dd>{{ date(current.Expires) }}</dd>
+                <dt>序列号</dt>
+                <dd class="serial">{{ current.Serial }}</dd>
+                <dt>证书指纹（SHA-256）</dt>
+                <dd class="copy-field">
+                  <code>{{ current.Fingerprint }}</code>
+                  <NButton text @click="act(() => clipboard.writeText(current!.Fingerprint))">复制</NButton>
+                </dd>
+              </dl>
+            </section>
+            <section v-if="ca" class="record-section">
+              <h3>签发与吊销</h3>
+              <dl>
+                <dt>签发方式</dt>
+                <dd class="copy-field">
+                  {{ ca.KeyState === 'external' ? '外部签发' : ca.KeyState === 'locked' ? '私钥待解锁' : '本机可签发' }}
+                  <NButton
+                    v-if="ca.KeyState === 'locked'"
+                    text
+                    type="primary"
+                    @click="
+                      act(async () => {
+                        await unlockIssuer(ca!.ID)
+                        await sync()
+                      })
+                    "
+                  >
+                    解锁私钥
+                  </NButton>
+                </dd>
+                <dt>节点访问地址</dt>
+                <dd class="copy-field">
+                  <code>{{ ca.ServiceURL || '未配置' }}</code>
+                  <small>
+                    {{
+                      ca.CanIssue
+                        ? '来自工作目录'
+                        : ca.ExternalService
+                          ? '外部服务'
+                          : ca.ServiceURL
+                            ? '继承上级 CA'
+                            : '离线'
+                    }}
+                  </small>
+                  <NButton text type="primary" @click="openService(ca)">设置地址</NButton>
+                </dd>
+                <template v-if="ca.Parent">
+                  <dt>成员网段</dt>
+                  <dd><ValueList :values="ca.Prefixes" /></dd>
+                  <dt>可授权的下游网段</dt>
+                  <dd><ValueList :values="ca.Routes" /></dd>
+                  <dt>任播池</dt>
+                  <dd><ValueList :values="ca.Pools" /></dd>
+                  <template v-if="ca.Role !== 'cluster'">
+                    <dt>上级允许的路由范围</dt>
+                    <dd><ValueList :values="inventory.Issuers.find((i) => i.ID === ca?.Parent)?.Routes" /></dd>
+                  </template>
+                </template>
+                <dt>吊销清单编号</dt>
+                <dd>#{{ ca.Number }}</dd>
+                <dt>清单有效至</dt>
+                <dd>{{ date(ca.NextUpdate) }}</dd>
+              </dl>
+            </section>
+            <section v-if="member" class="record-section">
+              <h3>{{ kind === 'grant' ? '集群权限' : '节点信息' }}</h3>
+              <dl>
+                <MemberRenewal area="overview" :member="member" :role="kind" @edit="openPanel('policy')" />
+                <dt>节点 ID</dt>
+                <dd class="copy-field">
+                  <code>{{ member.Peer }}</code>
+                  <NButton
+                    v-if="kind === 'identity'"
+                    text
+                    @click="
+                      act(async () => {
+                        await clipboard.writeText('revocation:\n  deny_peers:\n    - ' + member!.Peer)
+                        notice = '已复制本地拒绝规则。'
+                      })
+                    "
+                  >
+                    复制本地拒绝规则
+                  </NButton>
+                </dd>
+                <template v-if="kind === 'grant'">
+                  <dt>IPv4 主地址</dt>
+                  <dd>
+                    <code>{{ member.Addresses?.ipv4 }}</code>
+                  </dd>
+                  <dt>IPv6 主地址</dt>
+                  <dd>
+                    <code>{{ member.Addresses?.ipv6 }}</code>
+                  </dd>
+                  <dt>允许节点发布的网段</dt>
+                  <dd><ValueList :values="member.Routes" /></dd>
+                  <dt>允许节点使用的任播地址</dt>
+                  <dd><ValueList :values="member.VIPs" /></dd>
+                </template>
+                <template v-if="kind === 'grant'">
+                  <dt>节点身份</dt>
+                  <dd><NButton text type="primary" @click="select('identity/' + id)">查看节点身份</NButton></dd>
+                </template>
+              </dl>
+            </section>
+          </div>
+          <section v-if="kind === 'identity' && member?.Memberships?.length" class="record-section">
+            <h3>集群成员资格</h3>
+            <RecordTable label="集群成员资格" :columns="['集群', 'IPv4 / IPv6', '授权状态']">
+              <tr v-for="m in member.Memberships" :key="m.Cluster">
+                <td>
+                  <NButton
+                    text
+                    type="primary"
+                    class="record-link"
+                    @click="select(targetKey({ Kind: 'grant', ID: id, Cluster: m.Cluster }))"
+                  >
+                    {{ clusters.find((c) => c.ID === m.Cluster)?.Name || m.Cluster }}
+                  </NButton>
+                </td>
+                <td><ValueList :values="[m.Addresses.ipv4, m.Addresses.ipv6]" /></td>
+                <td>{{ labels[m.Grant.State] }}</td>
+              </tr>
+            </RecordTable>
+          </section>
+          <NAlert v-if="kind === 'grant' && member?.ExportIssue" type="warning" title="部署包不可导出">
+            {{ deploymentIssue }}
+          </NAlert>
         </NTabPane>
-        <NTabPane name="renewal" tab="在线续约">
-          <RenewalSettings
-            v-if="ca || member"
-            :ca="ca"
-            :member="member"
-            :role="kind === 'grant' ? 'grant' : 'identity'"
-          />
-        </NTabPane>
-        <NTabPane v-if="ca" name="children" tab="已签发">
+        <NTabPane v-if="ca" name="children" tab="已签发" :tab-props="tabButton('children')">
           <RecordTable
             v-if="children.length"
             label="已签发证书"
@@ -733,11 +935,19 @@ function canSign(issuer: string) {
           </RecordTable>
           <NEmpty v-else description="尚无已签发证书" />
         </NTabPane>
-        <NTabPane v-if="ca?.ID === 'cluster'" name="defaults" tab="部署默认值"><ClusterDefaults :ca="ca" /></NTabPane>
-        <NTabPane v-if="ca" name="crl" tab="吊销清单"><IssuerLists :ca="ca" /></NTabPane>
-        <NTabPane v-if="kind === 'grant' && member" name="deployment" tab="部署配置">
+        <NTabPane v-if="ca?.Role === 'cluster'" name="defaults" tab="部署默认值" :tab-props="tabButton('defaults')">
+          <ClusterDefaults :ca="ca" />
+        </NTabPane>
+        <NTabPane v-if="ca" name="crl" tab="吊销清单" :tab-props="tabButton('crl')"><IssuerLists :ca="ca" /></NTabPane>
+        <NTabPane
+          v-if="kind === 'grant' && member && cluster"
+          name="deployment"
+          tab="部署配置"
+          :tab-props="tabButton('deployment')"
+        >
           <NForm
-            class="form"
+            class="deployment-editor"
+            id="deployment-editor"
             :disabled="busy || !current.Actions?.includes('edit-deployment')"
             @submit.prevent="saveDeployment"
           >
@@ -746,42 +956,34 @@ function canSign(issuer: string) {
                 ref="deployment"
                 :initial="member.Settings"
                 :archived-peers="current.Archived ? member.Settings.StaticPeers || [] : undefined"
-                :coverage="member.ExtraIssuers"
                 :members="inventory.Members"
-                :issuers="inventory.Issuers"
-                :issuer="member.Issuer"
-                :primary-addresses="[member.Addresses.ipv4, member.Addresses.ipv6]"
+                :cluster="cluster"
+                :primary-addresses="[member.Addresses?.ipv4 || '', member.Addresses?.ipv6 || '']"
                 :routes="member.Routes || []"
                 :vips="member.VIPs || []"
               />
             </fieldset>
-            <div v-if="current.Actions?.includes('edit-deployment')" class="form-footer">
-              <NButton type="primary" attr-type="submit" :disabled="busy || deployment?.invalid">保存部署配置</NButton>
-            </div>
           </NForm>
-          <section v-if="member.CRLs?.length" class="record-section">
-            <h3>已保存的吊销名单来源</h3>
-            <RecordTable label="已保存的吊销名单来源" :columns="['签发者', '订阅范围', '访问网络', '下载地址']">
-              <tr v-for="source in member.CRLs" :key="source.ID">
-                <td>
-                  <NButton
-                    text
-                    type="primary"
-                    class="record-link"
-                    :aria-label="'查看 ' + source.ID + ' 的吊销清单'"
-                    @click="select('ca/' + source.ID, 'crl')"
-                  >
-                    {{ source.ID }}
-                  </NButton>
-                </td>
-                <td>{{ source.OnPath ? '本节点签发链' : '额外订阅' }}</td>
-                <td>{{ source.URL ? (source.Via === 'mesh' ? '集群网络' : '宿主网络') : '—' }}</td>
-                <td>{{ source.URL || '待配置' }}</td>
-              </tr>
-            </RecordTable>
-          </section>
+          <MemberRenewal
+            area="deployment"
+            :member="member"
+            :role="kind"
+            @issuer="(id) => select('ca/' + id, 'crl')"
+            @address="openService"
+          />
+          <div v-if="current.Actions?.includes('edit-deployment')" class="form-footer deployment-footer">
+            <NButton
+              type="primary"
+              attr-type="submit"
+              form="deployment-editor"
+              :loading="busy"
+              :disabled="busy || deployment?.invalid"
+            >
+              保存部署配置
+            </NButton>
+          </div>
         </NTabPane>
-        <NTabPane v-if="member" name="history" tab="签发历史">
+        <NTabPane v-if="member" name="history" tab="签发历史" :tab-props="tabButton('history')">
           <RecordTable
             v-if="history.length"
             label="签发历史"
@@ -805,7 +1007,7 @@ function canSign(issuer: string) {
               </td>
               <td>
                 <template v-if="v.RevokedAt">
-                  当前 CRL #{{ v.CRL }}
+                  吊销清单 #{{ v.CRL }}
                   <time class="cell-line" :datetime="v.RevokedAt">{{ date(v.RevokedAt) }}</time>
                 </template>
                 <span v-else>—</span>
@@ -820,7 +1022,16 @@ function canSign(issuer: string) {
                         saveFile(
                           await (
                             await request(
-                              'history/' + selected + '/' + v.Serial + '?issuer=' + encodeURIComponent(v.Issuer)
+                              inCluster(
+                                'history/' +
+                                  kind +
+                                  '/' +
+                                  id +
+                                  '/' +
+                                  v.Serial +
+                                  '?issuer=' +
+                                  encodeURIComponent(v.Issuer)
+                              )
                             )
                           ).blob(),
                           'certificate.pem'
@@ -828,13 +1039,13 @@ function canSign(issuer: string) {
                       )
                     "
                   >
-                    导出 PEM
+                    导出证书
                   </NButton>
                   <NButton v-if="!v.RevokedAt && canSign(v.Issuer)" text size="small" type="error" @click="revoke(v)">
                     吊销此版本
                   </NButton>
                   <NButton v-else-if="!v.RevokedAt" text size="small" @click="select('ca/' + v.Issuer, 'crl')">
-                    导入外部 CRL
+                    导入外部清单
                   </NButton>
                 </div>
               </td>
@@ -844,7 +1055,14 @@ function canSign(issuer: string) {
         </NTabPane>
       </NTabs>
     </section>
-    <NEmpty v-else class="choose" :description="selected && !byKey.has(selected) ? '找不到此证书' : '选择证书'" />
+    <section v-else class="card selection-state">
+      <NSpin v-if="loadingMember" role="status" aria-label="正在读取证书" />
+      <NEmpty v-else :description="!selected ? '选择证书' : byKey.has(selected) ? '无法读取证书' : '找不到此证书'">
+        <template v-if="selected" #extra>
+          <NButton text type="primary" @click="select('')">返回证书树</NButton>
+        </template>
+      </NEmpty>
+    </section>
   </div>
   <NModal
     :show="showEditor"
@@ -871,6 +1089,7 @@ function canSign(issuer: string) {
       v-if="action === 'ca'"
       :issuers="inventory.Issuers"
       :busy="busy"
+      :initial-parent="ca?.Cluster && !ca.Issue ? ca.ID : undefined"
       @submit="saveCA"
       @cancel="returnTo()"
     />
@@ -885,17 +1104,41 @@ function canSign(issuer: string) {
         <NButton type="primary" attr-type="submit" :loading="busy">保存名称</NButton>
       </div>
     </NForm>
+    <MemberRenewal
+      v-else-if="action === 'policy' && member"
+      :key="selected"
+      area="editor"
+      :cluster="selectedCluster"
+      :member="member"
+      :role="kind"
+      @address="openService"
+      @cancel="returnTo()"
+      @saved="
+        (message) => {
+          returnTo()
+          notice = message
+        }
+      "
+    />
     <MemberForm
       v-else-if="showEditor"
       :key="selected + '/' + action"
       :kind="formKind"
       :members="inventory.Members"
       :member="creating ? undefined : member"
-      :initial-issuer="ca && !ca.Issue && ca.ID !== 'root' ? ca.ID : undefined"
+      :initial-cluster="cluster?.ID"
+      :initial-issuer="ca && !ca.Issue && ca.Cluster ? ca.ID : undefined"
       :issuers="inventory.Issuers"
       :busy="busy"
+      @address="openService"
       @submit="saveLeaf"
       @cancel="returnTo()"
     />
   </NModal>
+  <SigningService
+    v-if="serviceTarget === 'workspace' || externalService"
+    :key="String(serviceTarget)"
+    :external="externalService"
+    @close="closeService"
+  />
 </template>

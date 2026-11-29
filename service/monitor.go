@@ -1,20 +1,17 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"net"
 	"sync"
 	"time"
 
 	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/nebulagvisor"
 	"gopkg.d7z.net/nebula/service/localapi"
 )
 
-func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebulagvisor.Network, r *revocations, requests <-chan managementRequest) error {
+func (c *config) monitor(ctx context.Context, node *nebula.Node, r *revocations, requests <-chan managementRequest) error {
 	type crlResult struct {
 		source *crlSource
 		data   []byte
@@ -23,14 +20,6 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebula
 	crls := make(chan crlResult)
 	host := pkihttp.NewClient(c.hostDialer().DialContext)
 	defer host.CloseIdleConnections()
-	dialMesh := c.host.DialMesh
-	if network != nil {
-		dialMesh = network.DialContext
-	} else if c.Interface.Mode == "tun" {
-		dialMesh = (&net.Dialer{Control: socketControl(0, cmp.Or(c.Interface.Name, "nebula0"))}).DialContext
-	}
-	mesh := pkihttp.NewClient(dialMesh)
-	defer mesh.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -42,14 +31,10 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebula
 				inflight++
 				continue
 			}
-			client := host
-			if s.Via == "mesh" {
-				client = mesh
-			}
 			started++
 			s.pending = true
 			wg.Go(func() {
-				data, err := pkihttp.FetchCRL(ctx, client, s.URL)
+				data, err := pkihttp.FetchCRL(ctx, host, s.URL)
 				select {
 				case crls <- crlResult{s, data, err}:
 				case <-ctx.Done():
@@ -69,8 +54,8 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebula
 	var jobs []*renewalJob
 	auth := &c.opts.Auth
 	for _, j := range []*renewalJob{
-		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Identity}, base: c.Renewal.Identity, path: c.PKI.Cert, domain: auth.RootCA.Raw},
-		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Grant}, base: c.Renewal.Grant, path: c.PKI.Grant, domain: auth.ClusterCA.Raw},
+		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Identity}, base: r.renewal[pkihttp.Identity], path: c.PKI.Cert, domain: auth.RootCA.Raw},
+		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Grant}, base: r.renewal[pkihttp.Grant], path: c.PKI.Grant, domain: auth.ClusterCA.Raw},
 	} {
 		if j.base != "" {
 			j.schedule(auth.Certificates)

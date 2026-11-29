@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -69,6 +70,12 @@ func TestIssuerListenerTLS(t *testing.T) {
 		require.NoError(t, res.Body.Close())
 		require.Equal(t, status, res.StatusCode, label)
 	}
+	res, err := client.Get(endpoints["Nebula admin"] + "/api/listener")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	var listener string
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&listener))
+	require.Equal(t, endpoints["Nebula issuer"], listener)
 }
 
 func TestIssuerOnlyStartupUnlock(t *testing.T) {

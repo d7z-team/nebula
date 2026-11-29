@@ -3,26 +3,22 @@ import { NButton, NCheckbox, NForm, NFormItem, NInput, NRadioButton, NRadioGroup
 import { computed, reactive, ref, watch } from 'vue'
 import ExpiryField from './ExpiryField.vue'
 import CredentialFile from './CredentialFile.vue'
-import { nameIssue, options } from '../forms'
+import { fingerprintIssue, nameIssue } from '../forms'
 import NetworkList from './NetworkList.vue'
 import { networkErrors } from '../network-fields'
 
 import type { Issuer, IssuerInput } from '../api'
-const props = defineProps<{ issuers: Issuer[]; busy: boolean }>()
+const props = defineProps<{ issuers: Issuer[]; busy: boolean; initialParent?: string }>()
 const emit = defineEmits<{ submit: [data: IssuerInput]; cancel: [] }>()
-const role = computed(() =>
-  !props.issuers.some((i) => i.ID === 'root')
-    ? 'root'
-    : !props.issuers.some((i) => i.ID === 'cluster')
-      ? 'cluster'
-      : 'site'
+const role = ref<'root' | 'cluster' | 'site'>(props.initialParent ? 'site' : props.issuers.length ? 'cluster' : 'root')
+const parentOptions = computed(() =>
+  props.issuers.filter((i) => i.Role !== 'root' && !i.Archived && !i.Issue).map((i) => ({ value: i.ID, label: i.Name }))
 )
 const importing = ref(false),
   expiry = ref<string | null>()
 const form = reactive({
   ID: '',
-  Parent: 'cluster',
-  Network: '',
+  Parent: props.initialParent || '',
   IPv4: '',
   IPv6: '',
   prefixes: [] as string[],
@@ -40,7 +36,7 @@ const parent = computed(() => props.issuers.find((c) => c.ID === (role.value ===
 watch(
   parent,
   (p) => {
-    if (p && !p.CanIssue) importing.value = true
+    importing.value = !!p && !p.CanIssue
   },
   { immediate: true }
 )
@@ -52,6 +48,7 @@ watch(
   { immediate: true }
 )
 watch(role, () => {
+  form.Parent = role.value === 'site' ? props.initialParent || parentOptions.value[0]?.value || '' : ''
   form.ID = ''
   form.Certificate = ''
   form.Key = ''
@@ -71,18 +68,18 @@ const errors = computed(() => {
       hasKey.value && !encryptedImport.value && form.password && form.confirm && form.password !== form.confirm
         ? '两次输入的口令不同。'
         : '',
+    fingerprint: importing.value && role.value === 'root' && !form.Key ? fingerprintIssue(form.Fingerprint) : '',
     id:
-      site && form.ID
+      role.value !== 'root' && form.ID
         ? nameIssue(form.ID) ||
           (['.', '..'].includes(form.ID) || props.issuers.some((i) => i.ID === form.ID) ? '此标识已使用或不可用。' : '')
         : '',
-    name: scope && cluster ? nameIssue(form.Network) : '',
     IPv4: scope && cluster && form.IPv4 ? networkErrors([form.IPv4], 'prefix', { family: 'ipv4' })[0] : '',
     IPv6: scope && cluster && form.IPv6 ? networkErrors([form.IPv6], 'prefix', { family: 'ipv6' })[0] : '',
     prefixes: scope && site ? networkErrors(form.prefixes, 'prefix', { within: parent.value?.Prefixes || [] }) : [],
     families:
       scope && site && ![true, false].every((v6) => form.prefixes.some((p) => p.includes(':') === v6 && p.trim()))
-        ? '站点需要同时委派 IPv4 和 IPv6 网段。'
+        ? '请同时填写站点的 IPv4 和 IPv6 网段。'
         : '',
     routes: scope
       ? networkErrors(form.routes, 'prefix', { within: site ? parent.value?.Routes || [] : undefined })
@@ -93,7 +90,7 @@ const errors = computed(() => {
 const invalid = computed(() => Object.values(errors.value).flat().some(Boolean))
 function submit() {
   if (invalid.value) return
-  const id = role.value === 'site' ? form.ID.trim() : role.value
+  const id = role.value === 'root' ? 'root' : form.ID.trim()
   const parent = role.value === 'site' ? form.Parent : role.value === 'cluster' ? 'root' : ''
   const data: IssuerInput = {
     ID: id,
@@ -111,7 +108,7 @@ function submit() {
     })
   else if (role.value !== 'root')
     Object.assign(data, {
-      Network: form.Network.trim(),
+      Network: role.value === 'cluster' ? id : undefined,
       Prefixes: (role.value === 'cluster' ? [form.IPv4, form.IPv6] : form.prefixes).map((p) => p.trim()),
       Routes: form.routes.map((r) => r.trim()),
       Pools: form.pools.map((p) => p.trim())
@@ -131,46 +128,49 @@ function submit() {
           <NRadioButton value="generate" :disabled="parent && !parent.CanIssue">创建</NRadioButton>
           <NRadioButton value="import">导入</NRadioButton>
         </NRadioGroup>
-        <NTag size="small">{{ { root: '根 CA', cluster: '集群 CA', site: '站点 CA' }[role] }}</NTag>
+        <NTag v-if="role === 'root'" size="small">根 CA</NTag>
+        <NRadioGroup v-else v-model:value="role" aria-label="签发者类型">
+          <NRadioButton value="cluster">集群 CA</NRadioButton>
+          <NRadioButton value="site" :disabled="!parentOptions.length">站点 CA</NRadioButton>
+        </NRadioGroup>
       </div>
-      <div v-if="role === 'site'" class="grid">
+      <div v-if="role !== 'root'" class="grid">
         <NFormItem
-          label="站点标识"
+          :label="role === 'cluster' ? '集群标识' : '站点标识'"
           :feedback="errors.id"
           :show-feedback="!!errors.id"
           :validation-status="errors.id ? 'error' : undefined"
         >
-          <NInput v-model:value="form.ID" :input-props="{ required: true }" placeholder="beijing" />
-        </NFormItem>
-        <label>
-          上级签发者
-          <NSelect
-            v-model:value="form.Parent"
-            :options="options(issuers.filter((i) => i.ID !== 'root' && !i.Archived && !i.Issue).map((i) => i.ID))"
+          <NInput
+            v-model:value="form.ID"
+            :input-props="{ required: true, 'aria-label': role === 'cluster' ? '集群标识' : '站点标识' }"
+            placeholder="beijing"
           />
-        </label>
+        </NFormItem>
+        <NFormItem v-if="role === 'site'" label="上级签发者" :show-feedback="false">
+          <NSelect aria-label="上级签发者" v-model:value="form.Parent" :options="parentOptions" />
+        </NFormItem>
       </div>
       <template v-if="importing">
-        <p>持有签发私钥时可在本机签发；公共 CA 使用外部签名的完整 CRL。</p>
-        <CredentialFile label="CA 证书 · PEM" v-model="form.Certificate" />
-        <CredentialFile label="CA 私钥（可选）· PKCS#8 PEM" v-model="form.Key" />
-        <CredentialFile label="最近完整 CRL · DER 或 PEM" v-model="form.CRL" crl />
-        <label v-if="role === 'root' && !form.Key">
-          独立核对的根证书 DER SHA-256
-          <NInput v-model:value="form.Fingerprint" />
-        </label>
-        <NCheckbox v-if="form.Key" v-model:checked="form.FirstCRL">该签发者从未发布过 CRL</NCheckbox>
+        <CredentialFile label="CA 证书（PEM）" v-model="form.Certificate" />
+        <CredentialFile label="CA 私钥（可选，PKCS#8 PEM）" v-model="form.Key" />
+        <CredentialFile label="最新的完整吊销清单（DER 或 PEM）" v-model="form.CRL" crl />
+        <NFormItem
+          v-if="role === 'root' && !form.Key"
+          label="已核对的根证书指纹（SHA-256）"
+          :feedback="errors.fingerprint || '从可信来源核对根证书指纹后填写。'"
+          :validation-status="errors.fingerprint ? 'error' : undefined"
+        >
+          <NInput
+            v-model:value="form.Fingerprint"
+            placeholder="64 个十六进制字符"
+            :input-props="{ 'aria-label': '已核对的根证书指纹（SHA-256）', spellcheck: false }"
+          />
+        </NFormItem>
+        <NCheckbox v-if="form.Key" v-model:checked="form.FirstCRL">该 CA 从未签发过吊销清单</NCheckbox>
       </template>
       <template v-else-if="role !== 'root'">
         <template v-if="role === 'cluster'">
-          <NFormItem
-            label="集群名称"
-            :feedback="errors.name"
-            :show-feedback="!!errors.name"
-            :validation-status="errors.name ? 'error' : undefined"
-          >
-            <NInput :input-props="{ required: true }" v-model:value="form.Network" placeholder="production" />
-          </NFormItem>
           <div class="grid">
             <NFormItem
               v-for="f in ['IPv4', 'IPv6'] as const"
@@ -198,14 +198,13 @@ function submit() {
           <small v-if="errors.families">{{ errors.families }}</small>
         </template>
         <NetworkList
-          label="可委派的路由网段"
+          label="可授权的下游网段"
           placeholder="192.0.2.0/24"
           v-model="form.routes"
           :errors="errors.routes"
         />
         <NetworkList label="任播地址池" placeholder="198.51.100.0/24" v-model="form.pools" :errors="errors.pools" />
       </template>
-      <p v-else>根 CA 签发节点身份证书和集群 CA。工作目录保存签发私钥，请备份到安全位置。</p>
       <div v-if="hasKey" class="grid">
         <NFormItem :label="encryptedImport ? '私钥口令' : '私钥口令（可选）'" :show-feedback="false">
           <NInput
@@ -252,7 +251,7 @@ function submit() {
           (!importing && expiry === null) ||
           (importing &&
             (!form.Certificate ||
-              (!form.Key && role === 'root' && !/^[a-f0-9]{64}$/i.test(form.Fingerprint)) ||
+              (!form.Key && role === 'root' && !form.Fingerprint.trim()) ||
               (!form.CRL && !(form.Key && form.FirstCRL))))
         "
         attr-type="submit"

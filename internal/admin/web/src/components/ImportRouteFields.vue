@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { NAutoComplete, NFormItem, NInput, NSelect } from 'naive-ui'
-import type { MemberSummary } from '../api'
+import type { Membership } from '../api'
 import { prefixWithin } from '../network-fields'
 
 const props = defineProps<{
   index: number
-  gateways: MemberSummary[]
+  gateways: Membership[]
   destinations: string[]
   prefixError?: string
   viaError?: string
@@ -17,10 +17,10 @@ const manual = ref(false)
 const matches = computed(() =>
   props.gateways
     .filter((g) => prefixWithin(prefix.value, g.AdvertisedRoutes || []))
-    .map(({ Name, Addresses: a }) => {
+    .map(({ Grant, Addresses: a }) => {
       const address =
         via.value === a.ipv4 || via.value === a.ipv6 ? via.value : prefix.value.includes(':') ? a.ipv6 : a.ipv4
-      return { label: Name + ' · ' + address, value: address }
+      return { label: Grant.Name + ' · ' + address, value: address }
     })
     .sort((a, b) => a.label.localeCompare(b.label))
 )

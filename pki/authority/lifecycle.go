@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
@@ -18,9 +19,17 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-type target struct{ Kind, ID string }
+type target struct {
+	Kind, ID string
+	Cluster  string `json:",omitempty"`
+}
 
-func (t target) key() string { return t.Kind + "/" + t.ID }
+func (t target) key() string {
+	if t.Kind == "grant" {
+		return "grant/" + membershipKey(t.ID, t.Cluster)
+	}
+	return t.Kind + "/" + t.ID
+}
 
 type decision struct {
 	target
@@ -64,7 +73,7 @@ func pendingDecisions(tx *bolt.Tx) ([]withdrawal, error) {
 	return result, nil
 }
 
-func versions(m member, kind string) ([]leafVersion, error) {
+func leafVersions(m memberRecord, kind string) ([]leafVersion, error) {
 	if kind != "grant" && kind != "identity" {
 		return nil, errors.New("invalid leaf role")
 	}
@@ -79,7 +88,7 @@ func versions(m member, kind string) ([]leafVersion, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(slices.Clone(history), leaf(issuer, c)), nil
+	return append(slices.Clone(history), recordLeafVersion(issuer, c)), nil
 }
 
 func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
@@ -98,7 +107,7 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 	}
 	add := func(t target, history []leafVersion, withdraw bool) error {
 		w.Affected = append(w.Affected, t)
-		if pending(tx, t.Kind, t.ID) {
+		if tx.Bucket([]byte(operations)).Get([]byte("lock/"+t.key())) != nil {
 			return errors.New("another withdrawal is pending")
 		}
 		for _, v := range history {
@@ -140,7 +149,7 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 			if e != nil {
 				return e
 			}
-			return add(target{"ca", id}, []leafVersion{leaf(rec.Parent, c)}, id == d.ID)
+			return add(target{Kind: "ca", ID: id}, []leafVersion{recordLeafVersion(rec.Parent, c)}, id == d.ID)
 		}); err != nil {
 			return w, err
 		}
@@ -153,19 +162,20 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 				return w, errors.New("issuer has a pending grant handoff")
 			}
 		}
-		err = tx.Bucket([]byte(members)).ForEach(func(k, v []byte) error {
-			var m member
-			if e := json.Unmarshal(v, &m); e != nil {
+		err = tx.Bucket([]byte(memberships)).ForEach(func(k, v []byte) error {
+			var m memberRecord
+			if e := json.Unmarshal(v, &m.membership); e != nil {
 				return e
 			}
 			if m.GrantArchived || len(m.Grant) == 0 || !branch[m.Issuer] {
 				return nil
 			}
-			h, e := versions(m, "grant")
+			h, e := leafVersions(m, "grant")
 			if e != nil {
 				return e
 			}
-			return add(target{"grant", string(k)}, h, false)
+			peer, cluster, _ := strings.Cut(string(k), "/")
+			return add(target{Kind: "grant", ID: peer, Cluster: cluster}, h, false)
 		})
 		if err != nil {
 			return w, err
@@ -174,35 +184,49 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 		if d.Kind != "grant" && d.Kind != "identity" {
 			return w, errors.New("invalid certificate role")
 		}
-		m, err := read[member](tx, members, d.ID)
+		m, err := readMember(tx, d.ID, d.Cluster)
 		if err != nil {
 			return w, err
 		}
-		if m.IdentityArchived || d.Kind == "grant" && (len(m.Grant) == 0 || m.GrantArchived) {
+		if m.IdentityArchived || d.Kind == "grant" && (m.GrantArchived || len(m.Grant) == 0) {
 			return w, errors.New("already archived or missing")
 		}
-		if pending(tx, "grant", d.ID) || pending(tx, "identity", d.ID) {
-			return w, errors.New("another withdrawal is pending")
+		if pending(tx, "identity", d.ID) {
+			return w, errors.New("identity withdrawal is pending")
 		}
-		for _, kind := range []string{"identity", "grant"} {
-			if kind == "identity" && d.Kind != "identity" || kind == "grant" && len(m.Grant) == 0 {
-				continue
+		history, err := leafVersions(m, d.Kind)
+		if err != nil {
+			return w, err
+		}
+		if err = add(d.target, history, d.Change == nil); err != nil {
+			return w, err
+		}
+		if d.Kind == "identity" {
+			c := tx.Bucket([]byte(memberships)).Cursor()
+			prefix := []byte(d.ID + "/")
+			for k, v := c.Seek(prefix); bytes.HasPrefix(k, prefix); k, v = c.Next() {
+				var m memberRecord
+				if err = json.Unmarshal(v, &m.membership); err != nil {
+					return w, err
+				}
+				if m.GrantArchived {
+					continue
+				}
+				history, e := leafVersions(m, "grant")
+				if e != nil {
+					return w, e
+				}
+				if e = add(target{Kind: "grant", ID: d.ID, Cluster: string(k[len(prefix):])}, history, true); e != nil {
+					return w, e
+				}
 			}
-			history, e := versions(m, kind)
-			if e != nil {
-				return w, e
+		}
+		if d.Change != nil {
+			if err = enc.Encode(m.Config); err != nil {
+				return w, err
 			}
-			if e = add(target{kind, d.ID}, history, d.Change == nil); e != nil {
-				return w, e
-			}
-			if d.Change == nil {
-				continue
-			}
-			if e = enc.Encode(m.Config); e != nil {
-				return w, e
-			}
-			if e = prepareGrantChange(tx, &w, m, history, d); e != nil {
-				return w, e
+			if err = prepareGrantChange(tx, &w, m, history, d); err != nil {
+				return w, err
 			}
 		}
 	}
@@ -236,15 +260,26 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 }
 
 // prepareGrantChange compares every unexpired version with the requested permissions.
-func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m member, history []leafVersion, d decision) error {
+func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m memberRecord, history []leafVersion, d decision) error {
 	in := *d.Change
 	store := issuerStore{tx: tx}
-	current, err := m.activeGrant(&store)
-	if err != nil {
+	if _, err := m.activeGrant(&store); err != nil {
 		return err
 	}
-	if !pki.ValidName(in.Name) || in.Issuer == "" {
-		return errors.New("grant name and issuer required")
+	if !pki.ValidName(in.Name) || in.Issuer == "" || in.Issuer == "root" {
+		return errors.New("grant name and cluster or site issuer required")
+	}
+	if in.Issuer != m.Issuer {
+		cluster, err := store.clusterOf(in.Issuer)
+		if err != nil {
+			return err
+		}
+		if cluster != m.cluster {
+			return errors.New("replacement issuer belongs to another cluster")
+		}
+		if _, err := store.path(in.Issuer, nil); err != nil {
+			return err
+		}
 	}
 	if !in.IPv4.IsValid() || !in.IPv6.IsValid() {
 		return errors.New("specify both primary addresses")
@@ -252,18 +287,6 @@ func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m member, history []leafVers
 	for _, route := range m.Config.Routes.Accept {
 		if route.Via == in.IPv4 || route.Via == in.IPv6 {
 			return fmt.Errorf("update the gateway for %s before assigning %s to this node", route.Prefix, route.Via)
-		}
-	}
-	if in.Issuer != m.Issuer {
-		m.Issuer = in.Issuer
-		issuers, err := m.deploymentIssuers(&store)
-		if err != nil {
-			return err
-		}
-		for _, s := range issuers {
-			if err := s.validateSource(current.cluster, m.Config.Interface.Mode, false); err != nil {
-				return fmt.Errorf("%s: %w", s.id, err)
-			}
 		}
 	}
 	// Preview the approved scope without consuming a serial or requesting an external signature.
@@ -310,18 +333,18 @@ func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m member, history []leafVers
 func (store *issuerStore) issueReviewedGrant(next *grantReplacement, d decision) error {
 	tx := store.tx
 	in := *d.Change
-	m, err := read[member](tx, members, d.ID)
+	m, err := readMember(tx, d.ID, d.Cluster)
 	if err != nil {
 		return err
 	}
-	m.Grants, err = versions(m, "grant")
+	m.Grants, err = leafVersions(m, "grant")
 	if err != nil {
 		return err
 	}
 	m.Grant, m.Issuer = nil, next.Issuer
 	var csr *x509.CertificateRequest
 	if in.GrantPEM == "" || in.CSR != "" {
-		csr, _, err = requestKey(in, m)
+		csr, _, err = enrollmentCSR(in, m)
 		if err != nil {
 			return err
 		}
@@ -353,8 +376,11 @@ func (store *issuerStore) issueReviewedGrant(next *grantReplacement, d decision)
 
 func (store *issuerStore) decide(d decision) (withdrawal, error) {
 	tx := store.tx
-	if d.Kind == "ca" && (d.ID == "root" || d.ID == "cluster") {
-		return withdrawal{}, errors.New("only site CAs can be retired in this workspace")
+	if d.Kind == "ca" && d.ID == "root" {
+		return withdrawal{}, errors.New("root is the workspace trust anchor")
+	}
+	if (d.Kind == "grant") != (d.Cluster != "") {
+		return withdrawal{}, errors.New("only grant decisions select a cluster")
 	}
 	if d.Token != "" {
 		if prior, e := read[withdrawal](tx, operations, "receipt/"+d.Token); e == nil && prior.Target == d.target {
@@ -393,55 +419,6 @@ func (store *issuerStore) decide(d decision) (withdrawal, error) {
 
 var errChanged = errors.New("certificate scope changed; review the new preview")
 
-// resumeIssuance reverses a legacy root archive for issuers only. Site and
-// cluster retirements are permanent and have their own receipts.
-func (store *issuerStore) resumeIssuance() error {
-	root, err := store.get("root")
-	if err != nil || !root.Archived {
-		return err
-	}
-	tx := store.tx
-	var archived []target
-	retired := map[string]bool{}
-	prefix := []byte("receipt/")
-	c := tx.Bucket([]byte(operations)).Cursor()
-	for k, b := c.Seek(prefix); bytes.HasPrefix(k, prefix); k, b = c.Next() {
-		var w withdrawal
-		if err := json.Unmarshal(b, &w); err != nil {
-			return err
-		}
-		if !w.Completed || w.Target.Kind != "ca" {
-			continue
-		}
-		if w.Target.ID == "root" {
-			archived = w.Affected
-			continue
-		}
-		for _, t := range w.Affected {
-			if t.Kind == "ca" {
-				retired[t.ID] = true
-			}
-		}
-	}
-	if !slices.Contains(archived, target{"ca", "root"}) {
-		return errors.New("root archive receipt is missing")
-	}
-	for _, t := range archived {
-		if t.Kind != "ca" || retired[t.ID] {
-			continue
-		}
-		a, err := read[authority](tx, authorities, t.ID)
-		if err != nil {
-			return err
-		}
-		a.Archived = false
-		if err := put(tx, authorities, t.ID, a); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 	if len(w.External) > 0 {
 		for _, t := range w.Affected {
@@ -457,7 +434,8 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 			if err := tx.Bucket([]byte(operations)).Delete([]byte("lock/" + t.key())); err != nil {
 				return err
 			}
-			if t.Kind == "ca" {
+			switch t.Kind {
+			case "ca":
 				a, err := read[authority](tx, authorities, t.ID)
 				if err != nil {
 					return err
@@ -467,16 +445,25 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 					return err
 				}
 				continue
+			case "identity":
+				identity, err := read[nodeIdentity](tx, identities, t.ID)
+				if err != nil {
+					return err
+				}
+				identity.IdentityArchived = true
+				identity.IdentityRenewal = renewalPermission{}
+				if err := put(tx, identities, t.ID, identity); err != nil {
+					return err
+				}
+				continue
 			}
-			m, err := read[member](tx, members, t.ID)
+			m, err := readMember(tx, t.ID, t.Cluster)
 			if err != nil {
 				return err
 			}
-			switch {
-			case w.Replacement != nil:
-				next := w.Replacement
-				m.GrantRenewal = renewalPermission{}
-				history, e := versions(m, "grant")
+			m.GrantRenewal = renewalPermission{}
+			if next := w.Replacement; next != nil {
+				history, e := leafVersions(m, "grant")
 				if e != nil {
 					return e
 				}
@@ -484,15 +471,15 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 				m.Config.Routes.Advertise = slices.DeleteFunc(m.Config.Routes.Advertise, func(p netip.Prefix) bool { return slices.Contains(w.RemovedRoutes, p) })
 				m.Config.AnycastIPs = slices.DeleteFunc(m.Config.AnycastIPs, func(ip netip.Addr) bool { return slices.Contains(w.RemovedVIPs, ip) })
 				m.Config.Forwards.MeshToHost = slices.DeleteFunc(m.Config.Forwards.MeshToHost, func(f deploycfg.Forward) bool { return slices.Contains(w.RemovedForwards, f) })
-				if len(m.CSR) == 0 {
+				if len(m.CSR) == 0 && len(next.CSR) > 0 {
 					m.CSR = next.CSR
+					if err := put(tx, identities, t.ID, m.nodeIdentity); err != nil {
+						return err
+					}
 				}
-			case t.Kind == "identity":
-				m.IdentityArchived = true
-				m.IdentityRenewal = renewalPermission{}
-			default:
+			} else {
 				if !m.GrantArchived {
-					cluster, e := read[authority](tx, authorities, "cluster")
+					cluster, e := read[authority](tx, authorities, t.Cluster)
 					if e != nil {
 						return e
 					}
@@ -504,15 +491,12 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 					}
 				}
 				m.GrantArchived = true
-				m.GrantRenewal = renewalPermission{}
 			}
-			if err = put(tx, members, t.ID, m); err != nil {
+			if err := m.saveMembership(tx, t.ID); err != nil {
 				return err
 			}
-			if t.Kind == "grant" {
-				if err = holdOldAddresses(tx, t.ID, m); err != nil {
-					return err
-				}
+			if err := reserveWithdrawnAddresses(tx, t.ID, m); err != nil {
+				return err
 			}
 		}
 		w.Completed = true
@@ -525,8 +509,8 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 	return put(tx, operations, "receipt/"+w.Token, receipt)
 }
 
-func holdOldAddresses(tx *bolt.Tx, peer string, m member) error {
-	h, err := versions(m, "grant")
+func reserveWithdrawnAddresses(tx *bolt.Tx, peer string, m memberRecord) error {
+	h, err := leafVersions(m, "grant")
 	if err != nil {
 		return err
 	}
@@ -553,14 +537,15 @@ func holdOldAddresses(tx *bolt.Tx, peer string, m member) error {
 	owners := tx.Bucket([]byte(allocations))
 	reservations := tx.Bucket([]byte(holds))
 	for ip, until := range ends {
-		if ip == active.IPv4 || ip == active.IPv6 || string(owners.Get(ip.AsSlice())) != peer {
+		key := addressKey(m.cluster, ip)
+		if ip == active.IPv4 || ip == active.IPv6 || string(owners.Get(key)) != peer {
 			continue
 		}
 		data, err := until.MarshalText()
 		if err != nil {
 			return err
 		}
-		if err := reservations.Put(ip.AsSlice(), data); err != nil {
+		if err := reservations.Put(key, data); err != nil {
 			return err
 		}
 	}

@@ -12,11 +12,11 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
 	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/pki"
 	"gopkg.d7z.net/nebula/service/localapi"
@@ -41,6 +41,7 @@ type issuerPolicy struct {
 }
 
 type revocations struct {
+	renewal      map[string]string
 	offlineCheck bool
 	manual       denyList
 	sources      []*crlSource
@@ -118,7 +119,8 @@ func (r *revocations) publish() bool {
 }
 
 type crlSource struct {
-	deploycfg.CRLSource
+	onPath       bool
+	Issuer, URL  string
 	cache        string
 	minimum      *big.Int
 	lastError    string
@@ -130,6 +132,74 @@ type crlSource struct {
 	reportResult bool
 }
 
+// configureIssuers resolves revocation and renewal endpoints from the installed credentials.
+func (r *revocations) configureIssuers(c *config) error {
+	chain, err := pki.ParseChain(c.opts.Auth.Certificates.Grant)
+	if err != nil {
+		return err
+	}
+	issuers := make(map[string]*x509.Certificate)
+	for _, ca := range append(chain[1:], c.opts.Auth.RootCA) {
+		issuers[pkihttp.Fingerprint(ca.Raw)] = ca
+	}
+	for fingerprint, rule := range c.issuerRules {
+		_, onPath := issuers[fingerprint]
+		if rule.Certificate == "" {
+			if !onPath {
+				return fmt.Errorf("unknown PKI issuer %s", fingerprint)
+			}
+			continue
+		}
+		ca, err := readCertificate(c.resolve(rule.Certificate))
+		if err != nil {
+			return err
+		}
+		if onPath || fingerprint != pkihttp.Fingerprint(ca.Raw) {
+			return fmt.Errorf("%s: unexpected issuer certificate", rule.Certificate)
+		}
+		issuers[fingerprint] = ca
+	}
+	renewalRoles := map[string]string{
+		pkihttp.Fingerprint(c.opts.Auth.RootCA.Raw): pkihttp.Identity,
+		pkihttp.Fingerprint(chain[1].Raw):           pkihttp.Grant,
+	}
+	r.renewal = make(map[string]string)
+	seen := make(map[issuerID]bool)
+	for _, fingerprint := range slices.Sorted(maps.Keys(issuers)) {
+		ca, rule := issuers[fingerprint], c.issuerRules[fingerprint]
+		base := c.PKI.Service
+		if rule.Service != nil {
+			base = *rule.Service
+		}
+		if base == "" {
+			continue
+		}
+		if err := pkihttp.ValidateServiceURL(base); err != nil {
+			return fmt.Errorf("issuer %s: %w", ca.Subject, err)
+		}
+		id := issuerOf(ca)
+		if seen[id] || !ca.IsCA || ca.KeyUsage&x509.KeyUsageCRLSign == 0 {
+			return fmt.Errorf("duplicate or invalid CRL signing CA %s", ca.Subject)
+		}
+		seen[id] = true
+		minimum, ok := new(big.Int).SetString(cmp.Or(rule.MinNumber, "0"), 10)
+		if !ok || minimum.Sign() < 0 {
+			return fmt.Errorf("%s: invalid CRL minimum", ca.Subject)
+		}
+		cache := filepath.Join(c.Revocation.CacheDir, fmt.Sprintf("%x.der", sha256.Sum256([]byte(id.subject+id.key))))
+		r.sources = append(r.sources, &crlSource{Issuer: fingerprint, URL: pkihttp.CRLURL(base, fingerprint), ca: ca, onPath: rule.Certificate == "", cache: cache, minimum: minimum})
+		if role := renewalRoles[fingerprint]; role != "" && slices.Contains(c.PKI.Renew, role) {
+			r.renewal[role] = base
+		}
+	}
+	for _, role := range c.PKI.Renew {
+		if r.renewal[role] == "" {
+			return fmt.Errorf("pki.renew: %q requires a known role and certificate service", role)
+		}
+	}
+	return nil
+}
+
 func (c *config) openRevocations(ctx context.Context, check bool) (*revocations, error) {
 	r := &revocations{offlineCheck: check}
 	if err := r.loadManual(c.settings); err != nil {
@@ -138,52 +208,8 @@ func (c *config) openRevocations(ctx context.Context, check bool) (*revocations,
 	if c.Revocation.Interval <= 0 {
 		return nil, errors.New("revocation.interval must be positive")
 	}
-	onPath := make(map[string]*x509.Certificate)
-	if len(c.Revocation.CRLs) > 0 {
-		certs, err := pki.ParseChain(c.opts.Auth.Certificates.Grant)
-		if err != nil {
-			return nil, err
-		}
-		for _, cert := range append(certs[1:], c.opts.Auth.RootCA) {
-			onPath[fmt.Sprintf("%x", sha256.Sum256(cert.Raw))] = cert
-		}
-	}
-	seen := make(map[issuerID]bool)
-	for i, spec := range c.Revocation.CRLs {
-		if err := spec.Validate(c.cluster, c.Interface.Mode); err != nil {
-			return nil, fmt.Errorf("revocation.crls[%d]: %w", i, err)
-		}
-		ca, required := onPath[spec.Issuer]
-		if required {
-			if spec.IssuerFile != "" || spec.Via == "mesh" {
-				return nil, fmt.Errorf("CRL for %s requires a host URL and the CA from the local chain", ca.Subject)
-			}
-		} else {
-			if spec.IssuerFile == "" {
-				return nil, fmt.Errorf("revocation.crls[%d]: unknown issuer, supply issuer_file for an additional CA", i)
-			}
-			var err error
-			ca, err = readCertificate(c.resolve(spec.IssuerFile))
-			if err != nil {
-				return nil, err
-			}
-			if fmt.Sprintf("%x", sha256.Sum256(ca.Raw)) != spec.Issuer {
-				return nil, fmt.Errorf("%s: CRL issuer fingerprint mismatch", spec.IssuerFile)
-			}
-		}
-		id := issuerOf(ca)
-		if seen[id] || !ca.IsCA || ca.KeyUsage&x509.KeyUsageCRLSign == 0 {
-			return nil, fmt.Errorf("duplicate or invalid CRL signing CA %s", ca.Subject)
-		}
-		seen[id] = true
-		minimum, ok := new(big.Int).SetString(cmp.Or(spec.MinNumber, "0"), 10)
-		if !ok || minimum.Sign() < 0 {
-			return nil, fmt.Errorf("revocation.crls[%d]: invalid min_number", i)
-		}
-		spec.Via = cmp.Or(spec.Via, "host")
-		cache := filepath.Join(c.Revocation.CacheDir, fmt.Sprintf("%x.der", sha256.Sum256([]byte(id.subject+id.key))))
-		s := &crlSource{CRLSource: spec, ca: ca, cache: cache, minimum: minimum}
-		r.sources = append(r.sources, s)
+	if err := r.configureIssuers(c); err != nil {
+		return nil, err
 	}
 	client := pkihttp.NewClient(c.hostDialer().DialContext)
 	defer client.CloseIdleConnections()
@@ -198,7 +224,7 @@ func (c *config) openRevocations(ctx context.Context, check bool) (*revocations,
 			}
 			continue
 		}
-		if state == "valid" || onPath[s.Issuer] == nil {
+		if state == "valid" || !s.onPath {
 			r.initialPoll = append(r.initialPoll, s)
 			continue
 		}
@@ -235,7 +261,7 @@ func (s *crlSource) restoreCache() error {
 
 func (s *crlSource) status() localapi.CRLStatus {
 	status := localapi.CRLStatus{
-		Issuer: s.Issuer, URL: s.URL, Via: s.Via, State: "awaiting",
+		Issuer: s.Issuer, URL: s.URL, State: "awaiting",
 		LastError: s.lastError, Pending: s.pending, Accepted: s.accepted,
 	}
 	if list := s.current; list != nil {

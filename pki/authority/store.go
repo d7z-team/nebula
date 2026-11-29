@@ -16,12 +16,15 @@ import (
 )
 
 const (
-	authorities = "authorities"
-	members     = "members"
-	allocations = "allocations"
-	signers     = "signers"
-	operations  = "operations"
-	holds       = "holds"
+	fingerprints = "ca-fingerprints"
+	authorities  = "authorities"
+	identities   = "identities"
+	memberships  = "memberships"
+	allocations  = "allocations"
+	signers      = "signers"
+	operations   = "operations"
+	holds        = "holds"
+	settings     = "settings"
 )
 
 // Workspace owns the signing database and the keys unlocked for this process.
@@ -74,7 +77,10 @@ func Open(dir string) (*Workspace, error) {
 		return nil, fmt.Errorf("open signing workspace: %w", err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{authorities, members, allocations, signers, operations, holds} {
+		if tx.Bucket([]byte("members")) != nil {
+			return errors.New("single-cluster signing workspace: open a new workspace directory")
+		}
+		for _, name := range []string{fingerprints, authorities, identities, memberships, allocations, signers, operations, holds, settings} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}

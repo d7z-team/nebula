@@ -48,7 +48,6 @@ type CRLStatus struct {
 	Entries    int       `json:"entries"`
 	Issuer     string    `json:"issuer"`
 	URL        string    `json:"url"`
-	Via        string    `json:"via"`
 	State      string    `json:"state"`
 	LastError  string    `json:"last_error,omitempty"`
 	Number     string    `json:"number,omitempty"`

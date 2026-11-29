@@ -4,7 +4,7 @@
 | --- | --- |
 | 节点部署文件 `node.yml` | `service.Start` 负责加载凭据、静态入口、网络接口、续约与吊销订阅。 |
 | 自行管理的凭据、套接字与拓扑 | `nebula.New` 创建节点，通过 API 更新本机视图和信任策略。[节点 API](#从节点-api-接入) |
-| CA 签发工作目录 | 在签发端调用 `authority.Open`，将 `Workspace.RenewalHandler()` 挂载到节点可达的 HTTPS 入口。[签发服务示例](../examples/authority/main.go) · [接口约定](admin-design.md#节点签发接口) |
+| CA 签发工作目录 | 在签发端调用 `authority.Open`，将 `Workspace.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。[签发服务示例](../examples/authority/main.go) · [接口约定](admin-design.md#节点签发接口) |
 
 ## 从部署文件运行
 
@@ -37,7 +37,7 @@ return svc.Wait()
 
 在部署文件中设置 `interface.mode: external`，通过 `service.Options.OpenInterface` 接入平台创建的设备。回调取得已验证的双栈主地址（前缀保留主机位）、已启用的任播地址、应安装的路由以及 MTU。宿主按这些值配置系统 VPN 后返回 `io.ReadWriteCloser`。每次读写对应一个完整的 IPv4 或 IPv6 包，首字节为 IP 头。设备须支持并发写和关闭，`Close` 必须能唤醒阻塞的读写。回调成功后由服务关闭设备，回调失败时由宿主清理尚未交付的资源。
 
-Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。若订阅了 `via: mesh` 的额外 CRL，提供 `DialMesh` 使请求经过已建立的 VPN。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
+Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
 
 ## 从节点 API 接入
 

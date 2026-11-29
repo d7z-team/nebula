@@ -1,6 +1,6 @@
 # 运行节点
 
-已有凭据时，将[最小配置](../examples/config/minimal.yml)复制为 `node.yml`。在同目录的 `pki/` 下放入 `root.pem`、`node.pem`、`node.key` 和含完整授权链的 `grant.pem`。服务以独立安装的普通根验证授权链，并将链末尾的集群 CA 固定到本次运行。先校验，再启动。
+从 Admin 导出的 ZIP 解压后即可作为节点部署目录。通过 CSR 签发时，把原节点私钥放到 `pki/node.key`。手动部署可以从[最小配置](../examples/config/minimal.yml)开始，并安装 `pki/root.pem`、`pki/node.pem`、`pki/node.key` 和 `pki/grant.pem`。授权文件以授权叶开头，经中间站点 CA 到集群 CA 为止。普通根从独立的 `root.pem` 加载。先校验，再启动。[凭据格式与默认路径](serve-config.md#节点配置)
 
 ```sh
 nebula serve -check -c node.yml
@@ -29,7 +29,9 @@ nebula status --socket /run/nebula-edge/nebula.sock --ip fd13::2 --json
 
 默认地址为 `$XDG_RUNTIME_DIR/nebula.sock`。缺少绝对运行目录时使用系统临时目录下的 `nebula-<有效 UID>/nebula.sock`。父目录由服务用户拥有、权限为 0700，套接字权限为 0600，服务端通过 Linux 对端凭据校验有效 UID。不同实例可分别用 `nebula serve -c node.yml --socket /绝对路径` 直接启用指定地址。同一路径已有服务时，新实例报告启动错误。崩溃遗留的空闲套接字会在下次启动时回收。
 
-`Credentials ready` 和 `Authorized until` 显示本机授权状态。`Node expires` 和 `Grant expires` 分别对应两张叶。启用在线续约时，`Renewal` 行给出各自的在途状态、下次尝试时间及最近的错误。已就绪的节点可以有零个直连邻居。查询下游 IP 时，`Route` 显示命中的本机前缀，以及 `auto` 或配置的网关主地址。即使网关离线，仍能核对这条规则。`Discovered gateway` 显示当前候选网关的公钥指纹，`Preferred path` 显示到它的首选已建路径。已发现网关但尚未建链时显示 `no established path`。查询只读取本地记录；自动选路下，各业务流可使用不同网关。
+`Credentials ready` 显示本机凭据在当前策略下是否可用。`Authorized until` 还受 CA 和吊销清单期限约束，叶证书实际到期时间分别见 `Node expires` 和 `Grant expires`。启用在线续约时，`Renewal` 行给出各自的在途状态、下次尝试时间及最近的错误。已就绪的节点可以有零个直连邻居。
+
+查询下游 IP 时，`Route` 显示命中的本机前缀，以及 `auto` 或配置的网关主地址。即使网关离线，仍能核对这条规则。`Discovered gateway` 显示当前候选网关的公钥指纹，`Preferred path` 显示到它的首选已建路径。已发现网关但尚未建链时显示 `no established path`。查询读取本地记录。自动选路下，各业务流可使用不同网关。
 
 ### Unix HTTP API
 
@@ -203,13 +205,13 @@ reload applied=["credentials"] unchanged=["revocation.manual"] failed=[] restart
 
 ### 在线续约恢复
 
-每个已配置续约地址的角色各有一项状态。Linux 上启用管理接口后用 `nebula status --json` 查看 `renewals`，嵌入应用可从 `Service.Status` 读取同一组结果。修复原因后，运行中的服务会在 `next_attempt` 重试；也可重载以立即重新检查续约窗口。手动换证并重载后，服务按新凭据安排续约，忽略旧凭据仍在途的续约结果。
+`pki.renew` 中的每个角色各有一项状态。Linux 上启用管理接口后用 `nebula status --json` 查看 `renewals`，嵌入应用可从 `Service.Status` 读取同一组结果。修复原因后，运行中的服务会在 `next_attempt` 重试；也可重载以立即重新检查续约窗口。手动换证并重载后，服务按新凭据安排续约，忽略旧凭据仍在途的续约结果。
 
 | 状态 | 处理 |
 | --- | --- |
 | `scheduled` | 已排定下一次检查，`pending` 表示请求正在执行。 |
 | `retrying` | 检查签发服务连通性和可用性；签名器锁定时在签发端解锁。 |
-| `needs_review` | 签发端拒绝续约或返回相同的证书时，核对该角色的服务地址、许可、批准截止和签发链到期时间。已过期的凭据由管理员重新核验签发。 |
+| `needs_review` | 核对该角色的服务地址、许可、批准截止和签发链期限。证书已过期时，由管理员按对应流程[重新签发](admin.md#调整配置和权限)。 |
 | `install_failed` | 签发服务已返回响应。本机保留当前凭据并记录具体错误。核对文件是否被替换、目录写权限、签发链和另一张叶的有效性。手动安装核验通过的凭据后重载；若进程因凭据过期无法启动，先替换部署文件再启动。 |
 
 ## 证书吊销
@@ -231,21 +233,7 @@ revocation:
 
 保存名单后触发在线重载。汇总中的 `applied` 包含 `revocation.policy` 时，进程已复查本机和在用会话；本机被吊销时显示 `ready=false`。每台节点分别执行自己的名单。
 
-远程订阅按签发者启用。Admin 导出时，只为普通根和本机授权链上已填写下载地址的 CA 生成订阅，并加入部署中明确选择的补充签发者。链上来源须通过宿主网络可达，链外来源也可经集群网络拉取。只需本机拒绝规则时，可以省略 `revocation.crls`。[在工作台发布名单](admin.md#让验证节点收到新名单)
-
-以下配置订阅普通根和另一个站点 CA。将占位符替换为各自的证书指纹，可用 `openssl x509 -in ca.pem -outform DER | openssl dgst -sha256` 读取。HTTPS 使用系统信任库，名单始终由配置的 CA 验签。
-
-```yaml
-revocation:
-  interval: 5m
-  crls:
-    - issuer: ROOT_CA_DER_SHA256
-      url: https://pki.example.org/root.crl
-    - issuer: FIELD_CA_DER_SHA256
-      issuer_file: pki/ca-field.pem
-      via: mesh
-      url: "http://[fd13::10]:8080/field.crl"
-```
+节点通过宿主网络从配置的证书服务取得签名名单。Admin 可随部署附上需要检查的其他站点 CA，供节点核对补充名单签名。[配置示例](serve-config.md#证书服务) · [在工作台发布名单](admin.md#让验证节点收到新名单)
 
 首次启动时，节点须拿到自身路径上已配置的每一份有效名单。缺少有效缓存时，节点在就绪前下载并验签该名单；已有有效缓存时，节点用缓存启动并立即在后台刷新。补充来源也在后台刷新。补充来源初次拉取或到期时，仅依赖该签发者的路径暂停授权，收到有效名单后自动复核。每份名单的 `nextUpdate` 也约束已有会话。分发站失联或扣留更新时，节点可能继续接受一份仍有效的旧名单，最长到其签署的到期时间。默认轮询间隔为五分钟，分发中断时仍以已接受名单与证书的有效期限为界。首次安装以通过验签及最低编号检查的名单为历史起点。后续完整名单如遗漏已撤销序列号，同样保留原名单并沿用原到期时间。工作台导出的配置自动带入签发者的已知名单编号，节点在后续更新和重启时检查编号单调性。
 

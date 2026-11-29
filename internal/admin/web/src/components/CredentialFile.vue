@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { NButton, NUpload, type UploadFileInfo } from 'naive-ui'
+import { NButton, NFormItem, NUpload, type UploadFileInfo } from 'naive-ui'
 
 const props = defineProps<{ label: string; crl?: boolean }>()
 const value = defineModel<string>({ required: true })
@@ -31,11 +31,9 @@ async function read(files: UploadFileInfo[]) {
 }
 </script>
 <template>
-  <div>
-    <span>{{ label }}</span>
+  <NFormItem :label="label" :feedback="error" :show-feedback="!!error" :validation-status="error ? 'error' : undefined">
     <NUpload :max="1" :default-upload="false" @update:file-list="read">
       <NButton secondary :aria-label="'选择' + label">选择文件</NButton>
     </NUpload>
-    <p v-if="error" role="alert">{{ error }}</p>
-  </div>
+  </NFormItem>
 </template>

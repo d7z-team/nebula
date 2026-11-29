@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"strings"
@@ -33,6 +34,12 @@ var bindingOID = asn1.ObjectIdentifier{1, 2, 840, 113556, 1, 8000, 2554, 0x6823,
 func Digest(der []byte) []byte {
 	h := sha256.Sum256(der)
 	return h[:]
+}
+
+func Fingerprint(der []byte) string { return hex.EncodeToString(Digest(der)) }
+
+func CRLURL(service, fingerprint string) string {
+	return strings.TrimRight(service, "/") + "/v1/crls/" + fingerprint
 }
 
 type Request struct {
@@ -67,8 +74,8 @@ func (r Request) Verify(role string) (*x509.CertificateRequest, Binding, error) 
 	return csr, b, nil
 }
 
-// ValidateRenewalURL accepts an HTTPS base including a reverse proxy's external prefix.
-func ValidateRenewalURL(raw string) error {
+// ValidateServiceURL accepts an HTTPS base including a reverse proxy's external prefix.
+func ValidateServiceURL(raw string) error {
 	if raw == "" {
 		return nil
 	}

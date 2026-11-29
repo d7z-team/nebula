@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
-	"time"
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
 	"gopkg.d7z.net/nebula/internal/pkihttp"
@@ -109,6 +109,15 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 		}
 		w.WriteHeader(status)
 	}
+	viewMember := func(r *http.Request, view func(*issuerStore, memberRecord) error) error {
+		return db.View(func(tx *bolt.Tx) error {
+			m, err := readMember(tx, r.PathValue("peer"), r.URL.Query().Get("cluster"))
+			if err != nil {
+				return err
+			}
+			return view(issuers(tx), m)
+		})
+	}
 	mux.HandleFunc("GET /api/workspace", func(w http.ResponseWriter, _ *http.Request) {
 		var view inventory
 		if err := db.View(func(tx *bolt.Tx) error {
@@ -119,18 +128,12 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 		}
 		writeJSON(w, view)
 	})
-	mux.HandleFunc("POST /api/workspace/resume-issuance", func(w http.ResponseWriter, r *http.Request) {
-		update(w, r, &struct{}{}, http.StatusNoContent, func(tx *bolt.Tx) error { return issuers(tx).resumeIssuance() })
-	})
 	mux.HandleFunc("GET /api/members/{peer}", func(w http.ResponseWriter, r *http.Request) {
 		var details memberDetails
-		err := db.View(func(tx *bolt.Tx) error {
-			m, e := read[member](tx, members, r.PathValue("peer"))
-			if e != nil {
-				return e
-			}
-			details, e = m.details(&issuerStore{tx: tx})
-			return e
+		err := viewMember(r, func(store *issuerStore, m memberRecord) error {
+			var err error
+			details, err = m.details(store)
+			return err
 		})
 		if err != nil {
 			writeAPIError(w, err, http.StatusBadRequest)
@@ -158,7 +161,7 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/issuers", func(w http.ResponseWriter, r *http.Request) {
 		var in authorityInput
-		update(w, r, &in, http.StatusCreated, func(tx *bolt.Tx) error { return issuers(tx).addAuthority(in) })
+		update(w, r, &in, http.StatusCreated, func(tx *bolt.Tx) error { tx.OnCommit(ws.requestCRLRefresh); return issuers(tx).addAuthority(in) })
 	})
 	mux.HandleFunc("POST /api/issuers/{id}/unlock", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Password string }
@@ -224,7 +227,7 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 				} else if kind != "identity" && kind != "grant" && kind != "reissue" && kind != "readmit" {
 					return errors.New("unknown certificate action")
 				}
-				result, err = issuers(tx).enroll(in, r.PathValue("peer"), kind)
+				result, err = issuers(tx).enroll(in, r.PathValue("peer"), r.URL.Query().Get("cluster"), kind)
 				return err
 			})
 		}
@@ -243,13 +246,8 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 	mux.HandleFunc("POST /api/members/{peer}/{kind}", issue)
 	mux.HandleFunc("GET /api/members/{peer}/grant.pem", func(w http.ResponseWriter, r *http.Request) {
 		var data []byte
-		err := db.View(func(tx *bolt.Tx) error {
-			m, err := read[member](tx, members, r.PathValue("peer"))
-			if err != nil {
-				return err
-			}
-			store := issuerStore{tx: tx}
-			grant, err := m.activeGrant(&store)
+		err := viewMember(r, func(store *issuerStore, m memberRecord) error {
+			grant, err := m.activeGrant(store)
 			if err != nil {
 				return err
 			}
@@ -264,13 +262,10 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/members/{peer}/bundle", func(w http.ResponseWriter, r *http.Request) {
 		var archive []byte
-		err := db.View(func(tx *bolt.Tx) error {
-			m, e := read[member](tx, members, r.PathValue("peer"))
-			if e != nil {
-				return e
-			}
-			archive, e = bundle(&issuerStore{tx: tx}, m, nil)
-			return e
+		err := viewMember(r, func(store *issuerStore, m memberRecord) error {
+			var err error
+			archive, err = bundle(store, m, nil)
+			return err
 		})
 		if err != nil {
 			writeAPIError(w, err, http.StatusBadRequest)
@@ -278,10 +273,20 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 		}
 		download(w, "deployment.zip", "application/zip", archive)
 	})
-	mux.HandleFunc("PUT /api/issuers/{id}/renewal", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/workspace/service", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ URL string }
+		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
+			if err := pkihttp.ValidateServiceURL(in.URL); err != nil {
+				return err
+			}
+			tx.OnCommit(ws.requestCRLRefresh)
+			return tx.Bucket([]byte(settings)).Put([]byte("serviceURL"), []byte(in.URL))
+		})
+	})
+	mux.HandleFunc("PUT /api/issuers/{id}/service", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ URL string }
 		update(w, r, &in, 204, func(tx *bolt.Tx) error {
-			if err := pkihttp.ValidateRenewalURL(in.URL); err != nil {
+			if err := pkihttp.ValidateServiceURL(in.URL); err != nil {
 				return err
 			}
 			id := r.PathValue("id")
@@ -289,7 +294,11 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 			if err != nil {
 				return err
 			}
-			a.RenewalURL = in.URL
+			if tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
+				return errors.New("local issuers use the workspace certificate service")
+			}
+			tx.OnCommit(ws.requestCRLRefresh)
+			a.ExternalService = in.URL
 			return put(tx, authorities, id, a)
 		})
 	})
@@ -298,51 +307,28 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 		update(w, r, &in, 204, func(tx *bolt.Tx) error {
 			peer := r.PathValue("peer")
 			role := r.PathValue("role")
-			m, err := read[member](tx, members, peer)
+			m, err := readMember(tx, peer, r.URL.Query().Get("cluster"))
 			if err != nil {
 				return err
 			}
-			if in.Enabled {
-				if in.Until != nil && !in.Until.After(time.Now()) {
-					return errors.New("renewal deadline must be in the future")
-				}
-				if m.IdentityArchived || pending(tx, "identity", peer) {
-					return errors.New("identity is inactive")
-				}
-			} else {
-				in.Until = nil
+			if (role == "grant") != (m.cluster != "") {
+				return errors.New("only a grant requires a cluster")
 			}
-			switch role {
-			case pkihttp.Identity:
-				m.IdentityRenewal = in
-			case pkihttp.Grant:
-				if in.Enabled && (len(m.Grant) == 0 || m.GrantArchived || pending(tx, "grant", peer)) {
-					return errors.New("grant is inactive")
-				}
-				m.GrantRenewal = in
-			default:
-				return errors.New("unknown renewal role")
+			if err := m.setRenewal(issuers(tx), role, peer, in, false); err != nil {
+				return err
 			}
-			return put(tx, members, peer, m)
+			if role == "identity" {
+				return put(tx, identities, peer, m.nodeIdentity)
+			}
+			return m.saveMembership(tx, peer)
 		})
 	})
-	mux.HandleFunc("PUT /api/issuers/{id}/source", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			URL, Via string
-			SyncCRL  bool
-		}
-		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
-			if in.URL != "" {
-				tx.OnCommit(ws.requestCRLRefresh)
-			}
-			return setCRLSource(tx, r.PathValue("id"), deploycfg.CRLSource{URL: in.URL, Via: in.Via}, in.SyncCRL)
-		})
-	})
-	mux.HandleFunc("PUT /api/cluster/defaults", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ StaticPeers []string }
+	mux.HandleFunc("PUT /api/cluster/{cluster}/defaults", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ StaticPeers, AdditionalIssuers []string }
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
 			store := issuerStore{tx: tx}
-			path, e := store.path("cluster", nil)
+			id := r.PathValue("cluster")
+			path, e := store.path(id, nil)
 			if e != nil {
 				return e
 			}
@@ -354,30 +340,43 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 			if e != nil {
 				return e
 			}
-			a, e := store.get("cluster")
+			a, e := store.get(id)
 			if e != nil {
 				return e
 			}
+			for _, siteID := range in.AdditionalIssuers {
+				clusterID, err := store.clusterOf(siteID)
+				if err != nil {
+					return err
+				}
+				if clusterID != id || siteID == id {
+					return errors.New("select an active site CA in this cluster")
+				}
+				if _, err := store.path(siteID, nil); err != nil {
+					return err
+				}
+			}
+			slices.Sort(in.AdditionalIssuers)
+			a.AdditionalIssuers = slices.Compact(in.AdditionalIssuers)
 			a.DefaultStaticPeers = peers
-			return put(tx, authorities, "cluster", a.authority)
+			return put(tx, authorities, id, a.authority)
 		})
 	})
 	mux.HandleFunc("PUT /api/members/{peer}/deployment", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Settings     deploycfg.Deployment
-			ExtraIssuers []string
+			Settings deploycfg.Deployment
 		}
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
 			peer := r.PathValue("peer")
-			m, e := read[member](tx, members, peer)
+			m, e := readMember(tx, peer, r.URL.Query().Get("cluster"))
 			if e != nil {
 				return e
 			}
-			m.setDeployment(in.Settings, in.ExtraIssuers)
-			if _, e = m.deploymentPlan(&issuerStore{tx: tx}, false); e != nil {
+			m.setDeployment(in.Settings)
+			if _, e = m.deploymentPlan(&issuerStore{tx: tx}); e != nil {
 				return e
 			}
-			return put(tx, members, peer, m)
+			return m.saveMembership(tx, peer)
 		})
 	})
 	mux.HandleFunc("PUT /api/alias/{kind}/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -397,15 +396,23 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 				a.Alias = name
 				return put(tx, authorities, id, a)
 			case "identity", "grant":
-				m, e := read[member](tx, members, id)
+				m, e := readMember(tx, id, r.URL.Query().Get("cluster"))
 				if e != nil {
 					return e
 				}
-				if pending(tx, "grant", id) || pending(tx, "identity", id) {
+				role := r.PathValue("kind")
+				if (role == "grant") != (m.cluster != "") {
+					return errors.New("only a grant requires a cluster")
+				}
+				if pending(tx, "identity", id) || m.cluster != "" && pending(tx, "grant", membershipKey(id, m.cluster)) {
 					return errors.New("withdrawal pending")
 				}
-				m.Name = name
-				return put(tx, members, id, m)
+				if role == "identity" {
+					m.Name = name
+					return put(tx, identities, id, m.nodeIdentity)
+				}
+				m.Alias = name
+				return m.saveMembership(tx, id)
 			default:
 				return errors.New("invalid role")
 			}
@@ -442,11 +449,15 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 			run = db.Update
 		}
 		err := run(func(tx *bolt.Tx) error {
-			m, e := read[member](tx, members, r.PathValue("id"))
+			m, e := readMember(tx, r.PathValue("id"), r.URL.Query().Get("cluster"))
 			if e != nil {
 				return e
 			}
-			h, e := versions(m, r.PathValue("kind"))
+			role := r.PathValue("kind")
+			if (role == "grant") != (m.cluster != "") {
+				return errors.New("only grant history selects a cluster")
+			}
+			h, e := leafVersions(m, role)
 			if e != nil {
 				return e
 			}

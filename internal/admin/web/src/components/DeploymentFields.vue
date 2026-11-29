@@ -1,23 +1,20 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { NButton, NCheckbox, NDynamicInput, NFormItem, NInput, NInputNumber, NSelect } from 'naive-ui'
-import { Minus, Plus } from '@lucide/vue'
+import { Trash2, Plus } from '@lucide/vue'
 import ForwardList from './ForwardList.vue'
 import ImportRouteFields from './ImportRouteFields.vue'
 import ValueList from './ValueList.vue'
 import NetworkList from './NetworkList.vue'
-import { issuerChain, options } from '../forms'
+import { options } from '../forms'
 import { networkErrors, socketIP } from '../network-fields'
 import type { Deployment, Issuer, MemberSummary } from '../api'
 
 const props = defineProps<{
-  exporting?: boolean
   archivedPeers?: string[]
   initial?: Deployment
-  coverage?: string[] | null
-  issuers: Issuer[]
+  cluster: Issuer
   members: MemberSummary[]
-  issuer: string
   primaryAddresses: string[]
   routes?: string[]
   vips?: string[]
@@ -39,21 +36,22 @@ const form = reactive({
   vips: [...(initial?.AnycastIPs || [])],
   broadcast: initial?.Broadcast || false,
   multicast: initial?.Multicast.Enabled || false,
-  groups: [...(initial?.Multicast.Groups || [])],
-  extra: [...(props.coverage || [])]
+  groups: [...(initial?.Multicast.Groups || [])]
 })
 const ip = computed(() => form.mode !== 'none'),
   tun = computed(() => form.mode === 'tun')
-const chain = computed(() => issuerChain(props.issuers, props.issuer))
-const extraOptions = computed(() => props.issuers.filter((i) => !chain.value.includes(i)).map((i) => i.ID))
-const extra = computed(() => form.extra.filter((id) => extraOptions.value.includes(id)))
-const cluster = computed(() => props.issuers.find((i) => i.ID === 'cluster'))
-const reserved = computed(() => [...(cluster.value?.Prefixes || []), ...(cluster.value?.Pools || [])])
+const reserved = computed(() => [...(props.cluster?.Prefixes || []), ...(props.cluster?.Pools || [])])
 const gateways = computed(() => {
   const self = props.primaryAddresses.map((ip) => socketIP(ip, false)?.address)
-  return props.members.filter(
-    (m) => m.AdvertisedRoutes?.length && !self.includes(m.Addresses.ipv4) && !self.includes(m.Addresses.ipv6)
-  )
+  return props.members
+    .flatMap((m) => m.Memberships || [])
+    .filter(
+      (m) =>
+        m.Cluster === props.cluster.ID &&
+        m.AdvertisedRoutes?.length &&
+        !self.includes(m.Addresses.ipv4) &&
+        !self.includes(m.Addresses.ipv6)
+    )
 })
 const destinations = computed(() => [...new Set(gateways.value.flatMap((g) => g.AdvertisedRoutes || []))].sort())
 const meshForwards = ref<InstanceType<typeof ForwardList>>(),
@@ -63,7 +61,7 @@ const modes = computed(() => [
   { label: '用户态网络栈', value: 'netstack' },
   { label: '宿主提供的 VPN 接口', value: 'external', disabled: hasForwards.value },
   { label: 'Linux TUN', value: 'tun', disabled: hasForwards.value },
-  { label: '仅传输', value: 'none', disabled: hasForwards.value }
+  { label: '仅组网（无网络接口）', value: 'none', disabled: hasForwards.value }
 ])
 function integerError(text: string, min: number, max: number) {
   if (!text || text === '0') return ''
@@ -72,18 +70,8 @@ function integerError(text: string, min: number, max: number) {
     ? ''
     : '请填写 ' + min + '–' + max + ' 的整数。'
 }
-const subscriptions = computed(() => [
-  ...chain.value.filter((i) => i.URL),
-  ...props.issuers.filter((i) => extra.value.includes(i.ID))
-])
 const errors = computed(() => ({
-  subscriptions: subscriptions.value.flatMap((ca) => {
-    if (!ca.URL && props.exporting) return [ca.ID + '：请为此补充订阅设置下载地址，或取消选择。']
-    if (chain.value.includes(ca) && ca.Via === 'mesh') return [ca.ID + '：本机签发链需要宿主可达的下载地址。']
-    return []
-  }),
   peers: networkErrors(form.peers, 'endpoint', { reserved: reserved.value }),
-  mode: !ip.value && subscriptions.value.some((i) => i.Via === 'mesh') ? '已订阅集群内的 CRL，需要启用 IP 接口。' : '',
   rate: integerError(form.rate, 0, Number.MAX_SAFE_INTEGER),
   mtu: ip.value ? integerError(form.mtu, 1280, 65535) : '',
   device:
@@ -105,7 +93,7 @@ const errors = computed(() => ({
     ? networkErrors(
         form.accept.map((r) => r.prefix),
         'prefix',
-        { within: cluster.value?.Routes || [], reserved: reserved.value }
+        { within: props.cluster?.Routes || [], reserved: reserved.value }
       )
     : [],
   gateways: ip.value
@@ -113,8 +101,8 @@ const errors = computed(() => ({
         if (via === undefined) return ''
         if (!via.trim()) return '请填写网关的集群主地址。'
         const invalid = networkErrors([via], 'address', {
-          within: cluster.value?.Prefixes || [],
-          reserved: cluster.value?.Pools || []
+          within: props.cluster?.Prefixes || [],
+          reserved: props.cluster?.Pools || []
         })[0]
         if (invalid) return invalid
         return props.primaryAddresses.some((a) => socketIP(a, false)?.address === socketIP(via, false)?.address)
@@ -159,7 +147,7 @@ function values() {
       Groups: ip.value && form.multicast ? form.groups.map((g) => g.trim()) : []
     }
   }
-  return { Settings, ExtraIssuers: extra.value }
+  return { Settings }
 }
 defineExpose({ values, invalid })
 </script>
@@ -177,7 +165,7 @@ defineExpose({ values, invalid })
         :errors="errors.peers"
       />
       <NFormItem
-        label="发送与中继的总速率（字节/秒）"
+        label="发送和中继限速（字节/秒）"
         :feedback="errors.rate"
         :validation-status="errors.rate ? 'error' : undefined"
         :show-feedback="!!errors.rate"
@@ -185,13 +173,13 @@ defineExpose({ values, invalid })
         <NInput
           v-model:value="form.rate"
           placeholder="不限速"
-          :input-props="{ 'aria-label': '总速率', inputmode: 'numeric' }"
+          :input-props="{ 'aria-label': '发送和中继限速', inputmode: 'numeric' }"
         />
       </NFormItem>
       <div class="grid">
-        <NFormItem label="总电路上限" :show-feedback="false">
+        <NFormItem label="逻辑通道总数上限" :show-feedback="false">
           <NInputNumber
-            :input-props="{ 'aria-label': '总电路上限' }"
+            :input-props="{ 'aria-label': '逻辑通道总数上限' }"
             v-model:value="form.maxCircuits"
             :min="1"
             :max="Number.MAX_SAFE_INTEGER"
@@ -200,9 +188,9 @@ defineExpose({ values, invalid })
             clearable
           />
         </NFormItem>
-        <NFormItem label="每邻居入站电路上限" :show-feedback="false">
+        <NFormItem label="每个直连节点的入站通道上限" :show-feedback="false">
           <NInputNumber
-            :input-props="{ 'aria-label': '每邻居入站电路上限' }"
+            :input-props="{ 'aria-label': '每个直连节点的入站通道上限' }"
             v-model:value="form.circuitsPerNeighbor"
             :min="1"
             :max="Number.MAX_SAFE_INTEGER"
@@ -212,17 +200,12 @@ defineExpose({ values, invalid })
           />
         </NFormItem>
       </div>
-      <NCheckbox v-model:checked="form.relay">允许为其他成员中继</NCheckbox>
+      <NCheckbox v-model:checked="form.relay">为其他节点中继流量</NCheckbox>
     </section>
     <section>
       <h3>网络接口</h3>
       <div class="grid">
-        <NFormItem
-          label="接口模式"
-          :feedback="errors.mode"
-          :show-feedback="!!errors.mode"
-          :validation-status="errors.mode ? 'error' : undefined"
-        >
+        <NFormItem label="接口模式">
           <NSelect aria-label="接口模式" v-model:value="form.mode" :options="modes" />
         </NFormItem>
         <NFormItem
@@ -261,19 +244,24 @@ defineExpose({ values, invalid })
           />
         </NFormItem>
       </div>
-      <small v-if="hasForwards">切换接口模式前，请先删除用户态端口映射。</small>
+      <small v-if="hasForwards">切换接口模式前，请先删除现有端口映射。</small>
     </section>
     <section v-if="ip">
       <h3>路由与服务地址</h3>
       <div class="route-field">
-        <NetworkList label="本机提供的网段" placeholder="192.0.2.0/24" v-model="form.routes" :errors="errors.routes" />
-        <div v-if="routes !== undefined" class="scope-hint">
+        <NetworkList
+          label="向集群发布的网段"
+          placeholder="192.0.2.0/24"
+          v-model="form.routes"
+          :errors="errors.routes"
+        />
+        <div v-if="routes?.length" class="scope-hint">
           <span>授权范围</span>
           <ValueList :values="routes" />
         </div>
       </div>
       <div class="route-field">
-        <div class="field-label">远端路由</div>
+        <div class="field-label">通过集群访问的网段</div>
         <NDynamicInput v-if="form.accept.length" v-model:value="form.accept">
           <template #default="{ value, index }">
             <ImportRouteFields
@@ -287,14 +275,14 @@ defineExpose({ values, invalid })
             />
           </template>
           <template #action="{ index, remove }">
-            <NButton quaternary :aria-label="'删除远端路由 ' + (index + 1)" @click="remove(index)">
-              <template #icon><Minus /></template>
+            <NButton quaternary :aria-label="'删除目标网段 ' + (index + 1)" @click="remove(index)">
+              <template #icon><Trash2 /></template>
             </NButton>
           </template>
         </NDynamicInput>
         <NButton class="add-route" secondary size="small" @click="form.accept.push({ prefix: '' })">
           <template #icon><Plus /></template>
-          添加远端路由
+          添加目标网段
         </NButton>
       </div>
       <NFormItem
@@ -329,7 +317,7 @@ defineExpose({ values, invalid })
       />
     </section>
     <section v-show="form.mode === 'netstack'">
-      <h3>用户态端口映射</h3>
+      <h3>端口映射</h3>
       <ForwardList
         ref="meshForwards"
         mesh
@@ -345,21 +333,8 @@ defineExpose({ values, invalid })
       />
     </section>
     <section>
-      <h3>本机管理与吊销名单</h3>
-      <p v-for="issue in errors.subscriptions" :key="issue" role="alert">{{ issue }}</p>
-      <NCheckbox v-model:checked="form.management">启用本机管理 socket</NCheckbox>
-      <NFormItem v-if="extraOptions.length" label="补充 CRL 签发者" :show-feedback="false">
-        <NSelect
-          multiple
-          filterable
-          clearable
-          :value="extra"
-          @update:value="(v) => (form.extra = v)"
-          aria-label="补充 CRL 签发者"
-          placeholder="按需选择其他签发者"
-          :options="options(extraOptions)"
-        />
-      </NFormItem>
+      <h3>本机管理</h3>
+      <NCheckbox v-model:checked="form.management">启用本机状态查询和管理</NCheckbox>
     </section>
   </div>
 </template>
@@ -372,7 +347,7 @@ defineExpose({ values, invalid })
 }
 .deployment-form > section + section {
   padding-top: var(--section-gap);
-  border-top: 1px solid #d8dfd7;
+  border-top: 1px solid var(--line);
 }
 .deployment-form h3 {
   margin: 0;

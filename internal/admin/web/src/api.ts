@@ -19,19 +19,19 @@ export interface Credential {
   CanIssue: boolean
 }
 export interface Issuer extends Credential {
-  RenewalURL: string
-  SyncCRL: boolean
+  ServiceURL: string
+  ExternalService: string
+  AdditionalIssuers?: string[]
   KeyState: 'ready' | 'locked' | 'external'
   DefaultStaticPeers?: string[]
-  Deployments: string[] | null
+  Deployments: Target[] | null
   From: string
   ID: string
   Parent: string
+  Cluster: string
   Network: string
   Number: string
   NextUpdate: string
-  URL: string
-  Via: string
   Routes: string[] | null
   Pools: string[] | null
   Prefixes: string[] | null
@@ -68,14 +68,17 @@ export interface Deployment {
   Broadcast: boolean
   Multicast: { Enabled: boolean; Groups: string[] | null }
 }
-export interface MemberSummary {
-  AdvertisedRoutes?: string[]
-  Name: string
-  Peer: string
+export interface Membership {
+  Cluster: string
   Issuer: string
+  Grant: Credential
   Addresses: Addresses
+  AdvertisedRoutes?: string[]
+}
+export interface MemberSummary {
+  Peer: string
   Identity: Credential
-  Grant: Credential | null
+  Memberships: Membership[] | null
 }
 export interface RenewalPermission {
   Enabled: boolean
@@ -84,7 +87,7 @@ export interface RenewalPermission {
 export interface MemberDetails {
   IdentityRenewal: RenewalPermission
   GrantRenewal: RenewalPermission
-  CRLs: { ID: string; OnPath: boolean; URL: string; Via: string }[] | null
+  Services: { ID: string; OnPath: boolean; Service: string }[] | null
   HasCSR: boolean
   Identities: Leaf[]
   Grants: Leaf[] | null
@@ -92,10 +95,16 @@ export interface MemberDetails {
   VIPs: string[] | null
   ExportIssue: string
   Settings: Deployment
-  ExtraIssuers: string[] | null
 }
-export type Member = MemberSummary & MemberDetails
+export type Member = MemberSummary &
+  MemberDetails & {
+    Name: string
+    Issuer: string
+    Grant?: Credential
+    Addresses?: Addresses
+  }
 export interface Inventory {
+  ServiceURL: string
   Issuers: Issuer[]
   Members: MemberSummary[]
   Pending: Decision[]
@@ -116,13 +125,14 @@ export interface IssuerInput {
   FirstCRL?: boolean
 }
 export interface MemberInput {
+  IdentityRenewal?: RenewalPermission
+  GrantRenewal?: RenewalPermission
   Name?: string
   Issuer?: string
   Settings?: Deployment
   not_after?: string
   IPv4?: string
   IPv6?: string
-  ExtraIssuers?: string[]
   CSR?: string
   Fingerprint?: string
   NodePEM?: string
@@ -172,6 +182,38 @@ export async function send(path: string, data?: unknown, method = data === undef
     await unlockIssuer(Issuer)
   }
 }
+const operationMessages = new Map([
+  ['expected one PEM CSR', '请上传一份 PEM 格式的签发申请文件（CSR）。'],
+  ['supply the member CSR and approved SPKI fingerprint', '请上传签发申请文件，并填写已核对的公钥指纹。'],
+  ['CSR fingerprint mismatch', '公钥指纹与签发申请不匹配。请向申请方重新核对。'],
+  ['CSR must match the registered identity', '申请文件中的公钥与已登记的节点身份不匹配。'],
+  ['confirm the trusted root certificate SHA-256 fingerprint', '根证书指纹不匹配。请从可信来源重新核对。'],
+  ['expected one PKCS#8 CA private key', '请选择 PKCS#8 PEM 格式的 CA 私钥。'],
+  ['issuer key mismatch', '导入的私钥与 CA 证书不匹配。'],
+  [
+    'certificate role does not match the issuer hierarchy',
+    '证书类型与所选签发者层级不符。请检查根、集群或站点的选择。'
+  ],
+  ['issuer has no free member address in this family', '当前签发者的网段中已无可用地址。'],
+  ['issuer belongs to another cluster', '请选择目标集群内的签发者。'],
+  ['node identity is archived', '节点身份已归档。'],
+  ['cluster grant is archived', '此集群授权已归档。'],
+  ['another withdrawal is pending', '已有相关吊销操作在等待处理。'],
+  ['node identity withdrawal is pending', '节点身份正在等待吊销。'],
+  ['cluster grant withdrawal is pending', '此集群授权正在等待吊销。']
+])
+
+export function operationError(error: unknown) {
+  const detail = (error instanceof Error ? error.message : String(error)).trim()
+  const translated = operationMessages.get(detail)
+  if (translated) return translated
+  const expired = /^refresh the expired (.+) CRL$/.exec(detail)
+  if (expired) return expired[1] + ' 的吊销清单已过期，请更新后重试。'
+  const address = /^unavailable member address (.+)$/.exec(detail)
+  if (address) return '地址 ' + address[1] + ' 不可用。请检查是否在授权网段内，或已被其他节点占用。'
+  return detail
+}
+
 export async function request(path: string, data?: unknown, method?: string) {
   const response = await send(path, data, method)
   if (!response.ok) throw new Error((await response.text()).trim() || response.statusText)
@@ -184,6 +226,7 @@ export async function json<T>(path: string, data?: unknown): Promise<T> {
 export interface Target {
   Kind: string
   ID: string
+  Cluster?: string
 }
 export interface Decision {
   Signed: Record<string, string>

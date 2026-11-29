@@ -23,19 +23,12 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-type credentials struct {
-	RootCA string `yaml:"root_ca"`
-	Cert   string
-	Key    string
-	Grant  string
-}
-
 type settings struct {
 	deploycfg.File `yaml:",inline"`
 
-	PKI       credentials
-	path      string
-	Transport struct {
+	issuerRules map[string]deploycfg.IssuerRule
+	path        string
+	Transport   struct {
 		Listen           *endpoints
 		Advertise        endpoints
 		HideEndpoints    bool   `yaml:"hide_endpoints"`
@@ -86,7 +79,7 @@ func sameCertificateChains(a, b nebula.LocalCertificates) bool {
 	return slices.EqualFunc(a.Node.Certificate, b.Node.Certificate, bytes.Equal) && slices.EqualFunc(a.Grant, b.Grant, bytes.Equal)
 }
 
-func (c credentials) load() (nebula.LocalCertificates, []*x509.Certificate, error) {
+func loadCredentials(c deploycfg.PKI) (nebula.LocalCertificates, []*x509.Certificate, error) {
 	var set nebula.LocalCertificates
 	pair, err := tls.LoadX509KeyPair(c.Cert, c.Key)
 	if err != nil {
@@ -113,19 +106,33 @@ func (c *settings) resolve(path string) string {
 	return filepath.Join(filepath.Dir(c.path), path)
 }
 
-func readSettings(path, stateDir string) (*settings, error) {
-	b, err := os.ReadFile(path)
+func readYAML(path string, dst any) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	c := settings{path: path}
-	d := yaml.NewDecoder(bytes.NewReader(b))
+	d := yaml.NewDecoder(bytes.NewReader(data))
 	d.KnownFields(true)
-	if err := d.Decode(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if err = d.Decode(dst); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return nil, fmt.Errorf("%s: expected a single YAML document", path)
+	if err = d.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("%s: expected a single YAML document", path)
+	}
+	return nil
+}
+
+func (c *settings) loadIssuerRules() error {
+	if c.PKI.IssuersFile == "" {
+		return nil
+	}
+	return readYAML(c.resolve(c.PKI.IssuersFile), &c.issuerRules)
+}
+
+func readSettings(path, stateDir string) (*settings, error) {
+	c := settings{path: path}
+	if err := readYAML(path, &c); err != nil {
+		return nil, err
 	}
 	pkiPath := func(path, name string) string {
 		return c.resolve(cmp.Or(path, filepath.Join("pki", name)))
@@ -136,6 +143,8 @@ func readSettings(path, stateDir string) (*settings, error) {
 	c.PKI.Key = pkiPath(c.PKI.Key, "node.key")
 	c.PKI.Grant = pkiPath(c.PKI.Grant, "grant.pem")
 
+	slices.Sort(c.PKI.Renew)
+	c.PKI.Renew = slices.Compact(c.PKI.Renew)
 	c.Interface.Mode = cmp.Or(c.Interface.Mode, deploycfg.DefaultMode)
 	c.Revocation.Interval = cmp.Or(c.Revocation.Interval, 5*time.Minute)
 	return &c, nil
@@ -151,19 +160,18 @@ func loadConfig(path string, opts Options) (*config, error) {
 		return nil, err
 	}
 
-	if err := pkihttp.ValidateRenewalURL(file.Renewal.Identity); err != nil {
-		return nil, fmt.Errorf("renewal.identity: %w", err)
+	if err := file.loadIssuerRules(); err != nil {
+		return nil, err
 	}
-	if err := pkihttp.ValidateRenewalURL(file.Renewal.Grant); err != nil {
-		return nil, fmt.Errorf("renewal.grant: %w", err)
+	if err := pkihttp.ValidateServiceURL(file.PKI.Service); err != nil {
+		return nil, fmt.Errorf("pki.service: %w", err)
 	}
-
 	c := &config{settings: file, host: opts, logger: log.New(cmp.Or(opts.Diagnostics, io.Discard), "", 0)}
 	auth := &c.opts.Auth
 	if auth.RootCA, err = readCertificate(c.PKI.RootCA); err != nil {
 		return nil, err
 	}
-	set, chain, err := c.PKI.load()
+	set, chain, err := loadCredentials(c.PKI)
 	if err != nil {
 		return nil, err
 	}

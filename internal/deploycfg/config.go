@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,15 +15,27 @@ import (
 	"gopkg.d7z.net/nebula/pki"
 )
 
-// Renewal selects an independent signing service for each leaf.
-type Renewal struct {
-	Identity string `yaml:",omitempty"`
-	Grant    string `yaml:",omitempty"`
+// PKI selects the node credentials and optional online certificate service.
+type PKI struct {
+	RootCA      string   `yaml:"root_ca,omitempty"`
+	Cert        string   `yaml:",omitempty"`
+	Key         string   `yaml:",omitempty"`
+	Grant       string   `yaml:",omitempty"`
+	Service     string   `yaml:",omitempty"`
+	Renew       []string `yaml:",omitempty"`
+	IssuersFile string   `yaml:"issuers_file,omitempty"`
+}
+
+// IssuerRule is generated for a specific DER fingerprint in a deployment.
+type IssuerRule struct {
+	Service     *string `yaml:",omitempty"`
+	Certificate string  `yaml:",omitempty"`
+	MinNumber   string  `yaml:"min_number,omitempty"`
 }
 
 // File contains the settings emitted by the signing workspace.
 type File struct {
-	Renewal    Renewal `yaml:",omitempty"`
+	PKI        PKI `yaml:",omitempty"`
 	Deployment `yaml:",inline"`
 	Revocation Revocation `yaml:",omitempty"`
 }
@@ -34,7 +45,6 @@ type Revocation struct {
 	DenyCertificates []string        `yaml:"deny_certificates,omitempty"`
 	CacheDir         string          `yaml:"cache_dir,omitempty"`
 	Interval         time.Duration   `yaml:",omitempty"`
-	CRLs             []CRLSource     `yaml:",omitempty"`
 }
 
 // Deployment contains settings generated for a mesh member.
@@ -207,35 +217,4 @@ func (c Deployment) Bindings(id pki.Identity) ([]Binding, error) {
 		}
 	}
 	return bindings, nil
-}
-
-// CRLSource binds a distribution point to a locally trusted CA certificate.
-type CRLSource struct {
-	Issuer     string
-	IssuerFile string `yaml:"issuer_file,omitempty"`
-	URL        string
-	Via        string `yaml:",omitempty"`
-	MinNumber  string `yaml:"min_number,omitempty"`
-}
-
-// Validate checks the distribution URL against the deployment's network.
-func (s CRLSource) Validate(cluster pki.Cluster, mode string) error {
-	u, err := url.Parse(s.URL)
-	if err != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http" || u.User != nil || u.Fragment != "" {
-		return errors.New("expected an HTTP(S) CRL URL")
-	}
-	switch s.Via {
-	case "", "host":
-	case "mesh":
-		ip, err := netip.ParseAddr(u.Hostname())
-		if err != nil || !cluster.ValidPrimary(ip) {
-			return errors.New("mesh URL requires a member primary IP")
-		}
-		if mode == "none" {
-			return errors.New("mesh CRL subscription requires an IP interface")
-		}
-	default:
-		return fmt.Errorf("unknown via %q", s.Via)
-	}
-	return nil
 }

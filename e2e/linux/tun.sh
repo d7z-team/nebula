@@ -179,50 +179,52 @@ wait "$serverpid"
 kill -TERM "$apid"
 wait "$apid"
 if ip -n a link show nebula0 2>/dev/null; then exit 1; fi
-# Both CRL fetches run while the full-tunnel routing policy is active.
-mkdir publish
+# Pull signed lists over the marked host connection while the default route uses TUN.
+mkdir -p v1/crls
 : > index
-echo 01 > number
-cat > crl.cnf <<'CONF'
+for issuer in root cluster; do
+  echo 01 > "$issuer.number"
+  key=$issuer.key
+  if [[ $issuer == cluster ]]; then key=ca.key; fi
+  cat > "$issuer.cnf" <<CONF
 [ca]
 default_ca = signer
 [signer]
 database = index
-crlnumber = number
-certificate = cluster.pem
-private_key = ca.key
+crlnumber = $issuer.number
+certificate = $issuer.pem
+private_key = $key
 default_md = default
 default_crl_days = 1
 CONF
-pki keygen -out extra.key
-pki request -key extra.key -out extra.csr
-cat cluster.pem root.pem > issuer-chain.pem
-pki issue -role ca -name Extra -path-len 0 -permit-ips '10.13.0.0/25,fd13::/65' -ca issuer-chain.pem -ca-key ca.key -in extra.csr -approved-key "$(pki inspect -in extra.key -fingerprint)" -out a/pki/extra.pem
-echo 01 > extra-number
-sed -e 's/= number/= extra-number/' -e 's/cluster.pem/a\/pki\/extra.pem/' -e 's/ca.key/extra.key/' crl.cnf > extra.cnf
-openssl ca -batch -config extra.cnf -gencrl -out publish/extra.crl
-openssl ca -batch -config crl.cnf -gencrl -out publish/cluster.crl
-ip netns exec b python3 -u -m http.server 8081 --bind :: --directory publish > crl-http.log 2>&1 &
-wait_log crl-http 'Serving HTTP'
+done
+publish() {
+  openssl ca -batch -config "$1.cnf" -gencrl -out list.pem
+  openssl crl -in list.pem -outform DER -out list.der
+  mv list.der "v1/crls/$(fingerprint "$1.pem")"
+}
+publish root
+publish cluster
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=service -addext 'subjectAltName=IP:192.0.2.2' -keyout https.key -out https.pem
+export SSL_CERT_FILE="$lab/https.pem"
+ip netns exec b python3 -u -c 'import http.server,ssl
+server=http.server.ThreadingHTTPServer(("192.0.2.2",8081),http.server.SimpleHTTPRequestHandler)
+ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("https.pem","https.key")
+server.socket=ctx.wrap_socket(server.socket,server_side=True)
+print("ready")
+server.serve_forever()' > crl-http.log 2>&1 &
+wait_log crl-http '^ready'
 cat >> a/node.yml <<YAML
+pki:
+  service: https://192.0.2.2:8081
 revocation:
   interval: 1s
-  crls:
-    - issuer: "$(fingerprint a/pki/extra.pem)"
-      issuer_file: pki/extra.pem
-      via: mesh
-      url: "http://[fd13::2]:8081/extra.crl"
-    - issuer: "$cluster_pin"
-      url: "http://192.0.2.2:8081/cluster.crl"
 YAML
 start a
 wait_log a '^connected .* at tcp://192[.]0[.]2[.]3:4242$'
 ping_from a 198.51.100.2
-wait_log a 'extra.crl accepted number 1'
-# Replace the host object while the tunnel is active.
-openssl ca -batch -config crl.cnf -gencrl -out next.crl
-mv next.crl publish/cluster.crl
-wait_log a 'cluster.crl accepted number 2'
-grep -q 'fd13::1 ' crl-http.log
+publish cluster
+wait_log a "$cluster_pin accepted number 2"
 grep -q '192[.]0[.]2[.]1 ' crl-http.log
-echo "Linux TUN: host and mesh CRL polling, cold IPv6 TCP, dual-stack site/default routes, marked TCP/UDP, reload and cleanup passed"
+echo "Linux TUN: host HTTPS CRL polling, cold IPv6 TCP, dual-stack site/default routes, marked TCP/UDP, reload and cleanup passed"

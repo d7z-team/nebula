@@ -1,7 +1,12 @@
-import type { Issuer } from './api'
+import type { Issuer, RenewalPermission } from './api'
 
 export const nameIssue = (s: string) =>
   s && !/^[a-z0-9_.-]{1,128}$/.test(s) ? '使用 1–128 个小写字母、数字、点、短横线或下划线。' : ''
+
+export function fingerprintIssue(value: string) {
+  const text = value.trim()
+  return text && !/^[0-9a-f]{64}$/i.test(text) ? '请输入 64 个十六进制字符。' : ''
+}
 
 export const options = (values: string[]) => values.map((value) => ({ label: value, value }))
 
@@ -16,13 +21,9 @@ export function saveFile(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function issuerChain(issuers: Issuer[], id?: string) {
-  const chain: Issuer[] = []
-  while (id) {
-    const ca = issuers.find((item) => item.ID === id)
-    if (!ca) break
-    chain.push(ca)
-    id = ca.Parent
-  }
-  return chain
+export function renewalIssue(policy: RenewalPermission, issuer?: Issuer, requireAddress = true) {
+  if (!policy.Enabled) return ''
+  if (requireAddress && !issuer?.ServiceURL) return '缺少证书服务地址'
+  if (policy.Until && Date.parse(policy.Until) <= Date.now()) return '请选择未来的时间。'
+  return ''
 }

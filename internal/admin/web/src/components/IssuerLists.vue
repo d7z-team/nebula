@@ -1,30 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NCheckbox, NFormItem, NInput, NSelect, useDialog } from 'naive-ui'
+import { NAlert, NButton, NCollapse, NCollapseItem, NForm, NFormItem, NInput, useDialog } from 'naive-ui'
 import { date, saveFile } from '../forms'
-import { json, request, type Issuer } from '../api'
-import { act, busy, error, inventory, notice, sync, update } from '../workspace'
+import { operationError, json, request, type Issuer } from '../api'
+import { act, busy, error, inventory, notice, sync } from '../workspace'
 import RecordTable from './RecordTable.vue'
 import ValueList from './ValueList.vue'
 import CredentialFile from './CredentialFile.vue'
 const props = defineProps<{ ca: Issuer }>()
 const query = ref(''),
-  url = ref(props.ca.URL),
-  via = ref(props.ca.Via || 'host'),
-  syncCRL = ref(props.ca.SyncCRL),
   serial = ref(''),
   crl = ref(''),
   dialog = useDialog()
 const path = 'issuers/' + props.ca.ID
-const sourceURL = computed(() => url.value.trim())
-const canSync = computed(() => !!sourceURL.value && via.value === 'host' && !props.ca.CanIssue && !props.ca.Archived)
 const revoked = ref<string[]>()
-const showSerials = ref(false)
-const showDeployments = ref(false)
-const deployments = computed(() => {
-  const peers = new Set(props.ca.Deployments)
-  return inventory.value.Members.filter((m) => peers.has(m.Peer))
-})
+const deployments = computed(() =>
+  (props.ca.Deployments || []).flatMap((t) => {
+    const member = inventory.value.Members.find((m) => m.Peer === t.ID)
+    const membership = member?.Memberships?.find((m) => m.Cluster === t.Cluster)
+    return membership ? [{ ...membership, Peer: t.ID }] : []
+  })
+)
 watch(
   () => props.ca.Number,
   async (_, __, invalidate) => {
@@ -37,22 +33,22 @@ watch(
       const serials = await json<string[] | null>(path + '/revoked')
       if (active) revoked.value = serials || []
     } catch (e) {
-      if (active) error.value = String(e)
+      if (active) error.value = operationError(e)
     }
   },
   { immediate: true }
 )
-function publish() {
+function publish(importing = false) {
   const n = serial.value.trim()
   const send = () =>
     act(async () => {
-      await request(path + '/crl', crl.value ? { CRL: crl.value } : { Serial: n })
+      await request(path + '/crl', importing ? { CRL: crl.value } : { Serial: n })
       serial.value = ''
       crl.value = ''
       await sync()
-      notice.value = '完整 CRL 已保存。'
+      notice.value = '吊销清单已更新。'
     })
-  if (n && !crl.value)
+  if (n && !importing)
     dialog.warning({
       title: '吊销此版本',
       content: props.ca.Name + ' · ' + n,
@@ -66,115 +62,79 @@ function publish() {
 <template>
   <div class="form issuer-lists">
     <section class="record-section">
-      <div class="section-heading">
-        <h3>当前吊销清单</h3>
-        <NButton
-          text
-          type="primary"
-          @click="act(async () => saveFile(await (await request(path + '/list.crl')).blob(), ca.ID + '.crl'))"
-        >
-          导出当前 CRL
-        </NButton>
-      </div>
+      <h3>当前吊销清单</h3>
       <dl>
-        <dt>本地 CRL</dt>
+        <dt>清单编号</dt>
         <dd>#{{ ca.Number }}</dd>
         <dt>签署时间</dt>
         <dd>{{ date(ca.From) }}</dd>
-        <dt>下次更新</dt>
+        <dt>清单有效至</dt>
         <dd>{{ date(ca.NextUpdate) }}</dd>
       </dl>
-      <label>
-        查询本 CA 签发的证书序列号
+      <NFormItem label="查询证书序列号" :show-feedback="false">
         <NInput
           v-model:value="query"
           clearable
           placeholder="十进制序列号"
           :input-props="{ 'aria-label': '查询证书序列号' }"
         />
-      </label>
-      <p v-if="query.trim() && revoked" role="status">
-        {{
-          !/^[1-9][0-9]*$/.test(query.trim())
-            ? '请输入正十进制序列号。'
-            : (revoked?.includes(query.trim()) ? '已列入' : '未列入') +
-              ' ' +
-              ca.ID +
-              ' 的第 ' +
-              ca.Number +
-              ' 号名单；有效至 ' +
-              date(ca.NextUpdate) +
-              '。'
-        }}
-        <span v-if="Date.now() >= Date.parse(ca.NextUpdate)">本地名单已到期，请更新后复查。</span>
-      </p>
-      <details v-if="revoked" @toggle="showSerials = ($event.currentTarget as HTMLDetailsElement).open">
-        <summary>已撤销序列号（{{ revoked?.length || 0 }}）</summary>
-        <ValueList v-if="showSerials" :values="revoked" />
-      </details>
+      </NFormItem>
+      <NAlert v-if="query.trim() && revoked" :type="revoked.includes(query.trim()) ? 'warning' : 'info'">
+        <span role="status">
+          {{
+            !/^[1-9][0-9]*$/.test(query.trim())
+              ? '请输入正十进制序列号。'
+              : revoked.includes(query.trim())
+                ? '已列入此名单'
+                : '未列入此名单'
+          }}
+        </span>
+      </NAlert>
+      <NAlert v-if="Date.now() >= Date.parse(ca.NextUpdate)" type="warning">本地名单已到期</NAlert>
     </section>
-    <form class="record-section" @submit.prevent="publish">
-      <h3>更新吊销清单</h3>
-      <label v-if="ca.CanIssue">
-        手工录入序列号
-        <NInput v-model:value="serial" placeholder="十进制，留空刷新名单" :input-props="{ pattern: '[1-9][0-9]*' }" />
-      </label>
-      <CredentialFile label="外部完整 CRL" crl v-model="crl" />
+    <NForm v-if="ca.CanIssue" class="record-section" @submit.prevent="publish()">
+      <NFormItem label="按序列号吊销" :show-feedback="false">
+        <NInput
+          v-model:value="serial"
+          placeholder="十进制序列号"
+          :input-props="{ 'aria-label': '待吊销序列号', pattern: '[1-9][0-9]*' }"
+        />
+      </NFormItem>
       <div class="form-footer">
-        <NButton attr-type="submit" :disabled="busy || (!ca.CanIssue && !crl)">
-          {{ crl ? '导入 CRL' : serial ? '吊销此版本' : '刷新名单' }}
-        </NButton>
+        <NButton attr-type="submit" :disabled="busy">{{ serial ? '吊销此版本' : '刷新名单' }}</NButton>
       </div>
-    </form>
-    <form
-      class="record-section"
-      @submit.prevent="
-        update(
-          path + '/source',
-          { URL: sourceURL, Via: sourceURL ? via : '', SyncCRL: canSync && syncCRL },
-          '名单下载设置已保存。'
-        )
-      "
-    >
-      <h3>名单下载设置</h3>
-      <div class="grid">
-        <NFormItem label="吊销名单下载地址（可选）" :show-feedback="false">
-          <NInput
-            v-model:value="url"
-            placeholder="留空时节点默认不订阅"
-            :input-props="{ type: 'url', 'aria-label': '吊销名单下载地址' }"
-          />
-        </NFormItem>
-        <NFormItem v-if="sourceURL" label="访问网络" :show-feedback="false">
-          <NSelect
-            aria-label="拉取网络"
-            v-model:value="via"
-            :options="[
-              { value: 'host', label: '宿主网络' },
-              { value: 'mesh', label: '集群网络（补充签发者）', disabled: ca.ID === 'root' || ca.ID === 'cluster' }
-            ]"
-          />
-        </NFormItem>
-      </div>
-      <NCheckbox v-if="canSync" v-model:checked="syncCRL">在线签发服务同步此名单</NCheckbox>
-      <details @toggle="showDeployments = ($event.currentTarget as HTMLDetailsElement).open">
-        <summary>受此设置影响的部署（{{ ca.Deployments?.length || 0 }}）</summary>
-        <template v-if="showDeployments">
-          <RecordTable v-if="deployments.length" label="引用部署" :columns="['节点名称', 'PeerID']">
-            <tr v-for="m in deployments" :key="m.Peer">
-              <td>{{ m.Name }}</td>
-              <td>
-                <code>{{ m.Peer }}</code>
-              </td>
-            </tr>
-          </RecordTable>
-          <span v-else>暂无引用部署</span>
-        </template>
-      </details>
-      <div class="form-footer">
-        <NButton type="primary" attr-type="submit" :disabled="busy">保存名单下载设置</NButton>
-      </div>
-    </form>
+    </NForm>
+    <NCollapse>
+      <NCollapseItem v-if="revoked?.length" :title="'已撤销序列号（' + revoked.length + '）'" name="serials">
+        <ValueList :values="revoked" />
+      </NCollapseItem>
+      <NCollapseItem title="离线交接" name="file">
+        <NForm class="form" @submit.prevent="publish(true)">
+          <CredentialFile label="外部签发的完整吊销清单" crl v-model="crl" />
+          <div class="form-footer">
+            <NButton
+              text
+              type="primary"
+              @click="act(async () => saveFile(await (await request(path + '/list.crl')).blob(), ca.ID + '.crl'))"
+            >
+              导出清单
+            </NButton>
+            <NButton attr-type="submit" :disabled="busy || !crl">导入清单</NButton>
+          </div>
+        </NForm>
+      </NCollapseItem>
+      <NCollapseItem v-if="deployments.length" :title="'关联部署（' + deployments.length + '）'" name="deployments">
+        <RecordTable label="使用此清单的部署" :columns="['节点名称', '集群', '节点 ID']">
+          <tr v-for="m in deployments" :key="m.Peer + '/' + m.Cluster">
+            <td>{{ m.Grant.Name }}</td>
+            <td>{{ m.Cluster }}</td>
+            <td>
+              <code>{{ m.Peer }}</code>
+            </td>
+          </tr>
+        </RecordTable>
+      </NCollapseItem>
+    </NCollapse>
   </div>
 </template>
 <style scoped>

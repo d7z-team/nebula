@@ -34,7 +34,7 @@ make build
 
 ## Usage
 
-The receiver below connects to a member by its mesh IP and logs incoming packets. Supply the local node's credentials, approved topology, and transport in `nebula.Options`. A UDP socket enables QUIC. [Loading credentials and configuring a node](docs/integration.md)
+The receiver below connects to a member by its mesh IP and logs incoming packets. For this example, supply local credentials and transport, and include the remote member's physical endpoint in the topology. A UDP socket enables QUIC. To discover the member through an entry peer instead, connect to that peer before calling `ConnectPeer`. [Loading credentials and configuring a node](docs/integration.md)
 
 ```go
 package meshapp
@@ -85,7 +85,7 @@ From the repository root, run an example with a command such as `go run ./exampl
 - Attach a gVisor stack, route a subnet through a gateway, or drain an anycast service while existing TCP connections finish. [Gateway](examples/gateway) · [Addressing](examples/addressing) · [Anycast](examples/anycast)
 - Forward a host UDP socket to a mesh service or use a Linux TUN device for host applications. [User-space forwarding](examples/netstack) · [Linux TUN](examples/tun)
 - Serve HTTPS, HTTP/3, and mesh traffic on the same port. [Port sharing](examples/portshare)
-- Embed the node-facing HTTPS renewal and CRL handler. [Signing service](examples/authority) · [Deployment and reverse proxy](docs/admin.md#在线续约)
+- Serve signed CRLs and renew node credentials from one HTTPS endpoint. [Certificate service](examples/authority) · [Deployment and reverse proxy](docs/admin.md#证书服务)
 - Issue credentials or run peers in separate processes using PEM files. [PKI](examples/pki) · [Two-process walkthrough](docs/quickstart.md)
 
 ## Documentation

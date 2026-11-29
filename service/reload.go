@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"gopkg.d7z.net/nebula"
@@ -38,8 +39,9 @@ func (c *config) restartFields(next *settings) []string {
 			fields = append(fields, name)
 		}
 	}
-	changed("renewal.identity", c.Renewal.Identity != next.Renewal.Identity)
-	changed("renewal.grant", c.Renewal.Grant != next.Renewal.Grant)
+	changed("pki.service", c.PKI.Service != next.PKI.Service)
+	changed("pki.renew", !slices.Equal(c.PKI.Renew, next.PKI.Renew))
+	changed("pki.issuers_file", c.PKI.IssuersFile != next.PKI.IssuersFile || !reflect.DeepEqual(c.issuerRules, next.issuerRules))
 	changed("management", c.host.SocketPath == "" && c.Management != next.Management)
 	changed("pki.root_ca", c.PKI.RootCA != next.PKI.RootCA)
 	changed("pki.cert", c.PKI.Cert != next.PKI.Cert)
@@ -71,7 +73,6 @@ func (c *config) restartFields(next *settings) []string {
 	changed("dial_timeout", c.DialTimeout != next.DialTimeout)
 	changed("revocation.cache_dir", c.Revocation.CacheDir != next.Revocation.CacheDir)
 	changed("revocation.interval", c.Revocation.Interval != next.Revocation.Interval)
-	changed("revocation.crls", !slices.Equal(c.Revocation.CRLs, next.Revocation.CRLs))
 	return fields
 }
 
@@ -94,6 +95,9 @@ func (c *config) reload(ctx context.Context, node *nebula.Node, r *revocations) 
 	if err != nil {
 		record("config", false, err)
 	} else {
+		if err := next.loadIssuerRules(); err != nil {
+			record("pki.issuers_file", false, err)
+		}
 		report.Restart = c.restartFields(next)
 		endpoints, parseErr := deploycfg.StaticEndpoints(next.StaticPeers, c.cluster)
 		if parseErr != nil {
@@ -109,10 +113,10 @@ func (c *config) reload(ctx context.Context, node *nebula.Node, r *revocations) 
 		record("revocation.policy", true, node.Revalidate(ctx))
 	}
 
-	set, _, err := c.PKI.load()
+	set, _, err := loadCredentials(c.PKI)
 	active := &c.opts.Auth.Certificates
 	changed := err == nil && !sameCertificateChains(*active, set)
-	if changed && len(r.sources) > 0 && !slices.EqualFunc(active.Grant[1:], set.Grant[1:], bytes.Equal) {
+	if changed && (c.PKI.Service != "" || c.PKI.IssuersFile != "") && !slices.EqualFunc(active.Grant[1:], set.Grant[1:], bytes.Equal) {
 		err = errors.New("restart to change the grant issuer chain and its CRL sources")
 	} else if changed {
 		err = node.ReloadCertificates(ctx, set)

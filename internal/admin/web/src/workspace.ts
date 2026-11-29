@@ -1,7 +1,7 @@
 import { ref, shallowRef } from 'vue'
-import { json, request, type Inventory } from './api'
+import { operationError, json, request, type Inventory } from './api'
 
-export const inventory = shallowRef<Inventory>({ Issuers: [], Members: [], Pending: [] })
+export const inventory = shallowRef<Inventory>({ ServiceURL: '', Issuers: [], Members: [], Pending: [] })
 export const busy = ref(false),
   error = ref(''),
   notice = ref('')
@@ -23,7 +23,7 @@ export async function act<T>(action: () => Promise<T>) {
   try {
     return await action()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = operationError(e)
   } finally {
     busy.value = false
   }

@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"math/big"
@@ -113,24 +112,22 @@ func (ws *Workspace) refreshCRLs(client *http.Client) {
 	var ids []string
 	external := make(map[string]string)
 	err := ws.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(authorities)).ForEach(func(k, v []byte) error {
-			var a authority
-			if err := json.Unmarshal(v, &a); err != nil {
-				return err
-			}
-			if a.URL == "" || a.Archived {
-				return nil
-			}
-			if tx.Bucket([]byte(signers)).Get(k) == nil {
-				if a.SyncCRL {
-					external[string(k)] = a.URL
-				}
-				return nil
-			}
-			list, err := x509.ParseRevocationList(a.CRL)
+		store := ws.issuers(tx)
+		return tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
+			a, err := store.get(string(k))
 			if err != nil {
 				return err
 			}
+			if a.Archived {
+				return nil
+			}
+			if tx.Bucket([]byte(signers)).Get(k) == nil {
+				if a.serviceURL != "" {
+					external[string(k)] = pkihttp.CRLURL(a.serviceURL, pkihttp.Fingerprint(a.Cert))
+				}
+				return nil
+			}
+			list := a.list
 			if time.Until(list.NextUpdate) <= 7*24*time.Hour {
 				ids = append(ids, string(k))
 			}
@@ -148,7 +145,7 @@ func (ws *Workspace) refreshCRLs(client *http.Client) {
 			if err != nil {
 				return err
 			}
-			if a.URL == "" || a.Archived || pending(tx, "ca", id) || time.Until(a.list.NextUpdate) > 7*24*time.Hour {
+			if a.Archived || pending(tx, "ca", id) || time.Until(a.list.NextUpdate) > 7*24*time.Hour {
 				return nil
 			}
 			_, err = s.publishCRL(id, nil)
@@ -166,11 +163,11 @@ func (ws *Workspace) refreshCRLs(client *http.Client) {
 		data, err := pkihttp.FetchCRL(ws.ctx, client, url)
 		if err == nil {
 			err = ws.db.Update(func(tx *bolt.Tx) error {
-				a, err := read[authority](tx, authorities, id)
+				a, err := ws.issuers(tx).get(id)
 				if err != nil {
 					return err
 				}
-				if !a.SyncCRL || a.URL != url || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
+				if pkihttp.CRLURL(a.serviceURL, pkihttp.Fingerprint(a.Cert)) != url || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
 					return nil
 				}
 				return a.acceptCRL(tx, id, data)

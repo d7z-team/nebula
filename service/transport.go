@@ -91,7 +91,7 @@ func socketNetwork(protocol string, ip netip.Addr) string {
 func (c *config) hostDialer() *net.Dialer {
 	d := &net.Dialer{Control: c.host.SocketControl}
 	if c.Transport.SocketMark != 0 {
-		d.Control = socketControl(c.Transport.SocketMark, "")
+		d.Control = socketControl(c.Transport.SocketMark)
 	}
 	if d.Control != nil {
 		d.Resolver = &net.Resolver{PreferGo: true, Dial: (&net.Dialer{Control: d.Control}).DialContext}

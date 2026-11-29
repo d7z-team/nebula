@@ -6,8 +6,9 @@ import DeploymentFields from './DeploymentFields.vue'
 import ExpiryField from './ExpiryField.vue'
 import NetworkList from './NetworkList.vue'
 import { networkErrors, socketIP } from '../network-fields'
-import { nameIssue } from '../forms'
-import type { Member, Issuer, MemberInput, MemberSummary } from '../api'
+import RenewalField from './RenewalField.vue'
+import { fingerprintIssue, nameIssue, renewalIssue } from '../forms'
+import type { RenewalPermission, Member, Issuer, MemberInput, MemberSummary } from '../api'
 const props = defineProps<{
   issuers: Issuer[]
   members: MemberSummary[]
@@ -15,23 +16,44 @@ const props = defineProps<{
   member?: Member
   kind: 'identity' | 'grant' | 'pair' | 'change' | 'reissue' | 'readmit'
   initialIssuer?: string
+  initialCluster?: string
 }>()
-const emit = defineEmits<{ submit: [data: MemberInput]; cancel: [] }>()
+const emit = defineEmits<{ submit: [data: MemberInput, cluster: string]; cancel: []; address: [issuer: Issuer] }>()
 const known = props.member,
   identity = props.kind === 'identity' || props.kind === 'reissue',
   readmit = props.kind === 'readmit',
   savedCSR = known?.HasCSR && props.kind !== 'reissue',
   grant = props.kind === 'grant' || props.kind === 'change' || readmit,
   change = props.kind === 'change'
+const eligible = computed(() =>
+  props.issuers.filter(
+    (i) =>
+      i.Role === 'cluster' &&
+      !i.Issue &&
+      !i.Archived &&
+      !(grant && !known?.Grant && known?.Memberships?.some((m) => m.Cluster === i.ID))
+  )
+)
+const selectedCluster = ref(
+  eligible.value.some((i) => i.ID === props.initialCluster)
+    ? props.initialCluster!
+    : eligible.value.length === 1
+      ? eligible.value[0].ID
+      : ''
+)
+const cluster = computed(() => eligible.value.find((i) => i.ID === selectedCluster.value))
 const limits = (!known && props.kind === 'pair') || (grant && (!known?.Grant || change || readmit))
 const method = ref(savedCSR ? 'saved' : 'csr'),
   expiry = ref<string | null>(),
   deploy = ref<InstanceType<typeof DeploymentFields>>()
 const form = reactive({
   Name: readmit || change ? known?.Grant?.SignedName || '' : known?.Name || '',
-  Issuer: !readmit && known?.Grant ? known.Issuer : props.initialIssuer || 'cluster',
-  IPv4: readmit ? '' : known?.Addresses.ipv4 || '',
-  IPv6: readmit ? '' : known?.Addresses.ipv6 || '',
+  Issuer:
+    !readmit && known?.Grant
+      ? known.Issuer
+      : (selectedCluster.value === props.initialCluster && props.initialIssuer) || selectedCluster.value,
+  IPv4: readmit ? '' : known?.Addresses?.ipv4 || '',
+  IPv6: readmit ? '' : known?.Addresses?.ipv6 || '',
   routes: readmit ? [] : [...(known?.Routes || [])],
   vips: readmit ? [] : [...(known?.VIPs || [])],
   CSR: '',
@@ -54,16 +76,24 @@ watch(
 )
 const methods = computed(() =>
   external.value
-    ? [{ value: 'import', label: '导入签发结果' }]
+    ? [{ value: 'import', label: '导入已签发证书' }]
     : [
-        ...(savedCSR ? [{ value: 'saved', label: '使用已登记 CSR' }] : []),
-        { value: 'csr', label: '使用终端 CSR' },
-        ...(!known && props.kind === 'pair' ? [{ value: 'generate', label: '生成首次部署私钥' }] : []),
-        { value: 'import', label: '导入签发结果' }
+        ...(savedCSR ? [{ value: 'saved', label: '使用已登记的签发申请' }] : []),
+        { value: 'csr', label: '上传签发申请（CSR）' },
+        ...(!known && props.kind === 'pair' ? [{ value: 'generate', label: '生成节点私钥并签发' }] : []),
+        { value: 'import', label: '导入已签发证书' }
       ]
 )
 const signer = computed(() => props.issuers.find((i) => i.ID === form.Issuer))
-const cluster = computed(() => props.issuers.find((i) => i.ID === 'cluster'))
+const rootCA = computed(() => props.issuers.find((c) => c.ID === 'root'))
+const identityPolicy = ref<RenewalPermission>({ Enabled: false }),
+  grantPolicy = ref<RenewalPermission>({ Enabled: false })
+const newIdentity = !known && (identity || props.kind === 'pair')
+const newGrant = props.kind === 'pair' || readmit || (props.kind === 'grant' && !known?.Grant)
+const needsCluster = !identity && !known?.Grant
+watch(selectedCluster, (id) => {
+  form.Issuer = id
+})
 const editLimits = computed(() => limits && (method.value !== 'import' || change))
 function primaryError(family: 'IPv4' | 'IPv6') {
   if (!editLimits.value) return ''
@@ -77,20 +107,24 @@ function primaryError(family: 'IPv4' | 'IPv6') {
   if (issue || !change) return issue
   const ip = socketIP(address, false)?.address
   const route = known?.Settings.Routes.Accept?.find((r) => r.via && r.via === ip)
-  return route ? '请先调整远端路由 ' + route.prefix + ' 的固定网关。' : ''
+  return route ? '请先调整前往 ' + route.prefix + ' 的固定网关。' : ''
 }
 const errors = computed(() => ({
+  identityRenewal: newIdentity && renewalIssue(identityPolicy.value, rootCA.value),
+  grantRenewal: newGrant && renewalIssue(grantPolicy.value, signer.value),
   name: !known || change || readmit ? nameIssue(form.Name) : '',
-  fingerprint:
-    method.value === 'csr' && form.Fingerprint && !/^[a-f0-9]{64}$/i.test(form.Fingerprint.trim())
-      ? '指纹需要 64 个十六进制字符。'
-      : '',
+  fingerprint: method.value === 'csr' ? fingerprintIssue(form.Fingerprint) : '',
   IPv4: primaryError('IPv4'),
   IPv6: primaryError('IPv6'),
   routes: editLimits.value ? networkErrors(form.routes, 'prefix', { within: signer.value?.Routes || [] }) : [],
   vips: editLimits.value ? networkErrors(form.vips, 'address', { within: signer.value?.Pools || [] }) : []
 }))
-const invalid = computed(() => Object.values(errors.value).flat().some(Boolean) || deploy.value?.invalid)
+const invalid = computed(
+  () =>
+    (!identity && (!cluster.value || !form.Issuer)) ||
+    Object.values(errors.value).flat().some(Boolean) ||
+    deploy.value?.invalid
+)
 function submit() {
   if (invalid.value) return
   const data: MemberInput = {
@@ -101,6 +135,8 @@ function submit() {
     not_after: method.value === 'import' ? undefined : expiry.value || undefined,
     ...deploy.value?.values()
   }
+  if (newIdentity) data.IdentityRenewal = identityPolicy.value
+  if (newGrant) data.GrantRenewal = grantPolicy.value
   if (editLimits.value) {
     data.Routes = form.routes.map((r) => r.trim())
     data.VIPs = form.vips.map((v) => v.trim())
@@ -112,12 +148,20 @@ function submit() {
     data.NodePEM = form.NodePEM
     data.GrantPEM = form.GrantPEM
   }
-  emit('submit', data)
+  emit('submit', data, identity ? '' : selectedCluster.value)
 }
 </script>
 <template>
   <NForm class="editor-form" :disabled="busy" @submit.prevent="submit">
     <div class="editor-fields form">
+      <NFormItem v-if="needsCluster" label="目标集群" :show-feedback="false">
+        <NSelect
+          aria-label="目标集群"
+          v-model:value="selectedCluster"
+          placeholder="选择集群"
+          :options="eligible.map((i) => ({ label: i.Name, value: i.ID }))"
+        />
+      </NFormItem>
       <div v-if="!member || limits" class="grid">
         <NFormItem
           label="证书名称"
@@ -127,38 +171,38 @@ function submit() {
         >
           <NInput v-model:value="form.Name" :input-props="{ required: true }" placeholder="edge-01" />
         </NFormItem>
-        <label v-if="limits">
-          授权签发者
+        <NFormItem v-if="limits" label="授权签发者" :show-feedback="false">
           <NSelect
+            aria-label="授权签发者"
             v-model:value="form.Issuer"
             :options="
               issuers
-                .filter((i) => i.ID !== 'root' && !i.Archived && !i.Issue)
+                .filter((i) => i.Cluster === selectedCluster && !i.Archived && !i.Issue)
                 .map((i) => ({ value: i.ID, label: i.Name }))
             "
           />
-        </label>
+        </NFormItem>
       </div>
-      <p v-if="readmit">核对此次授权的签发者、地址和权限。原授权保留在签发历史中。</p>
-      <p v-if="kind === 'reissue'">核验申请人和同钥 CSR 的指纹，或导入普通根新签发的同钥身份。</p>
-      <label>
-        凭据来源
-        <NSelect aria-label="凭据来源" v-model:value="method" :options="methods" />
-      </label>
+      <NFormItem label="签发方式" :show-feedback="false">
+        <NSelect aria-label="签发方式" v-model:value="method" :options="methods" />
+      </NFormItem>
       <template v-if="method === 'csr'">
-        <CredentialFile label="签名请求 · PEM" v-model="form.CSR" />
+        <CredentialFile label="签发申请文件（CSR）" v-model="form.CSR" />
         <NFormItem
-          label="已核对的 SPKI SHA-256"
-          :feedback="errors.fingerprint"
-          :show-feedback="!!errors.fingerprint"
+          label="已核对的公钥指纹（SHA-256）"
+          :feedback="errors.fingerprint || '通过独立的可信渠道向申请方核对指纹。'"
           :validation-status="errors.fingerprint ? 'error' : undefined"
         >
-          <NInput v-model:value="form.Fingerprint" :input-props="{ required: true, pattern: '[0-9a-fA-F]{64}' }" />
+          <NInput
+            v-model:value="form.Fingerprint"
+            placeholder="64 个十六进制字符"
+            :input-props="{ required: true, spellcheck: false, 'aria-label': '已核对的公钥指纹（SHA-256）' }"
+          />
         </NFormItem>
       </template>
       <template v-if="method === 'import'">
-        <CredentialFile v-if="!grant" label="节点身份证书 · PEM" v-model="form.NodePEM" />
-        <CredentialFile v-if="!identity" label="集群授权 · PEM" v-model="form.GrantPEM" />
+        <CredentialFile v-if="!grant" label="节点身份证书（PEM）" v-model="form.NodePEM" />
+        <CredentialFile v-if="!identity" label="集群授权证书（PEM）" v-model="form.GrantPEM" />
       </template>
       <div v-if="editLimits" class="form">
         <div class="grid">
@@ -177,10 +221,44 @@ function submit() {
             />
           </NFormItem>
         </div>
-        <NetworkList label="授权路由网段" placeholder="192.0.2.0/24" v-model="form.routes" :errors="errors.routes" />
-        <NetworkList label="证书允许任播地址" placeholder="192.0.2.80" v-model="form.vips" :errors="errors.vips" />
+        <NetworkList
+          label="允许节点发布的网段"
+          placeholder="192.0.2.0/24"
+          v-model="form.routes"
+          :errors="errors.routes"
+        />
+        <NetworkList
+          label="允许节点使用的任播地址"
+          placeholder="192.0.2.80"
+          v-model="form.vips"
+          :errors="errors.vips"
+        />
       </div>
-      <NCollapse v-if="kind === 'pair' || readmit" display-directive="show">
+      <ExpiryField
+        v-if="method !== 'import'"
+        fallback="三个月，最长至签发链到期"
+        :current="identity ? member?.Identity.Expires : !readmit ? member?.Grant?.Expires : undefined"
+        :limit="issuers.find((i) => i.ID === issuer)?.Expires"
+        @change="(v) => (expiry = v)"
+      />
+      <section v-if="newIdentity || newGrant" class="form">
+        <h3>自动续约</h3>
+        <RenewalField
+          v-if="newIdentity && rootCA"
+          v-model="identityPolicy"
+          label="节点身份"
+          :issuer="rootCA"
+          @address="(ca) => $emit('address', ca)"
+        />
+        <RenewalField
+          v-if="newGrant && signer"
+          v-model="grantPolicy"
+          label="集群授权"
+          :issuer="signer"
+          @address="(ca) => $emit('address', ca)"
+        />
+      </section>
+      <NCollapse v-if="(kind === 'pair' || newGrant) && cluster" display-directive="show">
         <NCollapseItem name="deployment">
           <template #header>
             部署设置
@@ -188,23 +266,15 @@ function submit() {
           </template>
           <DeploymentFields
             ref="deploy"
-            :exporting="kind === 'pair'"
             :members="members"
-            :issuers="issuers"
-            :issuer="form.Issuer"
+            :cluster="cluster"
+            :key="selectedCluster"
             :primary-addresses="editLimits ? [form.IPv4, form.IPv6] : []"
             :routes="editLimits ? form.routes : undefined"
             :vips="editLimits ? form.vips : undefined"
           />
         </NCollapseItem>
       </NCollapse>
-      <ExpiryField
-        v-if="method !== 'import'"
-        fallback="三个自然月，受签发链限制"
-        :current="identity ? member?.Identity.Expires : !readmit ? member?.Grant?.Expires : undefined"
-        :limit="issuers.find((i) => i.ID === issuer)?.Expires"
-        @change="(v) => (expiry = v)"
-      />
     </div>
     <div class="form-footer">
       <NButton :disabled="busy" @click="$emit('cancel')">取消</NButton>
@@ -214,7 +284,7 @@ function submit() {
         :disabled="
           busy ||
           invalid ||
-          (method === 'csr' && !form.CSR) ||
+          (method === 'csr' && (!form.CSR || !form.Fingerprint.trim())) ||
           (method === 'import' && ((!grant && !form.NodePEM) || (!identity && !form.GrantPEM))) ||
           (method !== 'import' && expiry === null)
         "
