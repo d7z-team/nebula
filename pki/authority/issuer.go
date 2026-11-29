@@ -1,16 +1,14 @@
-package admin
+package authority
 
 import (
 	"bytes"
 	"crypto"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/netip"
 	"strings"
 	"sync"
@@ -22,6 +20,8 @@ import (
 )
 
 type authority struct {
+	SyncCRL            bool     `json:",omitempty"`
+	RenewalURL         string   `json:",omitempty"`
 	DefaultStaticPeers []string `json:",omitempty"`
 	URL, Via           string
 	Parent             string
@@ -348,71 +348,4 @@ func createCA(key crypto.Signer, in authorityInput, parent pki.Issuer, now time.
 		return nil, err
 	}
 	return parent.IssueCA(csr, profile, sha256.Sum256(csr.RawSubjectPublicKeyInfo))
-}
-
-// publishCRL uses the new CA key for its first CRL and resolves existing signers on demand.
-func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ...string) (string, error) {
-	tx := store.tx
-	a, err := read[authority](tx, authorities, id)
-	if err != nil {
-		return "", err
-	}
-	cert, err := x509.ParseCertificate(a.Cert)
-	if err != nil {
-		return "", err
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
-		return "", errors.New("issuer outside validity window")
-	}
-	next := &x509.RevocationList{Number: new(big.Int), ThisUpdate: now, NextUpdate: now.AddDate(0, 0, 30)}
-	if len(a.CRL) > 0 {
-		prev, e := x509.ParseRevocationList(a.CRL)
-		if e != nil {
-			return "", e
-		}
-		if prev.ThisUpdate.After(now) {
-			return "", errors.New("clock precedes the last CRL")
-		}
-		next.Number.Set(prev.Number)
-		next.RevokedCertificateEntries = prev.RevokedCertificateEntries
-	}
-	before := len(next.RevokedCertificateEntries)
-	var recorded map[string]time.Time
-	for _, serial := range serials {
-		if serial == "" {
-			continue
-		}
-		n, ok := new(big.Int).SetString(serial, 10)
-		if !ok || n.Sign() <= 0 || n.BitLen() > 160 {
-			return "", errors.New("invalid decimal certificate serial")
-		}
-		if recorded == nil {
-			recorded = revocationTimes(next)
-		}
-		key := n.String()
-		if _, found := recorded[key]; found {
-			continue
-		}
-		recorded[key] = now
-		next.RevokedCertificateEntries = append(next.RevokedCertificateEntries, x509.RevocationListEntry{SerialNumber: n, RevocationTime: now})
-	}
-	if len(serials) > 0 && serials[0] != "" && before == len(next.RevokedCertificateEntries) {
-		return next.Number.String(), nil
-	}
-	if signer == nil {
-		signer, err = store.signer(id)
-		if err != nil {
-			return "", err
-		}
-	}
-	next.Number.Add(next.Number, big.NewInt(1))
-	a.CRL, err = x509.CreateRevocationList(rand.Reader, next, cert, signer)
-	if err != nil {
-		return "", err
-	}
-	if err := put(tx, authorities, id, a); err != nil {
-		return "", err
-	}
-	return next.Number.String(), nil
 }

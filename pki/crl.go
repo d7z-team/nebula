@@ -49,6 +49,32 @@ func ParseFullCRL(data []byte, issuer *x509.Certificate) (*x509.RevocationList, 
 	return list, nil
 }
 
+// ParseCRLUpdate verifies a full list and its continuity with a previously
+// accepted list for the same issuer. A nil previous list starts a new history.
+// The caller checks the validity window at the point of use.
+func ParseCRLUpdate(data []byte, issuer *x509.Certificate, previous *x509.RevocationList) (*x509.RevocationList, error) {
+	next, err := ParseFullCRL(data, issuer)
+	if err != nil || previous == nil || bytes.Equal(next.Raw, previous.Raw) {
+		return next, err
+	}
+	if next.Number.Cmp(previous.Number) <= 0 || next.ThisUpdate.Before(previous.ThisUpdate) {
+		return nil, fmt.Errorf("CRL rollback or conflicting number %s (current %s)", next.Number, previous.Number)
+	}
+	if len(previous.RevokedCertificateEntries) > 0 {
+		missing := make(map[string]bool, len(previous.RevokedCertificateEntries))
+		for _, e := range previous.RevokedCertificateEntries {
+			missing[e.SerialNumber.String()] = true
+		}
+		for _, e := range next.RevokedCertificateEntries {
+			delete(missing, e.SerialNumber.String())
+		}
+		if len(missing) != 0 {
+			return nil, errors.New("full CRL must retain recorded withdrawals")
+		}
+	}
+	return next, nil
+}
+
 // RevocationIndex matches serial numbers within their signing authority.
 // Build an index from verified lists before sharing it with readers.
 type RevocationIndex map[issuedSerial]bool

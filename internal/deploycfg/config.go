@@ -16,8 +16,15 @@ import (
 	"gopkg.d7z.net/nebula/pki"
 )
 
-// File contains the deployment and revocation settings emitted by the signing workspace.
+// Renewal selects an independent signing service for each leaf.
+type Renewal struct {
+	Identity string `yaml:",omitempty"`
+	Grant    string `yaml:",omitempty"`
+}
+
+// File contains the settings emitted by the signing workspace.
 type File struct {
+	Renewal    Renewal `yaml:",omitempty"`
 	Deployment `yaml:",inline"`
 	Revocation Revocation `yaml:",omitempty"`
 }
@@ -32,13 +39,15 @@ type Revocation struct {
 
 // Deployment contains settings generated for a mesh member.
 type Deployment struct {
-	BytesPerSecond int          `yaml:"bytes_per_second,omitempty"`
-	Management     bool         `yaml:"management,omitempty"`
-	StaticPeers    []string     `yaml:"static_peers,omitempty"`
-	Relay          bool         `yaml:"relay,omitempty"`
-	AnycastIPs     []netip.Addr `yaml:"anycast_ips,omitempty"`
-	Broadcast      bool         `yaml:"broadcast,omitempty"`
-	Multicast      struct {
+	MaxCircuits         int          `yaml:"max_circuits,omitempty"`
+	CircuitsPerNeighbor int          `yaml:"circuits_per_neighbor,omitempty"`
+	BytesPerSecond      int          `yaml:"bytes_per_second,omitempty"`
+	Management          bool         `yaml:"management,omitempty"`
+	StaticPeers         []string     `yaml:"static_peers,omitempty"`
+	Relay               bool         `yaml:"relay,omitempty"`
+	AnycastIPs          []netip.Addr `yaml:"anycast_ips,omitempty"`
+	Broadcast           bool         `yaml:"broadcast,omitempty"`
+	Multicast           struct {
 		Enabled bool         `yaml:",omitempty"`
 		Groups  []netip.Addr `yaml:",omitempty"`
 	} `yaml:",omitempty"`
@@ -74,6 +83,9 @@ func (c Deployment) Validate(cluster pki.Cluster, id pki.Identity) error {
 }
 
 func (c Deployment) Topology(id pki.Identity) (nebula.Topology, error) {
+	if c.MaxCircuits < 0 || c.CircuitsPerNeighbor < 0 {
+		return nebula.Topology{}, errors.New("max_circuits and circuits_per_neighbor must be non-negative")
+	}
 	local := nebula.Member{
 		ID: id.ID, IPv4: id.IPv4, IPv6: id.IPv6,
 		Transit: c.Relay, BytesPerSecond: c.BytesPerSecond,

@@ -82,7 +82,7 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		return localapi.Snapshot{}, err
 	}
 	node := s.node
-	snapshot := localapi.Snapshot{Revocations: r.Revocations, Node: node.ControlStatus(), Addresses: node.Addresses(), Relay: node.RelayStatus()}
+	snapshot := localapi.Snapshot{Renewals: r.Renewals, Revocations: r.Revocations, Node: node.ControlStatus(), Addresses: node.Addresses(), Relay: node.RelayStatus()}
 	snapshot.Forwards = slices.Clone(s.forwards)
 	snapshot.DirectNeighbors, snapshot.DirectPaths, snapshot.RelayPaths = node.PathCounts()
 	if !ip.IsValid() {

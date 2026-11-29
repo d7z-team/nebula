@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"bytes"
@@ -65,11 +65,11 @@ func TestChaosUnlockDuringWithdrawal(t *testing.T) {
 	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Password: "cluster pass", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}}, 201)
 	w.call("POST", "members", memberInput{Name: "edge", Generate: true}, 200)
 	dir := filepath.Dir(w.db.Path())
-	require.NoError(t, w.db.Close())
-	db, err := openWorkspace(dir)
+	require.NoError(t, w.Close())
+	db, err := Open(dir)
 	require.NoError(t, err)
-	defer db.Close()
-	w = workspaceTest{t, db, handler(db)}
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	w = workspaceTest{t, db, db.ManagementHandler()}
 	m := w.view().Members[0]
 	path := "members/" + m.Peer
 	w.call("GET", path+"/bundle", nil, 200)

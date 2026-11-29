@@ -1,27 +1,23 @@
-package admin
+package authority
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"net"
 	"net/http"
-	"net/netip"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/pki"
 
 	bolt "go.etcd.io/bbolt"
 )
+
+const maxManagementBody = 24 << 20
 
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -29,7 +25,7 @@ func writeJSON(w http.ResponseWriter, value any) {
 }
 
 func inspectCertificate(w http.ResponseWriter, r *http.Request) {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 24<<20))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxManagementBody))
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -70,8 +66,8 @@ func inspectCertificate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, result)
 }
 
-func decode(w http.ResponseWriter, r *http.Request, v any) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<20))
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		return err
@@ -93,9 +89,9 @@ func writeAPIError(w http.ResponseWriter, err error, status int) {
 	http.Error(w, err.Error(), status)
 }
 
-func handler(db *bolt.DB) http.Handler {
-	var unlocked sync.Map
-	issuers := func(tx *bolt.Tx) *issuerStore { return &issuerStore{tx: tx, unlocked: &unlocked} }
+// ManagementHandler exposes the trusted local administration API, including signing and unlock.
+func (ws *Workspace) ManagementHandler() http.Handler {
+	db, issuers := ws.db, ws.issuers
 	mux := http.NewServeMux()
 	download := func(w http.ResponseWriter, name, kind string, data []byte) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
@@ -103,7 +99,7 @@ func handler(db *bolt.DB) http.Handler {
 		_, _ = w.Write(data)
 	}
 	update := func(w http.ResponseWriter, r *http.Request, input any, status int, apply func(*bolt.Tx) error) {
-		err := decode(w, r, input)
+		err := decodeJSON(w, r, maxManagementBody, input)
 		if err == nil {
 			err = db.Update(apply)
 		}
@@ -115,7 +111,9 @@ func handler(db *bolt.DB) http.Handler {
 	}
 	mux.HandleFunc("GET /api/workspace", func(w http.ResponseWriter, _ *http.Request) {
 		var view inventory
-		if err := db.View(view.load); err != nil {
+		if err := db.View(func(tx *bolt.Tx) error {
+			return view.load(issuers(tx))
+		}); err != nil {
 			writeAPIError(w, err, http.StatusInternalServerError)
 			return
 		}
@@ -164,9 +162,9 @@ func handler(db *bolt.DB) http.Handler {
 	})
 	mux.HandleFunc("POST /api/issuers/{id}/unlock", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Password string }
-		err := decode(w, r, &in)
+		err := decodeJSON(w, r, maxManagementBody, &in)
 		if err == nil {
-			err = db.View(func(tx *bolt.Tx) error { return issuers(tx).unlock(r.PathValue("id"), in.Password) })
+			err = ws.Unlock(r.PathValue("id"), in.Password)
 		}
 		if err != nil {
 			writeAPIError(w, err, http.StatusBadRequest)
@@ -199,7 +197,12 @@ func handler(db *bolt.DB) http.Handler {
 		var in struct{ Serial, CRL string }
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
 			if in.CRL != "" {
-				return acceptCRL(tx, r.PathValue("id"), []byte(in.CRL))
+				id := r.PathValue("id")
+				a, err := read[authority](tx, authorities, id)
+				if err != nil {
+					return err
+				}
+				return a.acceptCRL(tx, id, []byte(in.CRL))
 			}
 			_, err := issuers(tx).publishCRL(r.PathValue("id"), nil, in.Serial)
 			return err
@@ -208,7 +211,7 @@ func handler(db *bolt.DB) http.Handler {
 	issue := func(w http.ResponseWriter, r *http.Request) {
 		var in memberInput
 		var result *enrollment
-		err := decode(w, r, &in)
+		err := decodeJSON(w, r, maxManagementBody, &in)
 		if err == nil {
 			err = db.Update(func(tx *bolt.Tx) error {
 				var err error
@@ -250,7 +253,7 @@ func handler(db *bolt.DB) http.Handler {
 			if err != nil {
 				return err
 			}
-			data = grant.pem()
+			data = issuedChainPEM(grant.chain)
 			return nil
 		})
 		if err != nil {
@@ -275,10 +278,64 @@ func handler(db *bolt.DB) http.Handler {
 		}
 		download(w, "deployment.zip", "application/zip", archive)
 	})
+	mux.HandleFunc("PUT /api/issuers/{id}/renewal", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ URL string }
+		update(w, r, &in, 204, func(tx *bolt.Tx) error {
+			if err := pkihttp.ValidateRenewalURL(in.URL); err != nil {
+				return err
+			}
+			id := r.PathValue("id")
+			a, err := read[authority](tx, authorities, id)
+			if err != nil {
+				return err
+			}
+			a.RenewalURL = in.URL
+			return put(tx, authorities, id, a)
+		})
+	})
+	mux.HandleFunc("PUT /api/members/{peer}/renewal/{role}", func(w http.ResponseWriter, r *http.Request) {
+		var in renewalPermission
+		update(w, r, &in, 204, func(tx *bolt.Tx) error {
+			peer := r.PathValue("peer")
+			role := r.PathValue("role")
+			m, err := read[member](tx, members, peer)
+			if err != nil {
+				return err
+			}
+			if in.Enabled {
+				if in.Until != nil && !in.Until.After(time.Now()) {
+					return errors.New("renewal deadline must be in the future")
+				}
+				if m.IdentityArchived || pending(tx, "identity", peer) {
+					return errors.New("identity is inactive")
+				}
+			} else {
+				in.Until = nil
+			}
+			switch role {
+			case pkihttp.Identity:
+				m.IdentityRenewal = in
+			case pkihttp.Grant:
+				if in.Enabled && (len(m.Grant) == 0 || m.GrantArchived || pending(tx, "grant", peer)) {
+					return errors.New("grant is inactive")
+				}
+				m.GrantRenewal = in
+			default:
+				return errors.New("unknown renewal role")
+			}
+			return put(tx, members, peer, m)
+		})
+	})
 	mux.HandleFunc("PUT /api/issuers/{id}/source", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ URL, Via string }
+		var in struct {
+			URL, Via string
+			SyncCRL  bool
+		}
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
-			return setCRLSource(tx, r.PathValue("id"), deploycfg.CRLSource{URL: in.URL, Via: in.Via})
+			if in.URL != "" {
+				tx.OnCommit(ws.requestCRLRefresh)
+			}
+			return setCRLSource(tx, r.PathValue("id"), deploycfg.CRLSource{URL: in.URL, Via: in.Via}, in.SyncCRL)
 		})
 	})
 	mux.HandleFunc("PUT /api/cluster/defaults", func(w http.ResponseWriter, r *http.Request) {
@@ -357,7 +414,7 @@ func handler(db *bolt.DB) http.Handler {
 	mux.HandleFunc("POST /api/decisions", func(w http.ResponseWriter, r *http.Request) {
 		var d decision
 		var result withdrawal
-		err := decode(w, r, &d)
+		err := decodeJSON(w, r, maxManagementBody, &d)
 		if err == nil {
 			run := db.View
 			if d.Token != "" {
@@ -418,69 +475,12 @@ func handler(db *bolt.DB) http.Handler {
 	mux.HandleFunc("GET /api/history/{kind}/{id}/{serial}", historyFile)
 	mux.HandleFunc("POST /api/history/{kind}/{id}/{serial}", historyFile)
 	mux.HandleFunc("POST /api/inspect/cert", inspectCertificate)
-	files, err := fs.Sub(panelFiles, "web/dist")
-	if err != nil {
-		panic(err)
-	}
-	assets := http.FileServerFS(files)
-	if _, err := fs.Stat(files, "index.html"); err != nil {
-		assets = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "Admin UI assets are missing. Run make build from the source tree and start build/nebula admin.", http.StatusServiceUnavailable)
-		})
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self'; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set("Cache-Control", "no-store")
-			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-				http.Error(w, "unexpected browser origin", http.StatusForbidden)
-				return
-			}
-			mux.ServeHTTP(w, r)
+		w.Header().Set("Cache-Control", "no-store")
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+			http.Error(w, "unexpected browser origin", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		assets.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r)
 	})
-}
-
-// Run opens one signing workspace and serves the embedded panel on a literal loopback address.
-func Run(ctx context.Context, dir, address string, out io.Writer) error {
-	ap, err := netip.ParseAddrPort(address)
-	if err != nil || !ap.Addr().IsLoopback() {
-		return errors.New("admin requires a loopback IP:port")
-	}
-	if dir == "" {
-		base, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		dir = filepath.Join(base, "nebula", "admin")
-	}
-	db, err := openWorkspace(dir)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	l, err := net.Listen("tcp", ap.String())
-	if err != nil {
-		return err
-	}
-	defer l.Close()
-	server := http.Server{Handler: handler(db), ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute}
-	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
-	defer stop()
-	if _, err := fmt.Fprintf(out, "Nebula admin: http://%s\n", l.Addr()); err != nil {
-		return err
-	}
-	err = server.Serve(l)
-	if errors.Is(err, http.ErrServerClosed) {
-		return ctx.Err()
-	}
-	return err
 }

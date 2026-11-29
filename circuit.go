@@ -17,6 +17,9 @@ const (
 	maxCircuitNodes = 16
 )
 
+// DefaultMaxCircuits is the node-wide limit for concurrent relay circuits.
+const DefaultMaxCircuits = 512
+
 // InboundCircuitLimits applies to both terminating and forwarding circuits.
 type InboundCircuitLimits struct {
 	// Default is the per-neighbor ceiling. Zero uses the node's total capacity.

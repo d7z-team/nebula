@@ -24,6 +24,17 @@ func format(s localapi.Snapshot) string {
 	fmt.Fprintf(&b, "Peer: %s\nIPv4: %s  IPv6: %s\nCredentials ready: %t  Authorized until: %s\nDirect neighbors: %d  Direct paths: %d  Relay paths: %d\nTransit circuits: %d  Draining: %t\n",
 		s.Node.Peer, s.Addresses.IPv4, s.Addresses.IPv6, s.Node.Ready, authorizedUntil, s.DirectNeighbors, s.DirectPaths, s.RelayPaths, s.Relay.TransitCircuits, s.Relay.Draining)
 	fmt.Fprintf(&b, "Node serial: %s  Grant serial: %s\nManual revocations: %d peers, %d certificates\n", s.Node.NodeSerial, s.Node.GrantSerial, s.DeniedPeers, s.DeniedCertificates)
+	fmt.Fprintf(&b, "Node expires: %s  Grant expires: %s\n", s.Node.NodeExpires.UTC().Format(time.RFC3339), s.Node.GrantExpires.UTC().Format(time.RFC3339))
+	for _, r := range s.Renewals {
+		fmt.Fprintf(&b, "Renewal %s: state=%s pending=%t", r.Role, r.State, r.Pending)
+		if !r.NextAttempt.IsZero() {
+			fmt.Fprintf(&b, " next_attempt=%s", r.NextAttempt.UTC().Format(time.RFC3339))
+		}
+		if r.LastError != "" {
+			fmt.Fprintf(&b, " last_error=%q", r.LastError)
+		}
+		b.WriteByte('\n')
+	}
 	for _, f := range s.Forwards {
 		fmt.Fprintf(&b, "Forward %s %s: %s -> %s\n", f.Direction, f.Protocol, f.Listen, f.Target)
 	}

@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"bytes"
@@ -113,12 +113,16 @@ type lockedIssuer string
 
 func (id lockedIssuer) Error() string { return fmt.Sprintf("unlock CA %s to sign", string(id)) }
 
+func isEncryptedKey(key []byte) bool {
+	return bytes.HasPrefix(key, []byte("-----BEGIN "+encryptedKeyLabel+"-----"))
+}
+
 func (s *issuerStore) signer(id string) (crypto.Signer, error) {
 	key := s.tx.Bucket([]byte(signers)).Get([]byte(id))
 	if len(key) == 0 {
 		return nil, fmt.Errorf("issuer %s requires external signing", id)
 	}
-	if bytes.HasPrefix(key, []byte("-----BEGIN "+encryptedKeyLabel+"-----")) {
+	if isEncryptedKey(key) {
 		if signer, ok := s.unlocked.Load(id); ok {
 			return signer.(crypto.Signer), nil
 		}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { NButton, NCheckbox, NDynamicInput, NFormItem, NInput, NSelect } from 'naive-ui'
+import { NButton, NCheckbox, NDynamicInput, NFormItem, NInput, NInputNumber, NSelect } from 'naive-ui'
 import { Minus, Plus } from '@lucide/vue'
 import ForwardList from './ForwardList.vue'
 import ImportRouteFields from './ImportRouteFields.vue'
@@ -29,6 +29,8 @@ const form = reactive({
   device: initial?.Interface.Name || '',
   table: String(initial?.Interface.RouteTable || ''),
   peers: [...(initial?.StaticPeers || [])],
+  maxCircuits: initial?.MaxCircuits || null,
+  circuitsPerNeighbor: initial?.CircuitsPerNeighbor || null,
   rate: String(initial?.BytesPerSecond || ''),
   relay: initial?.Relay || false,
   management: initial?.Management || false,
@@ -142,6 +144,8 @@ function values() {
     StaticPeers: form.peers.map((p) => p.trim()),
     Relay: form.relay,
     Management: form.management,
+    MaxCircuits: form.maxCircuits || 0,
+    CircuitsPerNeighbor: form.circuitsPerNeighbor || 0,
     BytesPerSecond: Number(form.rate),
     Routes: {
       Advertise: ip.value ? form.routes.map((r) => r.trim()) : [],
@@ -184,6 +188,30 @@ defineExpose({ values, invalid })
           :input-props="{ 'aria-label': '总速率', inputmode: 'numeric' }"
         />
       </NFormItem>
+      <div class="grid">
+        <NFormItem label="总电路上限" :show-feedback="false">
+          <NInputNumber
+            :input-props="{ 'aria-label': '总电路上限' }"
+            v-model:value="form.maxCircuits"
+            :min="1"
+            :max="Number.MAX_SAFE_INTEGER"
+            :precision="0"
+            placeholder="默认 512"
+            clearable
+          />
+        </NFormItem>
+        <NFormItem label="每邻居入站电路上限" :show-feedback="false">
+          <NInputNumber
+            :input-props="{ 'aria-label': '每邻居入站电路上限' }"
+            v-model:value="form.circuitsPerNeighbor"
+            :min="1"
+            :max="Number.MAX_SAFE_INTEGER"
+            :precision="0"
+            :placeholder="'默认 ' + Math.ceil((form.maxCircuits || 512) / 2)"
+            clearable
+          />
+        </NFormItem>
+      </div>
       <NCheckbox v-model:checked="form.relay">允许为其他成员中继</NCheckbox>
     </section>
     <section>

@@ -1,0 +1,84 @@
+// Package pkihttp implements the node-facing renewal and CRL transport.
+package pkihttp
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	Identity   = "identity"
+	Grant      = "grant"
+	MaxMessage = 128 << 10
+)
+
+// Binding is encoded inside the signed CSR; Target is the leaf being renewed.
+type Binding struct {
+	Role                    string
+	Challenge               string
+	Authority, Node, Target []byte
+}
+
+var bindingOID = asn1.ObjectIdentifier{1, 2, 840, 113556, 1, 8000, 2554, 0x6823, 0xcd53, 0xe1ed, 0x409b, 0x96d5, 0x90ce56, 0xaa0c3b, 2}
+
+func Digest(der []byte) []byte {
+	h := sha256.Sum256(der)
+	return h[:]
+}
+
+type Request struct {
+	Node []byte `json:"node"`
+	CSR  []byte `json:"csr"`
+}
+
+func (b Binding) Sign(key crypto.Signer) ([]byte, error) {
+	value, err := asn1.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	return x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{ExtraExtensions: []pkix.Extension{{Id: bindingOID, Value: value}}}, key)
+}
+
+func (r Request) Verify(role string) (*x509.CertificateRequest, Binding, error) {
+	var b Binding
+	csr, err := x509.ParseCertificateRequest(r.CSR)
+	if err != nil {
+		return nil, b, err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, b, err
+	}
+	if len(csr.Extensions) != 1 || !csr.Extensions[0].Id.Equal(bindingOID) {
+		return nil, b, errors.New("missing renewal binding")
+	}
+	rest, err := asn1.Unmarshal(csr.Extensions[0].Value, &b)
+	if err != nil || len(rest) != 0 || b.Role != role || len(b.Authority) != sha256.Size || len(b.Target) != sha256.Size || !bytes.Equal(b.Node, Digest(r.Node)) || (role == Identity && !bytes.Equal(b.Target, b.Node)) {
+		return nil, b, errors.New("invalid renewal binding")
+	}
+	return csr, b, nil
+}
+
+// ValidateRenewalURL accepts an HTTPS base including a reverse proxy's external prefix.
+func ValidateRenewalURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return errors.New("expected an HTTPS service URL without credentials, query or fragment")
+	}
+	return nil
+}
+
+func WindowStart(c *x509.Certificate) time.Time {
+	return c.NotBefore.Add(c.NotAfter.Sub(c.NotBefore) / 3 * 2)
+}

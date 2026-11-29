@@ -33,7 +33,7 @@ type Options struct {
 	// writes. Ownership transfers to the service when this callback succeeds.
 	OpenInterface func(context.Context, InterfaceConfig) (io.ReadWriteCloser, error)
 	// SocketControl runs before binding physical listeners or dialing physical TCP,
-	// host CRLs and their DNS servers. It is mutually exclusive with socket_mark.
+	// host CRL and renewal services, and their DNS servers. It is mutually exclusive with socket_mark.
 	SocketControl func(network, address string, conn syscall.RawConn) error
 	// DialMesh dials additional mesh-side CRL sources in external mode.
 	DialMesh func(context.Context, string, string) (net.Conn, error)

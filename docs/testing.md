@@ -15,14 +15,15 @@ quic-go 的 `failed to sufficiently increase receive buffer size` 表示物理�
 ## 本机管理与面板
 
 ```sh
-go test -race ./internal/admin ./service/... ./cmd/nebula
+go test -race ./pki/authority ./internal/admin ./service/... ./cmd/nebula
 ```
 
 | 场景 | 验收行为 |
 | --- | --- |
 | 服务启动与重载 | 对冷启动和缓存重启统计 CRL 请求，检查分发站断网时的就绪状态。延迟内网响应期间连续重载，核对在途请求合并与会话撤权。凭据文件不完整时，手动吊销仍能独立生效。[订阅](../service/revocation_test.go) · [重载](../service/reload_test.go) |
-| 证书签发与撤权 | 验证地址预留、父级有效期、签发历史和事务回滚。外部 CRL 部分到达时保留待办，全部到齐后完成交接。归档保留当时的有效入口，重新入网使用当前集群默认值。[工作目录](../internal/admin/admin_test.go) · [生命周期](../internal/admin/lifecycle_test.go) |
-| CA 私钥解锁 | 核对 OpenSSL 双向读写。重启后在跨 CA 撤权中穿插续签与并发确认，检查旧预览失效、CRL 只递增一次。[密钥与事务测试](../internal/admin/signing_key_test.go) |
+| 证书签发与撤权 | 验证地址预留、父级有效期、签发历史和事务回滚。外部 CRL 部分到达时保留待办，切换来源时丢弃在途旧响应，全部到齐后完成交接。归档保留当时的有效入口，重新入网使用当前集群默认值。[工作目录](../pki/authority/admin_test.go) · [生命周期](../pki/authority/lifecycle_test.go) |
+| 在线续约 | 从外部签发的身份启动。HTTPS 反代丢失已签身份响应时，客户端继续更新授权，并重试取回同一身份。重启核对两张叶的期限，并确认跨越续签的撤权预览覆盖新旧序列号。[端到端用例](../pki/authority/renewal_test.go) |
+| CA 私钥解锁 | 核对 OpenSSL 双向读写。重启后在跨 CA 撤权中穿插续签与并发确认，检查旧预览失效、CRL 只递增一次。[密钥与事务测试](../pki/authority/signing_key_test.go) |
 | 管理命令 | 核对 Unix 套接字权限与异常退出后的恢复，通过真实部署验证状态、热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/nebula/main_test.go) |
 | 浏览器 | 从签发、预览并导出 ZIP 到退出、续签和重新入群。核对双栈、任播、双向端口映射和继承入口，比较导出文件与首次签发响应的 SHA-256。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
@@ -30,7 +31,14 @@ go test -race ./internal/admin ./service/... ./cmd/nebula
 
 前端使用 Node.js 22.22+（22.x）或 24.11+，CI 使用 Node.js 24。生产资源由 Vite 写入 `internal/admin/web/dist`，Git 只保留该目录的占位文件。`make build` 安装锁定依赖、运行严格类型检查并打包，最后生成内嵌面板的 `build/nebula`。只构建 Go 库、节点命令或运行 Go 测试可直接使用 Go 工具链。
 
-本地开发时，在一个终端运行 `go run ./cmd/nebula admin --listen 127.0.0.1:8380`，另一个终端运行以下命令。用浏览器打开 `http://127.0.0.1:5173`。Vite 将同源的 `/api/` 请求转给回环上的 Admin。
+本地开发时，从仓库根目录启动一个使用临时签发目录的后端。需要保留测试数据时，后续启动沿用同一个 `--dir`。
+
+```sh
+devdir=$(mktemp -d)
+go run ./cmd/nebula admin --dir "$devdir" --listen 127.0.0.1:8380
+```
+
+在第二个终端从仓库根目录启动 Vite，再打开 `http://127.0.0.1:5173`。Vite 将同源的 `/api/` 请求转给上述 Admin。
 
 ```sh
 cd internal/admin/web
@@ -38,7 +46,7 @@ npm ci
 npm run dev
 ```
 
-在 `internal/admin/web/` 中运行 `npm run format` 格式化源码、测试和配置，`npm run format:check` 只检查格式，`npm run check` 检查 TypeScript 和 Vue 模板。浏览器验收在临时工作目录启动真实的 Admin 进程。
+在 `internal/admin/web/` 中运行 `npm run format` 格式化源码、测试和配置，`npm run format:check` 只检查格式，`npm run check` 检查 TypeScript 和 Vue 模板。从仓库根目录运行以下命令，浏览器测试会用临时工作目录启动真实的 Admin 进程。
 
 ```sh
 make build
@@ -51,7 +59,7 @@ npm test
 
 ## 嵌入式服务
 
-`TestExternalDeviceRecovery` 对真实认证邻居收发整包，检查物理套接字回调、设备中断、故障返回和重新启动。运行 `go test -race -count=5 -run TestExternalDeviceRecovery ./service` 可重复这一场景。另用 `go run ./examples/service` 运行默认部署。CI 针对 Android、iOS 的 arm64 目标交叉编译宿主 API；系统 VPN 的权限、路由安装和平台桥接需在目标设备验证。
+`TestExternalDeviceRecovery` 对真实认证邻居收发整包，检查物理套接字回调、设备中断、故障返回和重新启动。运行 `go test -race -count=5 -run TestExternalDeviceRecovery ./service` 可重复这一场景。另用 `go run ./examples/service` 启动临时回环部署，读取状态和分配的端口后退出。CI 针对 Android、iOS 的 arm64 目标交叉编译宿主 API；系统 VPN 的权限、路由安装和平台桥接需在目标设备验证。
 
 ## Linux 原生 TUN
 
@@ -76,9 +84,9 @@ sudo bash e2e/linux/tun.sh /tmp/nebula
 | 整形期间切路或建邻失败 | `TestChaosRelayOnlyWhileShaping` 检查在途包和后续包的路径；`TestColdCircuitAcrossSlowHops` 在延迟中继上交付首包。[发送队列](../addressing_test.go) · [中继与邻接](../interconnect_test.go) |
 | 多个站点通告同一网段 | `TestChaosPinnedGatewayWithdrawal` 通过实际 IP 交付验证网关离线、不同入站来源、撤回及恢复时的固定出站选择。[自动选路测试](../automatic_test.go) |
 | 撤回中继路径或关闭流时阻塞 | `TestCircuitWithdrawalWhileOpening` 在下游握手停顿时撤回路径，核对拨号返回、名额释放和邻接复用。`TestQUICStreamCloseDuringWrite` 检查关闭流能唤醒阻塞写入，同一连接的其他流仍可读到完整响应和 EOF。[电路生命周期](../circuit_capacity_test.go) · [QUIC 流关闭](../wire_test.go) |
-| 查询缺少端点或网关前缀 | `TestAdvertRetainsUsableNATMapping` 检查 NAT 观测的筛选。`TestGatewayIntroductionBudget` 检查签名介绍接近大小上限时能否保留固定端点和已授权前缀。`TestRefreshIPWithCachedDefault` 比较本轮应答和有效缓存。[地址发现](../lookup_test.go) |
+| 查询缺少端点或网关前缀 | `TestAdvertRetainsUsableNATMapping` 检查 NAT 观测的筛选。`TestGatewayIntroductionBudget` 检查签名介绍接近大小上限时能否保留固定端点和已授权前缀。`TestRefreshIPWithCachedDefault` 比较本轮应答和有效缓存。`TestColdPrimaryDiscovery` 验证另一个邻居用完查询额度后仍能完成首次按 IP 连接。[地址发现](../lookup_test.go) |
 | TLS 密钥交换组不符或无法建链 | `TestTLSAdmissionAndPeerIdentity` 检查无共同组时的握手拒绝，`TestMixedTLSCredentials` 核对 TCP 和 QUIC 两端的协商结果，`TestChaosRelayPartition` 在中继分区恢复前后核对端到端组。[握手准入](../policy_integration_test.go) · [直连](../e2e/mesh_test.go) · [中继恢复](../e2e/chaos_test.go) |
-| 握手、换证或撤权异常 | `TestGrantDisclosure` 检查 TCP 和 QUIC 的授权交换。`TestGrantWriteRechecksPolicy` 和 `TestRevalidateDuringGrantWrite` 分别覆盖校验中和写入中提交新策略。`TestNodeAndGrantProof` 验证同钥续证。[握手](../authentication_test.go) · [证书](../pki/boundaries_test.go) |
+| 握手、换证或撤权异常 | `TestGrantDisclosure` 检查 TCP 和 QUIC 的授权交换。`TestGrantWriteRechecksPolicy` 和 `TestRevalidateDuringGrantWrite` 分别覆盖校验中和写入中提交新策略。`TestNodeAndGrantProof` 验证同钥续证，`TestRenewalRecoveryStatus` 核对暂时失败、需人工处理、安装冲突，以及手动换证后迟到响应的处理。[握手](../authentication_test.go) · [证书](../pki/boundaries_test.go) · [续约恢复](../service/renewal_test.go) |
 | 撤权后仍有业务或查询应答 | `TestMemberWithdrawalIsolation` 在三个节点间核对业务回执、双向重连及重启后的入口认证。`TestLookupReplyAfterRequesterWithdrawal` 检查下游晚到的有效介绍在转发处停止。`TestRevalidateConcurrentSessionAdmission` 核对复查期间新建会话在策略提交或取消后的状态。[端到端隔离](../e2e/chaos_test.go) · [查询](../lookup_test.go) · [会话复查](../policy_integration_test.go) |
 | 主地址重复或同一密钥出现多个实例 | `TestInspectAddressClaims` 核对竞争声明。`TestInstanceConflictWhileProbesBusy` 和 `TestInstanceConflictRecovery` 分别覆盖满载时的冲突复核和选定实例后的交付。`TestRelayTCPWithDuplicateInstance` 检查既有 TCP 连接。[实例诊断](../instance_test.go) · [中继长连接](../e2e/addressing_test.go) |
 | VIP 或下游地址交付失败 | 任播示例验证排空期间的新旧连接，网关测试核对双栈回包、IPv4 TTL 和 IPv6 Hop Limit。[任播](../examples/anycast/main.go) · [网关](../e2e/forwarding_test.go) · [gVisor 构建](integration.md#gvisor-的-ipv4-网关构建) |
@@ -86,7 +94,7 @@ sudo bash e2e/linux/tun.sh /tmp/nebula
 
 ## 重放故障
 
-定时和手动 CI 在独占套接字上运行固定混沌场景，再在共享端口上运行整套扩展端到端测试。`-extended` 启用较长的故障场景，`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。[CI 工作流](../.github/workflows/test.yml)
+根包的路由与流量整形混沌、`pki/authority` 的续约与撤权混沌已纳入常规全包测试。定时和手动 CI 另外在独占套接字上运行固定混沌场景，再在共享端口上运行整套扩展端到端测试。`-extended` 启用较长的故障场景，`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。[CI 工作流](../.github/workflows/test.yml)
 
 ```sh
 go test -race -count=1 -timeout=5m -run '^TestChaos' ./e2e -args -extended

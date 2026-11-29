@@ -1,13 +1,15 @@
-// Package admin runs a local certificate administration workspace.
-package admin
+// Package authority serves node renewals and signed CRLs from a certificate administration workspace.
+package authority
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -22,7 +24,41 @@ const (
 	holds       = "holds"
 )
 
-func openWorkspace(dir string) (*bolt.DB, error) {
+// Workspace owns the signing database and the keys unlocked for this process.
+type Workspace struct {
+	db         *bolt.DB
+	unlocked   sync.Map
+	ctx        context.Context
+	cancel     context.CancelFunc
+	workers    sync.WaitGroup
+	refresh    chan struct{}
+	online     sync.Once
+	challenges challengeSet
+}
+
+func (ws *Workspace) issuers(tx *bolt.Tx) *issuerStore {
+	return &issuerStore{tx: tx, unlocked: &ws.unlocked}
+}
+
+// Unlock makes an encrypted signing key available until the workspace closes.
+func (ws *Workspace) Unlock(id, password string) error {
+	err := ws.db.View(func(tx *bolt.Tx) error { return ws.issuers(tx).unlock(id, password) })
+	if err == nil {
+		ws.requestCRLRefresh()
+	}
+	return err
+}
+
+// Close stops list maintenance and releases the signing workspace after its HTTP servers stop.
+func (ws *Workspace) Close() error {
+	ws.cancel()
+	ws.workers.Wait()
+	ws.unlocked.Clear()
+	return ws.db.Close()
+}
+
+// Open takes exclusive ownership of a signing directory. Stop serving requests before calling Close.
+func Open(dir string) (*Workspace, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -49,7 +85,8 @@ func openWorkspace(dir string) (*bolt.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return db, nil
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Workspace{db: db, ctx: ctx, cancel: cancel, refresh: make(chan struct{}, 1)}, nil
 }
 
 func read[T any](tx *bolt.Tx, bucket, key string) (T, error) {

@@ -1,5 +1,11 @@
 # 将节点嵌入 Go 应用
 
+| 宿主已有的输入 | 接入方式 |
+| --- | --- |
+| 节点部署文件 `node.yml` | `service.Start` 负责加载凭据、静态入口、网络接口、续约与吊销订阅。 |
+| 自行管理的凭据、套接字与拓扑 | `nebula.New` 创建节点，通过 API 更新本机视图和信任策略。[节点 API](#从节点-api-接入) |
+| CA 签发工作目录 | 在签发端调用 `authority.Open`，将 `Workspace.RenewalHandler()` 挂载到节点可达的 HTTPS 入口。[签发服务示例](../examples/authority/main.go) · [接口约定](admin-design.md#节点签发接口) |
+
 ## 从部署文件运行
 
 Go 应用可以直接加载 Admin 导出或手写的 `node.yml`。`service.Start` 与命令 `nebula serve` 使用相同的凭据、发现、路由、转发及签名 CRL 规则。传入控制实例生命周期的 context。本机接口和监听就绪后调用返回，已配置的物理入口在后台连接。离线校验可单独调用 `service.Check(ctx, path, opts)`。运行 `go run ./examples/service` 可启动一个临时节点并查询，带 `-c /path/to/node.yml` 可使用自己的部署。[完整示例](../examples/service/main.go) · [部署配置](serve-config.md)
@@ -31,7 +37,7 @@ return svc.Wait()
 
 在部署文件中设置 `interface.mode: external`，通过 `service.Options.OpenInterface` 接入平台创建的设备。回调取得已验证的双栈主地址（前缀保留主机位）、已启用的任播地址、应安装的路由以及 MTU。宿主按这些值配置系统 VPN 后返回 `io.ReadWriteCloser`。每次读写对应一个完整的 IPv4 或 IPv6 包，首字节为 IP 头。设备须支持并发写和关闭，`Close` 必须能唤醒阻塞的读写。回调成功后由服务关闭设备，回调失败时由宿主清理尚未交付的资源。
 
-Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧 CRL（含 DNS）套接字排除在隧道外。若订阅了 `via: mesh` 的额外 CRL，提供 `DialMesh` 使请求经过已建立的 VPN。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
+Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。若订阅了 `via: mesh` 的额外 CRL，提供 `DialMesh` 使请求经过已建立的 VPN。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
 
 ## 从节点 API 接入
 
@@ -277,6 +283,8 @@ opts.InboundCircuitLimits = nebula.InboundCircuitLimits{
 opts.RelayWeights = map[nebula.PeerID]uint16{backboneID: 8}
 ```
 
+原始 Go 节点的每邻居零额度仅受总量约束。`service.Start` 和 `nebula serve` 默认给每个入站邻居总量一半的名额，可通过 YAML 调整。[服务配置](serve-config.md#节点配置)
+
 每个入站电路从开始建链起占用直接邻居的额度，包括在本机终止的电路。示例将普通邻居限制在 16 条，指定骨干的零值覆盖允许它使用本机总容量。本机始发电路只计入总量。`RelayStatus().InboundCircuits` 给出各邻居的当前占用，`RejectedCapacity`、`RejectedPeerLimit`、`RejectedDraining` 分别累计本机因总量、邻居额度和排空而拒绝的次数。
 
 回程流量经同一骨干汇聚时，本机只能看到一个入向邻居。示例为它设置 8 倍字节权重，其他邻居默认为 1。本机拓扑条目的 `BytesPerSecond` 限制 IP 包与中继流共用的字节速率（字节/秒）。零值允许使用全部可用带宽，中继仍按邻居调度并限制每对邻居的并发写入。[调度与计量](mesh.md#数据交付与整形)
@@ -367,7 +375,7 @@ defer resp.Body.Close()
 
 | 排查的问题 | 查看位置 |
 | --- | --- |
-| 节点是否已经启动、具备本机成员资格 | `ControlStatus().Started` 表示已启动收发。`Ready` 表示本机凭据和成员视图有效，启动前也可以为真。`AuthorizedUntil` 给出本机三个用途、证书链和宿主授权共同限定的截止时刻；`GrantExpires` 是本机集群授权的到期时刻。 |
+| 节点是否已经启动、具备本机成员资格 | `ControlStatus().Started` 表示已启动收发。`Ready` 表示本机凭据和成员视图有效，启动前也可以为真。`AuthorizedUntil` 给出本机三个用途、证书链和宿主授权共同限定的截止时刻；`NodeExpires` 和 `GrantExpires` 分别是本机身份和集群授权的叶证书到期时刻。 |
 | 哪个入口停止接收连接 | `ControlStatus().ListenerErrors` 按 `udp4`、`udp6`、`tcp4`、`tcp6` 记录异常退出的入口。TCP 遇到暂时性错误会退避重试。共享 UDP 的物理套接字读取遇到永久错误时，两个打开的分支都能取得底层错误。 |
 | 是否因入站建链名额耗尽而拒连 | 比较两次 `ControlStatus().RejectedInboundHandshakes` 的差值，可得这段时间因本节点名额已满而拒绝的连接数。共享端口丢包和 QUIC 传输层拒绝连接发生在节点接入之前。 |
 | 拨号为何失败 | 先看本次连接返回的错误。`ControlStatus().LastError` 保留最近的建链错误，`DialFailures` 累计失败的端点拨号。 |

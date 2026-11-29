@@ -11,6 +11,7 @@ import (
 
 // Snapshot contains local node diagnostics.
 type Snapshot struct {
+	Renewals []RenewalStatus `json:"renewals,omitempty"`
 	Revocations
 	Node            nebula.ControlStatus `json:"node"`
 	Addresses       pki.Addresses        `json:"addresses"`
@@ -63,13 +64,24 @@ type Revocations struct {
 	CRLs               []CRLStatus `json:"crls,omitempty"`
 }
 
+// RenewalStatus describes one configured leaf renewal.
+type RenewalStatus struct {
+	// State is scheduled, retrying, needs_review, or install_failed after the last attempt.
+	State       string    `json:"state"`
+	Role        string    `json:"role"`
+	Pending     bool      `json:"pending"`
+	NextAttempt time.Time `json:"next_attempt,omitzero"`
+	LastError   string    `json:"last_error,omitempty"`
+}
+
 // Report is the result of one serialized management operation.
 type Report struct {
-	Applied   []string `json:"applied,omitempty"`
-	Unchanged []string `json:"unchanged,omitempty"`
-	Failed    []string `json:"failed,omitempty"`
-	Restart   []string `json:"restart_required,omitempty"`
-	Started   int      `json:"crl_started,omitempty"`
-	Inflight  int      `json:"crl_inflight,omitempty"`
+	Renewals  []RenewalStatus `json:"renewals,omitempty"`
+	Applied   []string        `json:"applied,omitempty"`
+	Unchanged []string        `json:"unchanged,omitempty"`
+	Failed    []string        `json:"failed,omitempty"`
+	Restart   []string        `json:"restart_required,omitempty"`
+	Started   int             `json:"crl_started,omitempty"`
+	Inflight  int             `json:"crl_inflight,omitempty"`
 	Revocations
 }

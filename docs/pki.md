@@ -61,11 +61,13 @@ go build -o "$lab/nebula" ./cmd/nebula
 
 通过站点签发时，`-ca` 文件从直属站点 CA 开始，依次包含其上级直至集群 CA。`-ca-key` 使用直属站点私钥。管理员从上级许可的范围内预留一对主地址。签发和验证授权时都会检查各级 CA 的许可与排除范围。[集群地址分配](addressing.md#签发和分配)
 
-工作台可验证并接管整条已有签发路径。持有可信根的程序可调用 `pki.ValidateIssuerChain(chain, at)` 校验从直属 CA 到该根的公共委派链。签发端可调用 `pki.Issuer.Validate(at)` 校验签发密钥及其到已知普通根的完整有序链；`pki.ParseFullCRL` 校验直接完整名单的结构和签名，时效与单调编号由使用方核对。需要匹配多份名单时，用 `make(pki.RevocationIndex)` 建立新索引，对各签发者的已接受名单调用 `Add`，再用 `Revoked(证书, 直接签发者)` 查询。替换名单时从当前各 CA 的完整名单重新构建索引。[签发工作台](admin.md) · [Go 示例](../examples/pki/main.go)
+调用方先确认链的末端是自己信任的普通根，再调用 `pki.ValidateIssuerChain(chain, at)` 校验从直属 CA 到该根的委派链。签发端可用 `pki.Issuer.Validate(at)` 同时校验签发密钥和委派链。[签发工作台](admin.md)
 
 ## 续签与撤权
 
-同钥续签后将新的节点叶或集群授权安装到原路径，并在 Unix 上向进程发送 SIGHUP。已有会话保留握手时的凭据，节点会按实际使用的证书执行吊销。本地紧急处置可以直接指定单张 PEM 证书，私钥泄漏时使用公钥指纹。[服务吊销操作](serve.md#证书吊销)
+启用在线续约时，节点分别为身份和集群授权提交同钥签名请求。签发端将各自的有效期限制在批准的截止时间和签发链以内，已签版本仍按实际序列号撤销。[在线续约](admin.md#在线续约)
+
+手动同钥续签后将新的节点叶或集群授权安装到原路径，并在 Unix 上向进程发送 SIGHUP。已有会话保留握手时的凭据，节点会按实际使用的证书执行吊销。本地紧急处置可以直接指定单张 PEM 证书，私钥泄漏时使用公钥指纹。[服务吊销操作](serve.md#证书吊销)
 
 ## 离线签发 CRL
 
@@ -95,4 +97,10 @@ openssl ca -batch -config crldb/openssl.cnf -gencrl -out cluster.crl
 openssl crl -in cluster.crl -noout -issuer -crlnumber -nextupdate
 ```
 
-`-gencrl` 使用数据库中的当前记录产生完整名单并递增编号。首次发布时也应生成有编号和到期时间的空名单。用 `openssl crl -in cluster.crl -outform DER -out cluster.der` 转为 DER，发布到验证节点配置的 URL。在到期前重新生成、发布；私钥泄漏时还要停用旧公钥并换钥。[服务配置](serve-config.md#吊销)
+`-gencrl` 使用数据库中的当前记录产生完整名单并递增编号。Nebula 在同一签发者的完整名单序列中保留全部历史撤销条目，包含已过期证书的序列号。外部签发者应保留对应数据库记录。首次发布时也应生成有编号和到期时间的空名单。用 `openssl crl -in cluster.crl -outform DER -out cluster.der` 转为 DER，发布到验证节点配置的 URL。在到期前重新生成、发布；私钥泄漏时还要停用旧公钥并换钥。[服务配置](serve-config.md#吊销)
+
+### 在 Go 中接收和查询 CRL
+
+`pki.ParseFullCRL` 校验完整名单的结构和签名。按签发者持续接收更新时，使用 `pki.ParseCRLUpdate(data, issuer, previous)`。首次将 `previous` 设为 `nil`，之后传入同一签发者上次接受的名单。同一份名单可以重复接收。更新名单的编号须递增，签署时间可以相同或更晚，并须保留此前的全部撤销序列号。调用方在安装和授权时检查有效时间。
+
+同时查询多个签发者时，用 `make(pki.RevocationIndex)` 建立索引，对各签发者当前的完整名单调用 `Add`，再用 `Revoked(证书, 直接签发者)` 查询。替换名单时从当前各 CA 的完整名单重建索引。[Go 示例](../examples/pki/main.go)

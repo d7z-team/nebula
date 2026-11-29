@@ -4,54 +4,24 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"sync"
 	"time"
 
 	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/nebulagvisor"
 	"gopkg.d7z.net/nebula/service/localapi"
 )
 
-func crlClient(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
-	return &http.Client{
-		Transport: &http.Transport{DialContext: dial, IdleConnTimeout: 30 * time.Second}, Timeout: 15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
-
-func fetchCRL(ctx context.Context, client *http.Client, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %s", resp.Status)
-	}
-	const limit = 16 << 20
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if len(data) > limit {
-		return nil, errors.New("CRL exceeds 16 MiB")
-	}
-	return data, err
-}
-
 func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebulagvisor.Network, r *revocations, requests <-chan managementRequest) error {
-	type result struct {
+	type crlResult struct {
 		source *crlSource
 		data   []byte
 		err    error
 	}
-	results := make(chan result)
-	host := crlClient(c.hostDialer().DialContext)
+	crls := make(chan crlResult)
+	host := pkihttp.NewClient(c.hostDialer().DialContext)
 	defer host.CloseIdleConnections()
 	dialMesh := c.host.DialMesh
 	if network != nil {
@@ -59,10 +29,12 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebula
 	} else if c.Interface.Mode == "tun" {
 		dialMesh = (&net.Dialer{Control: socketControl(0, cmp.Or(c.Interface.Name, "nebula0"))}).DialContext
 	}
-	mesh := crlClient(dialMesh)
+	mesh := pkihttp.NewClient(dialMesh)
 	defer mesh.CloseIdleConnections()
+	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	defer cancel()
 	poll := func(sources []*crlSource, onReload bool) (started, inflight int) {
 		for _, s := range sources {
 			s.reportResult = s.reportResult || onReload
@@ -77,9 +49,9 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebula
 			started++
 			s.pending = true
 			wg.Go(func() {
-				data, err := fetchCRL(ctx, client, s.URL)
+				data, err := pkihttp.FetchCRL(ctx, client, s.URL)
 				select {
-				case results <- result{s, data, err}:
+				case crls <- crlResult{s, data, err}:
 				case <-ctx.Done():
 				}
 			})
@@ -94,32 +66,82 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, network *nebula
 		poll(r.initialPoll, false)
 		r.initialPoll = nil
 	}
+	var jobs []*renewalJob
+	auth := &c.opts.Auth
+	for _, j := range []*renewalJob{
+		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Identity}, base: c.Renewal.Identity, path: c.PKI.Cert, domain: auth.RootCA.Raw},
+		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Grant}, base: c.Renewal.Grant, path: c.PKI.Grant, domain: auth.ClusterCA.Raw},
+	} {
+		if j.base != "" {
+			j.schedule(auth.Certificates)
+			jobs = append(jobs, j)
+		}
+	}
+	type renewalResult struct {
+		requested nebula.LocalCertificates
+		data      []byte
+		err       error
+	}
+	renewed := make(chan renewalResult)
+	var next *renewalJob
+	var wake <-chan time.Time
 	for {
+		if next == nil && len(jobs) > 0 {
+			for _, j := range jobs {
+				if next == nil || j.NextAttempt.Before(next.NextAttempt) {
+					next = j
+				}
+			}
+			wake = time.After(time.Until(next.NextAttempt))
+		}
 		select {
+		case <-wake:
+			wake = nil
+			next.Pending = true
+			next.NextAttempt = time.Time{}
+			job, set := next, auth.Certificates
+			wg.Go(func() {
+				data, err := job.fetch(ctx, host, set)
+				select {
+				case renewed <- renewalResult{set, data, err}:
+				case <-ctx.Done():
+				}
+			})
+		case res := <-renewed:
+			next.Pending = false
+			if err := next.finish(ctx, c, node, res.requested, res.data, res.err); errors.Is(err, errRestoreCredentials) {
+				return err
+			}
+			next = nil
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case req := <-requests:
 			var report localapi.Report
 			if req.reload {
 				report = c.reload(ctx, node, r)
+				for _, j := range jobs {
+					if !j.Pending {
+						j.schedule(auth.Certificates)
+					}
+				}
+				if wake != nil {
+					next, wake = nil, nil
+				}
 				report.Started, report.Inflight = poll(r.sources, true)
 				c.logger.Printf("reload applied=%q unchanged=%q failed=%q restart_required=%q ready=%t crl_started=%d crl_inflight=%d", report.Applied, report.Unchanged, report.Failed, report.Restart, node.ControlStatus().Ready, report.Started, report.Inflight)
 			}
 			report.DeniedPeers = len(r.manual.peers)
 			report.DeniedCertificates = len(r.manual.certificates)
 			for _, source := range r.sources {
-				crl := localapi.CRLStatus{Issuer: source.Issuer, URL: source.URL, Via: source.Via, State: source.state(), LastError: source.lastError, Pending: source.pending, Accepted: source.accepted}
-				if source.current != nil {
-					crl.Entries = len(source.policy.serials)
-					crl.Number = source.current.Number.String()
-					crl.NextUpdate = source.current.NextUpdate
-				}
-				report.CRLs = append(report.CRLs, crl)
+				report.CRLs = append(report.CRLs, source.status())
+			}
+			for _, j := range jobs {
+				report.Renewals = append(report.Renewals, j.RenewalStatus)
 			}
 			req.reply <- report
 		case <-ticks:
 			poll(r.sources, false)
-		case res := <-results:
+		case res := <-crls:
 			s := res.source
 			s.pending = false
 			err := res.err

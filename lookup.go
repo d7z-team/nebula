@@ -466,6 +466,33 @@ func (n *Node) queryNeighbor(ctx context.Context, s *session, q query, results c
 	}
 }
 
+const maxRecentQueries = 1024
+
+type seenQuery struct {
+	neighbor PeerID
+	until    time.Time
+}
+
+// admitLookup charges all sessions of an authenticated neighbor to one budget.
+// Keep half the window available to other neighbors, including new arrivals.
+func (n *Node) admitLookup(neighbor PeerID, id string, now time.Time) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	used := 0
+	for key, q := range n.queries {
+		if !now.Before(q.until) {
+			delete(n.queries, key)
+		} else if q.neighbor == neighbor {
+			used++
+		}
+	}
+	if _, duplicate := n.queries[id]; duplicate || len(n.queries) >= maxRecentQueries || used >= maxRecentQueries/2 {
+		return false
+	}
+	n.queries[id] = seenQuery{neighbor: neighbor, until: now.Add(time.Minute)}
+	return true
+}
+
 func (n *Node) handleLookup(s *session, reply io.Writer, b []byte) {
 	var q query
 	if json.Unmarshal(b, &q) != nil || len(q.ID) != 32 || q.Budget <= 0 {
@@ -490,19 +517,9 @@ func (n *Node) handleLookup(s *session, reply io.Writer, b []byte) {
 	if !ok || origin != q.Visited[0] {
 		return
 	}
-	n.mu.Lock()
-	now := time.Now()
-	for k, t := range n.queries {
-		if !now.Before(t) {
-			delete(n.queries, k)
-		}
-	}
-	if _, seen := n.queries[q.ID]; seen || len(n.queries) >= 1024 {
-		n.mu.Unlock()
+	if !n.admitLookup(s.peer, q.ID, time.Now()) {
 		return
 	}
-	n.queries[q.ID] = now.Add(time.Minute)
-	n.mu.Unlock()
 	// A probe to the origin would disclose our physical source address even
 	// when the signed introduction contains no endpoints.
 	if q.Target != nil && *q.Target == n.id && !q.Route && !n.o.Transport.HideEndpoints {

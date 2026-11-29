@@ -2,7 +2,7 @@
 
 Nebula is a Go library for connecting applications over a private IPv4/IPv6 network. Each node runs inside your process and has one certified address in each family. Peers communicate over QUIC or TLS 1.3 over TCP. They can use UDP hole punching to connect directly across NATs or reach each other through authorized relays.
 
-Handle IP packets in Go, open TCP and UDP sockets with the user-space stack, or attach a Linux host through a TUN device. The standalone `nebula serve` command runs the same library with a YAML configuration.
+Handle IP packets in Go, open TCP and UDP sockets with the user-space stack, or attach a Linux host through a TUN device. The standalone `nebula serve` command runs the same library from a YAML deployment. Use `nebula admin` on a signing workstation to issue credentials and export that deployment.
 
 ## Installation
 
@@ -75,7 +75,7 @@ func Receive(ctx context.Context, opts nebula.Options, peer netip.Addr) error {
 
 To send packets as well, keep the port returned by `OpenIPPort` and call `port.WriteIP(nebula.PeerID{}, packet)`. For an unknown primary address, the node queues the first packet while it queries authenticated neighbors. [Two-node send and receive example](examples/quickstart/main.go)
 
-For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply credential updates, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. A separate Linux process can manage a running node with the client in `gopkg.d7z.net/nebula/service/localapi`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
+For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply credential updates, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `nebula status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
 
 ## Examples
 
@@ -85,6 +85,7 @@ From the repository root, run an example with a command such as `go run ./exampl
 - Attach a gVisor stack, route a subnet through a gateway, or drain an anycast service while existing TCP connections finish. [Gateway](examples/gateway) · [Addressing](examples/addressing) · [Anycast](examples/anycast)
 - Forward a host UDP socket to a mesh service or use a Linux TUN device for host applications. [User-space forwarding](examples/netstack) · [Linux TUN](examples/tun)
 - Serve HTTPS, HTTP/3, and mesh traffic on the same port. [Port sharing](examples/portshare)
+- Embed the node-facing HTTPS renewal and CRL handler. [Signing service](examples/authority) · [Deployment and reverse proxy](docs/admin.md#在线续约)
 - Issue credentials or run peers in separate processes using PEM files. [PKI](examples/pki) · [Two-process walkthrough](docs/quickstart.md)
 
 ## Documentation

@@ -17,7 +17,9 @@ import (
 
 	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/nebula/service/localapi"
 )
 
 // PKIX scopes a CRL to its issuer name and signing key, including CA renewals.
@@ -183,13 +185,13 @@ func (c *config) openRevocations(ctx context.Context, check bool) (*revocations,
 		s := &crlSource{CRLSource: spec, ca: ca, cache: cache, minimum: minimum}
 		r.sources = append(r.sources, s)
 	}
-	client := crlClient(c.hostDialer().DialContext)
+	client := pkihttp.NewClient(c.hostDialer().DialContext)
 	defer client.CloseIdleConnections()
 	for _, s := range r.sources {
 		if err := s.restoreCache(); err != nil {
 			return nil, fmt.Errorf("CRL cache %s: %w", s.cache, err)
 		}
-		state := s.state()
+		state := s.status().State
 		if check {
 			if state != "valid" {
 				c.logger.Printf("CRL %s: %s; remote download required", s.ca.Subject, state)
@@ -200,7 +202,7 @@ func (c *config) openRevocations(ctx context.Context, check bool) (*revocations,
 			r.initialPoll = append(r.initialPoll, s)
 			continue
 		}
-		data, err := fetchCRL(ctx, client, s.URL)
+		data, err := pkihttp.FetchCRL(ctx, client, s.URL)
 		if err == nil {
 			err = s.install(data, false)
 		}
@@ -231,20 +233,34 @@ func (s *crlSource) restoreCache() error {
 	return err
 }
 
-func (s *crlSource) state() string {
-	if s.current == nil || s.current.Number.Cmp(s.minimum) < 0 {
-		return "awaiting"
+func (s *crlSource) status() localapi.CRLStatus {
+	status := localapi.CRLStatus{
+		Issuer: s.Issuer, URL: s.URL, Via: s.Via, State: "awaiting",
+		LastError: s.lastError, Pending: s.pending, Accepted: s.accepted,
 	}
-	if !time.Now().Before(s.current.NextUpdate) {
-		return "expired"
+	if list := s.current; list != nil {
+		status.Number = list.Number.String()
+		status.NextUpdate = list.NextUpdate
+		status.Entries = len(s.policy.serials)
+		if list.Number.Cmp(s.minimum) >= 0 {
+			if time.Now().Before(list.NextUpdate) {
+				status.State = "valid"
+			} else {
+				status.State = "expired"
+			}
+		}
 	}
-	return "valid"
+	return status
 }
 
 func (s *crlSource) install(data []byte, restore bool) error {
-	list, err := pki.ParseFullCRL(data, s.ca)
-	if err != nil {
-		return err
+	list := s.current
+	if list == nil || !bytes.Equal(data, list.Raw) {
+		var err error
+		list, err = pki.ParseCRLUpdate(data, s.ca, s.current)
+		if err != nil {
+			return err
+		}
 	}
 	now := time.Now()
 	if list.ThisUpdate.After(now) || !restore && !now.Before(list.NextUpdate) {
@@ -253,20 +269,20 @@ func (s *crlSource) install(data []byte, restore bool) error {
 	if !restore && list.Number.Cmp(s.minimum) < 0 {
 		return fmt.Errorf("CRL %s below configured minimum %s", list.Number, s.minimum)
 	}
-	if s.current != nil {
-		if bytes.Equal(list.Raw, s.current.Raw) {
-			return nil
-		}
-		if list.Number.Cmp(s.current.Number) <= 0 || list.ThisUpdate.Before(s.current.ThisUpdate) {
-			return fmt.Errorf("CRL rollback or conflicting number %s (current %s)", list.Number, s.current.Number)
-		}
+	if s.current != nil && bytes.Equal(list.Raw, s.current.Raw) {
+		return nil
 	}
 	serials := make(map[string]bool, len(list.RevokedCertificateEntries))
 	for _, entry := range list.RevokedCertificateEntries {
 		serials[entry.SerialNumber.String()] = true
 	}
 	if !restore {
-		if err := writeSnapshot(s.cache, list.Raw); err != nil {
+		name, err := stageSnapshot(s.cache, list.Raw)
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(name, s.cache); err != nil {
+			_ = os.Remove(name)
 			return err
 		}
 	}
@@ -281,28 +297,26 @@ func (s *crlSource) install(data []byte, restore bool) error {
 	return nil
 }
 
-func writeSnapshot(path string, data []byte) error {
+// stageSnapshot writes a complete replacement alongside its destination. The caller
+// renames it to commit or removes it on failure.
+func stageSnapshot(path string, data []byte) (string, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return "", err
 	}
-	f, err := os.CreateTemp(dir, ".crl-*")
+	f, err := os.CreateTemp(dir, ".nebula-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-
-	_, err = f.Write(data)
-	if err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
 	if err != nil {
 		_ = os.Remove(f.Name())
+		return "", err
 	}
-	return err
+	return f.Name(), nil
 }

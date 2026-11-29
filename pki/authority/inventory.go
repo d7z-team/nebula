@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"cmp"
@@ -13,8 +13,6 @@ import (
 
 	"gopkg.d7z.net/nebula/internal/deploycfg"
 	"gopkg.d7z.net/nebula/pki"
-
-	bolt "go.etcd.io/bbolt"
 )
 
 type certificateView struct {
@@ -26,7 +24,9 @@ type certificateView struct {
 	Archived, CanIssue                                     bool
 }
 type issuerView struct {
-	DefaultStaticPeers []string `json:",omitempty"`
+	SyncCRL              bool
+	RenewalURL, KeyState string
+	DefaultStaticPeers   []string `json:",omitempty"`
 	certificateView
 	ID, Parent, Network, Number, URL, Via string
 	From, NextUpdate                      time.Time
@@ -51,14 +51,15 @@ type memberSummary struct {
 	AdvertisedRoutes   []netip.Prefix `json:",omitempty"`
 }
 type memberDetails struct {
-	HasCSR             bool
-	ExportIssue        string
-	CRLs               []sourceView
-	Identities, Grants []versionView
-	Routes             []netip.Prefix
-	VIPs               []netip.Addr
-	Settings           deploycfg.Deployment
-	ExtraIssuers       []string
+	IdentityRenewal, GrantRenewal renewalPermission
+	HasCSR                        bool
+	ExportIssue                   string
+	CRLs                          []sourceView
+	Identities, Grants            []versionView
+	Routes                        []netip.Prefix
+	VIPs                          []netip.Addr
+	Settings                      deploycfg.Deployment
+	ExtraIssuers                  []string
 }
 type inventory struct {
 	Issuers []issuerView
@@ -66,9 +67,9 @@ type inventory struct {
 	Pending []withdrawal
 }
 
-func (v *inventory) load(tx *bolt.Tx) error {
+func (v *inventory) load(store *issuerStore) error {
+	tx := store.tx
 	*v = inventory{Issuers: []issuerView{}, Members: []memberSummary{}, Pending: []withdrawal{}}
-	store := issuerStore{tx: tx}
 	issues := map[string]string{}
 	err := tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
 		id := string(k)
@@ -138,12 +139,21 @@ func (v *inventory) load(tx *bolt.Tx) error {
 		if id == "root" || id == "cluster" {
 			row.Role = id
 		}
-		row.CanIssue = tx.Bucket([]byte(signers)).Get([]byte(id)) != nil
+		key := tx.Bucket([]byte(signers)).Get([]byte(id))
+		row.CanIssue = len(key) > 0
 		row.Issue = issues[id]
 		if row.Role == "site" && !row.Archived && row.State != "pending" {
 			row.Actions = append(row.Actions, "retire")
 		}
-		i := issuerView{certificateView: row, DefaultStaticPeers: a.DefaultStaticPeers, ID: id, Parent: a.Parent, Network: scope.Network, Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate, URL: a.URL, Via: a.Via}
+		i := issuerView{SyncCRL: a.SyncCRL, RenewalURL: a.RenewalURL, certificateView: row, DefaultStaticPeers: a.DefaultStaticPeers, ID: id, Parent: a.Parent, Network: scope.Network, Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate, URL: a.URL, Via: a.Via}
+		i.KeyState = "ready"
+		if !row.CanIssue {
+			i.KeyState = "external"
+		} else if isEncryptedKey(key) {
+			if _, ok := store.unlocked.Load(id); !ok {
+				i.KeyState = "locked"
+			}
+		}
 		for _, r := range c.PermittedIPRanges {
 			i.Prefixes = append(i.Prefixes, r.String())
 		}
@@ -170,7 +180,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 				return e
 			}
 			credential := describe(role, m.Name, id, issuer, c, archived)
-			credential.CanIssue = tx.Bucket([]byte(signers)).Get([]byte(issuer)) != nil
+			credential.CanIssue = v.Issuers[issuerIndex[issuer]].CanIssue
 			for _, v := range history {
 				credential.HistoryKeys = append(credential.HistoryKeys, v.Serial, fmt.Sprintf("%x", sha256.Sum256(v.DER)))
 			}
@@ -185,7 +195,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 			}
 			row.Addresses = ident.Addresses
 			if !credential.Archived {
-				sources, e := m.deploymentIssuers(&store)
+				sources, e := m.deploymentIssuers(store)
 				if e != nil {
 					return e
 				}
@@ -245,7 +255,7 @@ func (v *inventory) load(tx *bolt.Tx) error {
 
 // details loads the selected member's history and verifies the export against the current transaction.
 func (m member) details(store *issuerStore) (memberDetails, error) {
-	row := memberDetails{HasCSR: len(m.CSR) > 0, Settings: m.Config, ExtraIssuers: m.ExtraIssuers}
+	row := memberDetails{IdentityRenewal: m.IdentityRenewal, GrantRenewal: m.GrantRenewal, HasCSR: len(m.CSR) > 0, Settings: m.Config, ExtraIssuers: m.ExtraIssuers}
 	for _, role := range []string{"identity", "grant"} {
 		history, err := versions(m, role)
 		if err != nil {

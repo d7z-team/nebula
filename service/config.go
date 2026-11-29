@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/pki"
 
 	"go.yaml.in/yaml/v3"
@@ -78,6 +80,10 @@ func readCertificate(path string) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("%s: expected one certificate", path)
 	}
 	return certs[0], nil
+}
+
+func sameCertificateChains(a, b nebula.LocalCertificates) bool {
+	return slices.EqualFunc(a.Node.Certificate, b.Node.Certificate, bytes.Equal) && slices.EqualFunc(a.Grant, b.Grant, bytes.Equal)
 }
 
 func (c credentials) load() (nebula.LocalCertificates, []*x509.Certificate, error) {
@@ -145,6 +151,13 @@ func loadConfig(path string, opts Options) (*config, error) {
 		return nil, err
 	}
 
+	if err := pkihttp.ValidateRenewalURL(file.Renewal.Identity); err != nil {
+		return nil, fmt.Errorf("renewal.identity: %w", err)
+	}
+	if err := pkihttp.ValidateRenewalURL(file.Renewal.Grant); err != nil {
+		return nil, fmt.Errorf("renewal.grant: %w", err)
+	}
+
 	c := &config{settings: file, host: opts, logger: log.New(cmp.Or(opts.Diagnostics, io.Discard), "", 0)}
 	auth := &c.opts.Auth
 	if auth.RootCA, err = readCertificate(c.PKI.RootCA); err != nil {
@@ -167,6 +180,8 @@ func loadConfig(path string, opts Options) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.opts.MaxCircuits = cmp.Or(c.MaxCircuits, nebula.DefaultMaxCircuits)
+	c.opts.InboundCircuitLimits.Default = cmp.Or(c.CircuitsPerNeighbor, c.opts.MaxCircuits/2+c.opts.MaxCircuits%2)
 	c.opts.Topology, err = c.Topology(id)
 	if err != nil {
 		return nil, err

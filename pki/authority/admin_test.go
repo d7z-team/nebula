@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"archive/zip"
@@ -42,16 +42,16 @@ func panelRequest(h http.Handler, method, path, body string) *httptest.ResponseR
 
 type workspaceTest struct {
 	*testing.T
-	db  *bolt.DB
+	*Workspace
 	api http.Handler
 }
 
 func testWorkspace(t *testing.T) workspaceTest {
 	t.Helper()
-	db, e := openWorkspace(filepath.Join(t.TempDir(), "signer"))
+	db, e := Open(filepath.Join(t.TempDir(), "signer"))
 	require.NoError(t, e)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return workspaceTest{t, db, handler(db)}
+	return workspaceTest{t, db, db.ManagementHandler()}
 }
 
 func (w workspaceTest) call(method, path string, input any, status int) []byte {
@@ -186,7 +186,7 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 			_, err = (&issuerStore{tx: tx}).publishCRL(leaf.issuer, nil, leaf.serial)
 			require.NoError(t, err)
 			var current inventory
-			require.NoError(t, current.load(tx))
+			require.NoError(t, current.load(w.issuers(tx)))
 			require.Empty(t, current.Members[0].AdvertisedRoutes)
 			_, err = (&issuerStore{tx: tx}).enroll(memberInput{}, m.Peer, "grant")
 			require.ErrorContains(t, err, "issuer "+leaf.issuer+" revoked serial "+leaf.serial)
@@ -267,12 +267,16 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 
 func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "workspace")
-	db, err := openWorkspace(dir)
+	db, err := Open(dir)
 	require.NoError(t, err)
-	defer db.Close()
-	_, err = openWorkspace(dir)
+	t.Cleanup(func() {
+		if db != nil {
+			require.NoError(t, db.Close())
+		}
+	})
+	_, err = Open(dir)
 	require.Error(t, err)
-	h := handler(db)
+	h := db.ManagementHandler()
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"root","Password":"takeover-root"}`).Code)
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"cluster","Parent":"root","Network":"test","Prefixes":["10.0.0.0/28","fd00::/124"]}`).Code)
 	const count = 8
@@ -299,10 +303,9 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	m := first.Members[0]
 	require.Equal(t, 204, panelRequest(h, "POST", "issuers/cluster/crl", `{"Serial":"`+m.Grant.Serial+`"}`).Code)
 	require.NoError(t, db.Close())
-	db, err = openWorkspace(dir)
+	db, err = Open(dir)
 	require.NoError(t, err)
-	defer db.Close()
-	source := workspaceTest{t, db, handler(db)}
+	source := workspaceTest{t, db, db.ManagementHandler()}
 	reopened := source.view()
 	require.Len(t, reopened.Members, count)
 	require.Equal(t, m.Peer, reopened.Members[0].Peer)
@@ -311,7 +314,7 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	takeover := testWorkspace(t)
 	for _, id := range []string{"root", "cluster"} {
 		var in authorityInput
-		require.NoError(t, db.View(func(tx *bolt.Tx) error {
+		require.NoError(t, db.db.View(func(tx *bolt.Tx) error {
 			a, err := read[authority](tx, authorities, id)
 			if err != nil {
 				return err

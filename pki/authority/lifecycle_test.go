@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"testing"
@@ -200,7 +202,33 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	require.Len(t, local.view().Pending, 1)
 	install(baseline, 400)
 	final := publish(existing.Identity.Serial)
-	install(final, 204)
+	// Change the source while a download is in flight, then complete the withdrawal
+	// through the configured online worker at the replacement URL.
+	started, release := make(chan struct{}), make(chan struct{})
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+			_, _ = w.Write(final)
+		case <-r.Context().Done():
+		}
+	}))
+	defer old.Close()
+	current := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(final) }))
+	defer current.Close()
+	source := func(url string) {
+		local.call("PUT", "issuers/root/source", map[string]any{"URL": url, "SyncCRL": true}, 204)
+	}
+	source(old.URL)
+	done := make(chan struct{})
+	go func() { defer close(done); local.refreshCRLs(old.Client()) }()
+	<-started
+	source(current.URL)
+	close(release)
+	<-done
+	require.Len(t, local.view().Pending, 1)
+	local.RenewalHandler()
+	require.Eventually(t, func() bool { return len(local.view().Pending) == 0 }, 3*time.Second, 5*time.Millisecond)
 	install(final, 204)
 	view := local.view()
 	require.Empty(t, view.Pending)

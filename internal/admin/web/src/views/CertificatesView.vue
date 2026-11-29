@@ -39,6 +39,7 @@ import MemberForm from '../components/MemberForm.vue'
 import BundlePreview from '../components/BundlePreview.vue'
 import DeploymentFields from '../components/DeploymentFields.vue'
 import ClusterDefaults from '../components/ClusterDefaults.vue'
+import RenewalSettings from '../components/RenewalSettings.vue'
 import IssuerLists from '../components/IssuerLists.vue'
 import ValueList from '../components/ValueList.vue'
 import RecordTable from '../components/RecordTable.vue'
@@ -209,6 +210,7 @@ function renderLabel({ option }: { option: TreeOption }) {
 }
 const tab = computed(() => {
   const section = route.query.tab
+  if (section === 'renewal' && (ca.value || summary.value)) return section
   if (ca.value && (section === 'crl' || section === 'children' || (section === 'defaults' && id.value === 'cluster')))
     return section
   if (summary.value && (section === 'history' || (section === 'deployment' && kind.value === 'grant'))) return section
@@ -701,6 +703,14 @@ function canSign(issuer: string) {
           </dl>
           <p v-if="kind === 'grant' && member?.ExportIssue" class="notice">部署包不可导出：{{ deploymentIssue }}</p>
         </NTabPane>
+        <NTabPane name="renewal" tab="在线续约">
+          <RenewalSettings
+            v-if="ca || member"
+            :ca="ca"
+            :member="member"
+            :role="kind === 'grant' ? 'grant' : 'identity'"
+          />
+        </NTabPane>
         <NTabPane v-if="ca" name="children" tab="已签发">
           <RecordTable
             v-if="children.length"
@@ -724,7 +734,7 @@ function canSign(issuer: string) {
           <NEmpty v-else description="尚无已签发证书" />
         </NTabPane>
         <NTabPane v-if="ca?.ID === 'cluster'" name="defaults" tab="部署默认值"><ClusterDefaults :ca="ca" /></NTabPane>
-        <NTabPane v-if="ca" name="crl" tab="吊销清单"><IssuerLists :key="ca.ID" :ca="ca" /></NTabPane>
+        <NTabPane v-if="ca" name="crl" tab="吊销清单"><IssuerLists :ca="ca" /></NTabPane>
         <NTabPane v-if="kind === 'grant' && member" name="deployment" tab="部署配置">
           <NForm
             class="form"

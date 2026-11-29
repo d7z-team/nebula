@@ -99,7 +99,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	list, err := pki.ParseFullCRL(der, site)
+	// On subsequent downloads, pass the last accepted list to preserve withdrawals.
+	list, err := pki.ParseCRLUpdate(der, site, nil)
 	if err != nil {
 		return err
 	}

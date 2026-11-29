@@ -1,10 +1,11 @@
-package admin
+package authority
 
 import (
 	"archive/zip"
 	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -124,9 +125,10 @@ func certificatePEM(der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func (g verifiedGrant) pem() []byte {
+// issuedChainPEM omits the locally installed trust anchor.
+func issuedChainPEM(chain []*x509.Certificate) []byte {
 	var out []byte
-	for _, cert := range g.chain[:len(g.chain)-1] {
+	for _, cert := range chain[:len(chain)-1] {
 		out = append(out, certificatePEM(cert.Raw)...)
 	}
 	return out
@@ -140,7 +142,7 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 	chain := plan.grant.chain
 	files := map[string][]byte{
 		"pki/node.pem":  certificatePEM(m.Node),
-		"pki/grant.pem": plan.grant.pem(),
+		"pki/grant.pem": issuedChainPEM(chain),
 		"pki/root.pem":  certificatePEM(chain[len(chain)-1].Raw),
 	}
 	if len(key) > 0 {
@@ -148,6 +150,12 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 	}
 	cfg := deploycfg.File{Deployment: plan.settings}
 	for _, src := range plan.issuers {
+		if src.id == "root" && m.IdentityRenewal.Enabled {
+			cfg.Renewal.Identity = src.RenewalURL
+		}
+		if src.id == m.Issuer && m.GrantRenewal.Enabled {
+			cfg.Renewal.Grant = src.RenewalURL
+		}
 		if src.URL == "" {
 			continue
 		}
@@ -191,13 +199,17 @@ func bundle(store *issuerStore, m member, key []byte) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func setCRLSource(tx *bolt.Tx, id string, src deploycfg.CRLSource) error {
+func setCRLSource(tx *bolt.Tx, id string, src deploycfg.CRLSource, syncCRL bool) error {
 	store := issuerStore{tx: tx}
 	a, err := store.get(id)
 	if err != nil {
 		return err
 	}
 
+	if syncCRL && (src.URL == "" || src.Via == "mesh" || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil) {
+		return errors.New("workspace CRL subscription requires an external issuer and host download URL")
+	}
+	a.SyncCRL = syncCRL
 	a.URL, a.Via = src.URL, src.Via
 	if a.URL == "" {
 		a.Via = ""

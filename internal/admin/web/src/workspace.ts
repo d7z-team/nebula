@@ -28,10 +28,10 @@ export async function act<T>(action: () => Promise<T>) {
     busy.value = false
   }
 }
-export function update(path: string, data: unknown) {
+export function update(path: string, data: unknown, message = '设置已保存，下一次导出的部署包会使用这些设置。') {
   return act(async () => {
     await request(path, data, 'PUT')
     await sync()
-    notice.value = '设置已保存，下一次导出的部署包会使用这些设置。'
+    notice.value = message
   })
 }

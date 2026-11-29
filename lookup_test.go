@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"runtime"
 	"sort"
@@ -529,6 +530,14 @@ func TestColdPrimaryDiscovery(t *testing.T) {
 	f := newFixture(t, "tcp", "tcp", "tcp")
 	f.startDiscovery(1, -1, 1)
 	client, server := f.nodes[0], f.nodes[2]
+	// A full neighbor budget at the hub still leaves room for the client's first lookup.
+	hub := f.nodes[1]
+	now := time.Now()
+	for i := range maxRecentQueries / 2 {
+		require.True(t, hub.admitLookup(server.ID(), fmt.Sprintf("%032x", i), now))
+	}
+	require.False(t, hub.admitLookup(server.ID(), "overflow", now))
+	require.False(t, hub.admitLookup(client.ID(), fmt.Sprintf("%032x", 0), now))
 	dst := server.Addresses().IPv4
 	_, known := client.LookupPeer(dst)
 	require.False(t, known)

@@ -38,11 +38,15 @@ func (c *config) restartFields(next *settings) []string {
 			fields = append(fields, name)
 		}
 	}
+	changed("renewal.identity", c.Renewal.Identity != next.Renewal.Identity)
+	changed("renewal.grant", c.Renewal.Grant != next.Renewal.Grant)
 	changed("management", c.host.SocketPath == "" && c.Management != next.Management)
 	changed("pki.root_ca", c.PKI.RootCA != next.PKI.RootCA)
 	changed("pki.cert", c.PKI.Cert != next.PKI.Cert)
 	changed("pki.key", c.PKI.Key != next.PKI.Key)
 	changed("pki.grant", c.PKI.Grant != next.PKI.Grant)
+	changed("max_circuits", c.MaxCircuits != next.MaxCircuits)
+	changed("circuits_per_neighbor", c.CircuitsPerNeighbor != next.CircuitsPerNeighbor)
 	changed("relay", c.Relay != next.Relay)
 	changed("anycast_ips", !slices.Equal(c.AnycastIPs, next.AnycastIPs))
 	changed("broadcast", c.Broadcast != next.Broadcast)
@@ -107,7 +111,7 @@ func (c *config) reload(ctx context.Context, node *nebula.Node, r *revocations) 
 
 	set, _, err := c.PKI.load()
 	active := &c.opts.Auth.Certificates
-	changed := err == nil && (!slices.EqualFunc(active.Node.Certificate, set.Node.Certificate, bytes.Equal) || !slices.EqualFunc(active.Grant, set.Grant, bytes.Equal))
+	changed := err == nil && !sameCertificateChains(*active, set)
 	if changed && len(r.sources) > 0 && !slices.EqualFunc(active.Grant[1:], set.Grant[1:], bytes.Equal) {
 		err = errors.New("restart to change the grant issuer chain and its CRL sources")
 	} else if changed {

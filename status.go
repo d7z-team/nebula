@@ -128,6 +128,7 @@ type ControlStatus struct {
 	Peer PeerID
 	// Instance identifies this Node for its lifetime.
 	Instance     InstanceID
+	NodeExpires  time.Time
 	NodeSerial   string
 	GrantSerial  string
 	GrantExpires time.Time
@@ -161,6 +162,7 @@ func (n *Node) ControlStatus() ControlStatus {
 	return ControlStatus{
 		Peer:                      n.id,
 		Instance:                  n.instance,
+		NodeExpires:               credentials.Node.Leaf.NotAfter,
 		NodeSerial:                credentials.Node.Leaf.SerialNumber.String(),
 		GrantSerial:               leaf.SerialNumber.String(),
 		GrantExpires:              leaf.NotAfter,

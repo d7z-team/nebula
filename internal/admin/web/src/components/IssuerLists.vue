@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NInput, NSelect, useDialog } from 'naive-ui'
+import { NButton, NCheckbox, NFormItem, NInput, NSelect, useDialog } from 'naive-ui'
 import { date, saveFile } from '../forms'
 import { json, request, type Issuer } from '../api'
 import { act, busy, error, inventory, notice, sync, update } from '../workspace'
@@ -11,10 +11,13 @@ const props = defineProps<{ ca: Issuer }>()
 const query = ref(''),
   url = ref(props.ca.URL),
   via = ref(props.ca.Via || 'host'),
+  syncCRL = ref(props.ca.SyncCRL),
   serial = ref(''),
   crl = ref(''),
   dialog = useDialog()
 const path = 'issuers/' + props.ca.ID
+const sourceURL = computed(() => url.value.trim())
+const canSync = computed(() => !!sourceURL.value && via.value === 'host' && !props.ca.CanIssue && !props.ca.Archived)
 const revoked = ref<string[]>()
 const showSerials = ref(false)
 const showDeployments = ref(false)
@@ -23,7 +26,7 @@ const deployments = computed(() => {
   return inventory.value.Members.filter((m) => peers.has(m.Peer))
 })
 watch(
-  () => [props.ca.ID, props.ca.Number],
+  () => props.ca.Number,
   async (_, __, invalidate) => {
     let active = true
     invalidate(() => {
@@ -61,7 +64,7 @@ function publish() {
 }
 </script>
 <template>
-  <section class="form">
+  <div class="form issuer-lists">
     <section class="record-section">
       <div class="section-heading">
         <h3>当前吊销清单</h3>
@@ -110,7 +113,7 @@ function publish() {
         <ValueList v-if="showSerials" :values="revoked" />
       </details>
     </section>
-    <form class="form record-section" @submit.prevent="publish">
+    <form class="record-section" @submit.prevent="publish">
       <h3>更新吊销清单</h3>
       <label v-if="ca.CanIssue">
         手工录入序列号
@@ -123,24 +126,37 @@ function publish() {
         </NButton>
       </div>
     </form>
-    <form class="form record-section" @submit.prevent="update(path + '/source', { URL: url, Via: url ? via : '' })">
+    <form
+      class="record-section"
+      @submit.prevent="
+        update(
+          path + '/source',
+          { URL: sourceURL, Via: sourceURL ? via : '', SyncCRL: canSync && syncCRL },
+          '名单下载设置已保存。'
+        )
+      "
+    >
       <h3>名单下载设置</h3>
-      <label>
-        吊销名单下载地址（可选）
-        <NInput v-model:value="url" :input-props="{ type: 'url', 'aria-label': '吊销名单下载地址' }" />
-      </label>
-      <small>留空时，签发链上的节点默认不订阅此名单。</small>
-      <label v-if="url">
-        访问网络
-        <NSelect
-          aria-label="拉取网络"
-          v-model:value="via"
-          :options="[
-            { value: 'host', label: '宿主网络' },
-            { value: 'mesh', label: '集群网络（补充签发者）', disabled: ca.ID === 'root' || ca.ID === 'cluster' }
-          ]"
-        />
-      </label>
+      <div class="grid">
+        <NFormItem label="吊销名单下载地址（可选）" :show-feedback="false">
+          <NInput
+            v-model:value="url"
+            placeholder="留空时节点默认不订阅"
+            :input-props="{ type: 'url', 'aria-label': '吊销名单下载地址' }"
+          />
+        </NFormItem>
+        <NFormItem v-if="sourceURL" label="访问网络" :show-feedback="false">
+          <NSelect
+            aria-label="拉取网络"
+            v-model:value="via"
+            :options="[
+              { value: 'host', label: '宿主网络' },
+              { value: 'mesh', label: '集群网络（补充签发者）', disabled: ca.ID === 'root' || ca.ID === 'cluster' }
+            ]"
+          />
+        </NFormItem>
+      </div>
+      <NCheckbox v-if="canSync" v-model:checked="syncCRL">在线签发服务同步此名单</NCheckbox>
       <details @toggle="showDeployments = ($event.currentTarget as HTMLDetailsElement).open">
         <summary>受此设置影响的部署（{{ ca.Deployments?.length || 0 }}）</summary>
         <template v-if="showDeployments">
@@ -159,5 +175,11 @@ function publish() {
         <NButton type="primary" attr-type="submit" :disabled="busy">保存名单下载设置</NButton>
       </div>
     </form>
-  </section>
+  </div>
 </template>
+<style scoped>
+.issuer-lists {
+  container-type: inline-size;
+  gap: var(--section-gap);
+}
+</style>

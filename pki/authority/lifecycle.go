@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"bytes"
@@ -475,6 +475,7 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 			switch {
 			case w.Replacement != nil:
 				next := w.Replacement
+				m.GrantRenewal = renewalPermission{}
 				history, e := versions(m, "grant")
 				if e != nil {
 					return e
@@ -488,6 +489,7 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 				}
 			case t.Kind == "identity":
 				m.IdentityArchived = true
+				m.IdentityRenewal = renewalPermission{}
 			default:
 				if !m.GrantArchived {
 					cluster, e := read[authority](tx, authorities, "cluster")
@@ -502,6 +504,7 @@ func applyWithdrawal(tx *bolt.Tx, w *withdrawal) error {
 					}
 				}
 				m.GrantArchived = true
+				m.GrantRenewal = renewalPermission{}
 			}
 			if err = put(tx, members, t.ID, m); err != nil {
 				return err
@@ -558,67 +561,6 @@ func holdOldAddresses(tx *bolt.Tx, peer string, m member) error {
 			return err
 		}
 		if err := reservations.Put(ip.AsSlice(), data); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func acceptCRL(tx *bolt.Tx, id string, data []byte) error {
-	a, err := read[authority](tx, authorities, id)
-	if err != nil {
-		return err
-	}
-	cert, err := x509.ParseCertificate(a.Cert)
-	if err != nil {
-		return err
-	}
-	list, err := pki.ParseFullCRL(data, cert)
-	if err != nil {
-		return err
-	}
-	now := time.Now()
-	if list.ThisUpdate.After(now) || !now.Before(list.NextUpdate) {
-		return errors.New("CRL outside update window")
-	}
-	prev, err := x509.ParseRevocationList(a.CRL)
-	if err != nil {
-		return err
-	}
-	revoked := revocationTimes(list)
-	if !bytes.Equal(prev.Raw, list.Raw) {
-		if list.Number.Cmp(prev.Number) <= 0 || list.ThisUpdate.Before(prev.ThisUpdate) {
-			return errors.New("CRL rollback or conflicting number")
-		}
-		for _, e := range prev.RevokedCertificateEntries {
-			if _, found := revoked[e.SerialNumber.String()]; !found {
-				return errors.New("workspace CRL must retain recorded withdrawals")
-			}
-		}
-		a.CRL = list.Raw
-		if err = put(tx, authorities, id, a); err != nil {
-			return err
-		}
-	}
-	waiting, err := pendingDecisions(tx)
-	if err != nil {
-		return err
-	}
-	for _, w := range waiting {
-		if len(w.External[id]) == 0 {
-			continue
-		}
-		missing := slices.DeleteFunc(w.External[id], func(s string) bool {
-			_, found := revoked[s]
-			return found
-		})
-		if len(missing) == 0 {
-			delete(w.External, id)
-			w.Signed[id] = list.Number.String()
-		} else {
-			w.External[id] = missing
-		}
-		if err = applyWithdrawal(tx, &w); err != nil {
 			return err
 		}
 	}

@@ -191,7 +191,7 @@ type Node struct {
 	introduced             map[Endpoint]map[PeerID]time.Time
 	deniedUDP              map[netip.AddrPort]deniedEndpoint
 	resolutions            map[netip.Addr]*ipResolution
-	queries                map[string]time.Time
+	queries                map[string]seenQuery
 	alternateProbeSlots    chan struct{}
 	neighborDialSlots      chan struct{}
 	sharedAddressDialSlots chan struct{}
@@ -255,7 +255,7 @@ func (o *Options) prepareRuntime(view *topologyView) error {
 	if o.MaxCircuits < 0 {
 		return errors.New("negative MaxCircuits")
 	}
-	o.MaxCircuits = cmp.Or(o.MaxCircuits, 512)
+	o.MaxCircuits = cmp.Or(o.MaxCircuits, DefaultMaxCircuits)
 	if o.InboundCircuitLimits.Default < 0 {
 		return errors.New("negative default inbound circuit limit")
 	}
@@ -364,7 +364,7 @@ func New(parent context.Context, o Options) (*Node, error) {
 		introduced:             make(map[Endpoint]map[PeerID]time.Time),
 		observations:           make(map[observer]observation),
 		resolutions:            make(map[netip.Addr]*ipResolution),
-		queries:                make(map[string]time.Time),
+		queries:                make(map[string]seenQuery),
 		handshakeSlots:         make(chan struct{}, o.MaxInboundHandshakes),
 		grantWrites:            make(map[chan struct{}]struct{}),
 		alternateProbeSlots:    make(chan struct{}, 8),

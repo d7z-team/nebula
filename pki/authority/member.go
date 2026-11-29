@@ -1,4 +1,4 @@
-package admin
+package authority
 
 import (
 	"bytes"
@@ -21,16 +21,23 @@ import (
 )
 
 type leafVersion struct {
-	Issuer, Serial string
-	From, Until    time.Time
-	DER            []byte
+	Issuer, Serial  string
+	From, Until     time.Time
+	DER             []byte
+	OnlineSuccessor bool `json:",omitempty"`
 }
 
 func leaf(issuer string, c *x509.Certificate) leafVersion {
 	return leafVersion{Issuer: issuer, Serial: c.SerialNumber.String(), From: c.NotBefore, Until: c.NotAfter, DER: c.Raw}
 }
 
+type renewalPermission struct {
+	Enabled bool
+	Until   *time.Time `json:",omitempty"`
+}
+
 type member struct {
+	IdentityRenewal, GrantRenewal   renewalPermission
 	Name, Issuer                    string
 	Node, Grant, CSR                []byte
 	Identities, Grants              []leafVersion
@@ -184,6 +191,10 @@ func (m member) activeGrant(store *issuerStore) (verifiedGrant, error) {
 	if err != nil {
 		return verifiedGrant{}, err
 	}
+	return m.grantFor(store, peer)
+}
+
+func (m member) grantFor(store *issuerStore, peer pki.PeerID) (verifiedGrant, error) {
 	switch {
 	case m.IdentityArchived:
 		return verifiedGrant{}, errors.New("node identity is archived")

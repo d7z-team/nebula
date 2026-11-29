@@ -27,6 +27,7 @@ import (
 	"gopkg.d7z.net/nebula"
 	"gopkg.d7z.net/nebula/examples/demo"
 	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/nebula/internal/pkihttp"
 	"gopkg.d7z.net/nebula/nebulagvisor"
 	"gopkg.d7z.net/nebula/pki"
 
@@ -88,10 +89,10 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, controlled.Load())
 	s := r.sources[0]
-	client := crlClient(c.hostDialer().DialContext)
+	client := pkihttp.NewClient(c.hostDialer().DialContext)
 	defer client.CloseIdleConnections()
 	update := func() error {
-		data, err := fetchCRL(t.Context(), client, server.URL)
+		data, err := pkihttp.FetchCRL(t.Context(), client, server.URL)
 		if err != nil {
 			return err
 		}
@@ -106,7 +107,7 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	// An identically numbered certificate issued by another CA is independent.
 	_, err = r.check(t.Context(), nebula.ChainCheck{Chain: []*x509.Certificate{site.Chain[0], site.Chain[0]}})
 	require.NoError(t, err)
-	for _, bad := range [][]byte{initial, signedList(t, site, 3, end), signedList(t, root, 3, time.Now().Add(-time.Minute)), []byte("incomplete")} {
+	for _, bad := range [][]byte{initial, signedList(t, root, 3, end), signedList(t, site, 3, end), signedList(t, root, 3, time.Now().Add(-time.Minute)), []byte("incomplete")} {
 		body.Store(bad)
 		require.Error(t, update())
 		require.False(t, r.publish())

@@ -1,0 +1,235 @@
+package authority
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"slices"
+	"time"
+
+	"gopkg.d7z.net/nebula/internal/pkihttp"
+	"gopkg.d7z.net/nebula/pki"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// publishCRL uses the new CA key for its first CRL and resolves existing signers on demand.
+func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ...string) (string, error) {
+	tx := store.tx
+	a, err := read[authority](tx, authorities, id)
+	if err != nil {
+		return "", err
+	}
+	cert, err := x509.ParseCertificate(a.Cert)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+		return "", errors.New("issuer outside validity window")
+	}
+	next := &x509.RevocationList{Number: new(big.Int), ThisUpdate: now, NextUpdate: now.AddDate(0, 0, 30)}
+	if len(a.CRL) > 0 {
+		prev, e := x509.ParseRevocationList(a.CRL)
+		if e != nil {
+			return "", e
+		}
+		if prev.ThisUpdate.After(now) {
+			return "", errors.New("clock precedes the last CRL")
+		}
+		next.Number.Set(prev.Number)
+		next.RevokedCertificateEntries = prev.RevokedCertificateEntries
+	}
+	before := len(next.RevokedCertificateEntries)
+	var recorded map[string]time.Time
+	for _, serial := range serials {
+		if serial == "" {
+			continue
+		}
+		n, ok := new(big.Int).SetString(serial, 10)
+		if !ok || n.Sign() <= 0 || n.BitLen() > 160 {
+			return "", errors.New("invalid decimal certificate serial")
+		}
+		if recorded == nil {
+			recorded = revocationTimes(next)
+		}
+		key := n.String()
+		if _, found := recorded[key]; found {
+			continue
+		}
+		recorded[key] = now
+		next.RevokedCertificateEntries = append(next.RevokedCertificateEntries, x509.RevocationListEntry{SerialNumber: n, RevocationTime: now})
+	}
+	if len(serials) > 0 && serials[0] != "" && before == len(next.RevokedCertificateEntries) {
+		return next.Number.String(), nil
+	}
+	if signer == nil {
+		signer, err = store.signer(id)
+		if err != nil {
+			return "", err
+		}
+	}
+	next.Number.Add(next.Number, big.NewInt(1))
+	a.CRL, err = x509.CreateRevocationList(rand.Reader, next, cert, signer)
+	if err != nil {
+		return "", err
+	}
+	if err := put(tx, authorities, id, a); err != nil {
+		return "", err
+	}
+	return next.Number.String(), nil
+}
+
+func (ws *Workspace) maintainCRLs() {
+	client := pkihttp.NewClient(nil)
+	defer client.CloseIdleConnections()
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for ws.ctx.Err() == nil {
+		ws.refreshCRLs(client)
+		select {
+		case <-ws.ctx.Done():
+			return
+		case <-ws.refresh:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (ws *Workspace) requestCRLRefresh() {
+	select {
+	case ws.refresh <- struct{}{}:
+	default:
+	}
+}
+
+func (ws *Workspace) refreshCRLs(client *http.Client) {
+	var ids []string
+	external := make(map[string]string)
+	err := ws.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(authorities)).ForEach(func(k, v []byte) error {
+			var a authority
+			if err := json.Unmarshal(v, &a); err != nil {
+				return err
+			}
+			if a.URL == "" || a.Archived {
+				return nil
+			}
+			if tx.Bucket([]byte(signers)).Get(k) == nil {
+				if a.SyncCRL {
+					external[string(k)] = a.URL
+				}
+				return nil
+			}
+			list, err := x509.ParseRevocationList(a.CRL)
+			if err != nil {
+				return err
+			}
+			if time.Until(list.NextUpdate) <= 7*24*time.Hour {
+				ids = append(ids, string(k))
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		slog.Warn("scan published CRLs", "error", err)
+		return
+	}
+	for _, id := range ids {
+		err := ws.db.Update(func(tx *bolt.Tx) error {
+			s := ws.issuers(tx)
+			a, err := s.get(id)
+			if err != nil {
+				return err
+			}
+			if a.URL == "" || a.Archived || pending(tx, "ca", id) || time.Until(a.list.NextUpdate) > 7*24*time.Hour {
+				return nil
+			}
+			_, err = s.publishCRL(id, nil)
+			return err
+		})
+		if err != nil {
+			slog.Warn("refresh published CRL", "issuer", id, "error", err)
+		}
+	}
+
+	for id, url := range external {
+		if ws.ctx.Err() != nil {
+			return
+		}
+		data, err := pkihttp.FetchCRL(ws.ctx, client, url)
+		if err == nil {
+			err = ws.db.Update(func(tx *bolt.Tx) error {
+				a, err := read[authority](tx, authorities, id)
+				if err != nil {
+					return err
+				}
+				if !a.SyncCRL || a.URL != url || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
+					return nil
+				}
+				return a.acceptCRL(tx, id, data)
+			})
+		}
+		if err != nil && ws.ctx.Err() == nil {
+			slog.Warn("sync external CRL", "issuer", id, "error", err)
+		}
+	}
+}
+
+func (a authority) acceptCRL(tx *bolt.Tx, id string, data []byte) error {
+	cert, err := x509.ParseCertificate(a.Cert)
+	if err != nil {
+		return err
+	}
+	prev, err := x509.ParseRevocationList(a.CRL)
+	if err != nil {
+		return err
+	}
+	list, err := pki.ParseCRLUpdate(data, cert, prev)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if list.ThisUpdate.After(now) || !now.Before(list.NextUpdate) {
+		return errors.New("CRL outside update window")
+	}
+	if !bytes.Equal(prev.Raw, list.Raw) {
+		a.CRL = list.Raw
+		if err = put(tx, authorities, id, a); err != nil {
+			return err
+		}
+	}
+	waiting, err := pendingDecisions(tx)
+	if err != nil {
+		return err
+	}
+	var revoked map[string]time.Time
+	for _, w := range waiting {
+		if len(w.External[id]) == 0 {
+			continue
+		}
+		if revoked == nil {
+			revoked = revocationTimes(list)
+		}
+		missing := slices.DeleteFunc(w.External[id], func(s string) bool {
+			_, found := revoked[s]
+			return found
+		})
+		if len(missing) == 0 {
+			delete(w.External, id)
+			w.Signed[id] = list.Number.String()
+		} else {
+			w.External[id] = missing
+		}
+		if err = applyWithdrawal(tx, &w); err != nil {
+			return err
+		}
+	}
+	return nil
+}

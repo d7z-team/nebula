@@ -15,7 +15,6 @@ for n in alice bob; do
   cp "$n.grant" "$n/pki/grant.pem"
 done
 cp "$minimal" alice/node.yml
-./nebula serve -check -c alice/node.yml
 cat >> alice/node.yml <<'YAML'
 transport:
   listen:

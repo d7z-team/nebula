@@ -5,7 +5,7 @@
 ```sh
 go run ./examples/portshare
 # 指定回环监听端口和 mesh ALPN
-go run ./examples/portshare -port 443 -alpn acme-mesh
+go run ./examples/portshare -port 8443 -alpn acme-mesh
 ```
 
 示例打印实际协商的 mesh ALPN，再分别从两个虚拟主机取回 HTTP/2 和 HTTP/3 响应。需要调整节点的入站建链名额时，可另传 `-max-inbound-handshakes`。

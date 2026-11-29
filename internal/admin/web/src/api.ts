@@ -19,6 +19,9 @@ export interface Credential {
   CanIssue: boolean
 }
 export interface Issuer extends Credential {
+  RenewalURL: string
+  SyncCRL: boolean
+  KeyState: 'ready' | 'locked' | 'external'
   DefaultStaticPeers?: string[]
   Deployments: string[] | null
   From: string
@@ -59,6 +62,8 @@ export interface Deployment {
   Interface: { Mode: string; Name: string; MTU: number; RouteTable: number }
   Relay: boolean
   Management: boolean
+  MaxCircuits: number
+  CircuitsPerNeighbor: number
   BytesPerSecond: number
   Broadcast: boolean
   Multicast: { Enabled: boolean; Groups: string[] | null }
@@ -72,7 +77,13 @@ export interface MemberSummary {
   Identity: Credential
   Grant: Credential | null
 }
+export interface RenewalPermission {
+  Enabled: boolean
+  Until?: string | null
+}
 export interface MemberDetails {
+  IdentityRenewal: RenewalPermission
+  GrantRenewal: RenewalPermission
   CRLs: { ID: string; OnPath: boolean; URL: string; Via: string }[] | null
   HasCSR: boolean
   Identities: Leaf[]
@@ -139,6 +150,11 @@ export interface Certificate {
 }
 export const unlockPrompt = shallowRef<({ issuer: string } & PromiseWithResolvers<void>) | null>(null)
 
+export function unlockIssuer(issuer: string) {
+  const prompt = (unlockPrompt.value ??= { issuer, ...Promise.withResolvers<void>() })
+  return prompt.promise
+}
+
 export async function send(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST') {
   const headers = new Headers()
   let body: BodyInit | undefined
@@ -153,9 +169,7 @@ export async function send(path: string, data?: unknown, method = data === undef
     const response = await fetch('/api/' + path, { method, headers, body })
     if (response.status !== 423) return response
     const { Issuer } = await response.json()
-    const prompt = unlockPrompt.value ?? { issuer: Issuer, ...Promise.withResolvers<void>() }
-    unlockPrompt.value = prompt
-    await prompt.promise
+    await unlockIssuer(Issuer)
   }
 }
 export async function request(path: string, data?: unknown, method?: string) {
