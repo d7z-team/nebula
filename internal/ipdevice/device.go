@@ -44,16 +44,16 @@ func (d *Device) Run(ctx context.Context) error {
 	buf := make([]byte, nebula.MaxIPPacketSize+1)
 	for {
 		n, err := d.file.Read(buf)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		if err == nil {
+			err = d.port.WriteIP(nebula.PeerID{}, buf[:n])
+			if !errors.Is(err, nebula.ErrPortClosed) && !errors.Is(err, nebula.ErrNodeClosed) && !errors.Is(err, nebula.ErrNodeNotStarted) {
+				continue
 			}
-			return err
 		}
-		err = d.port.WriteIP(nebula.PeerID{}, buf[:n])
-		if errors.Is(err, nebula.ErrPortClosed) || errors.Is(err, nebula.ErrNodeClosed) || errors.Is(err, nebula.ErrNodeNotStarted) {
-			return err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
+		return err
 	}
 }
 
