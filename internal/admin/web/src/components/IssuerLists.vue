@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { NAlert, NButton, NCollapse, NCollapseItem, NForm, NFormItem, NInput, useDialog } from 'naive-ui'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { NAlert, NButton, NCollapse, NCollapseItem, NForm, NFormItem, NInput, NPagination, useDialog } from 'naive-ui'
 import { date, saveFile } from '../forms'
 import { operationError, json, request, type Issuer } from '../api'
 import { act, busy, error, inventory, notice, sync } from '../workspace'
@@ -13,7 +13,23 @@ const query = ref(''),
   crl = ref(''),
   dialog = useDialog()
 const path = 'issuers/' + props.ca.ID
-const revoked = ref<string[]>()
+const search = ref('')
+const page = ref(1)
+const pages = ref(0)
+const expanded = ref<string[]>([])
+const params = computed(() =>
+  search.value
+    ? 'serial=' + encodeURIComponent(search.value)
+    : expanded.value.includes('serials')
+      ? 'page=' + page.value
+      : ''
+)
+interface RevokedSerialsPage {
+  Serials: string[]
+  Pages: number
+}
+const revoked = shallowRef<string[]>()
+const invalidQuery = computed(() => !!query.value.trim() && !/^[1-9][0-9]{0,48}$/.test(query.value.trim()))
 const deployments = computed(() =>
   (props.ca.Deployments || []).flatMap((t) => {
     const member = inventory.value.Members.find((m) => m.Peer === t.ID)
@@ -21,23 +37,26 @@ const deployments = computed(() =>
     return membership ? [{ ...membership, Peer: t.ID }] : []
   })
 )
-watch(
-  () => props.ca.Number,
-  async (_, __, invalidate) => {
-    let active = true
-    invalidate(() => {
-      active = false
-    })
-    revoked.value = undefined
-    try {
-      const serials = await json<string[] | null>(path + '/revoked')
-      if (active) revoked.value = serials || []
-    } catch (e) {
-      if (active) error.value = operationError(e)
+watch([() => props.ca.Number, params], async ([, params], _, invalidate) => {
+  revoked.value = undefined
+  if (!params) return
+  let active = true
+  invalidate(() => {
+    active = false
+  })
+  try {
+    const result = await json<RevokedSerialsPage>(path + '/revoked?' + params)
+    if (active) {
+      revoked.value = result.Serials
+      pages.value = result.Pages
     }
-  },
-  { immediate: true }
-)
+  } catch (e) {
+    if (active) {
+      error.value = operationError(e)
+      search.value = ''
+    }
+  }
+})
 function publish(importing = false) {
   const n = serial.value.trim()
   const send = () =>
@@ -64,6 +83,8 @@ function publish(importing = false) {
     <section class="record-section">
       <h3>当前吊销清单</h3>
       <dl>
+        <dt>清单大小</dt>
+        <dd>{{ ca.CRLBytes.toLocaleString() }} 字节 / 16 MiB</dd>
         <dt>清单编号</dt>
         <dd>#{{ ca.Number }}</dd>
         <dt>签署时间</dt>
@@ -71,25 +92,29 @@ function publish(importing = false) {
         <dt>清单有效至</dt>
         <dd>{{ date(ca.NextUpdate) }}</dd>
       </dl>
-      <NFormItem label="查询证书序列号" :show-feedback="false">
-        <NInput
-          v-model:value="query"
-          clearable
-          placeholder="十进制序列号"
-          :input-props="{ 'aria-label': '查询证书序列号' }"
-        />
-      </NFormItem>
-      <NAlert v-if="query.trim() && revoked" :type="revoked.includes(query.trim()) ? 'warning' : 'info'">
-        <span role="status">
-          {{
-            !/^[1-9][0-9]*$/.test(query.trim())
-              ? '请输入正十进制序列号。'
-              : revoked.includes(query.trim())
-                ? '已列入此名单'
-                : '未列入此名单'
-          }}
-        </span>
+      <NForm @submit.prevent="search = query.trim()">
+        <NFormItem
+          label="查询证书序列号"
+          :show-feedback="invalidQuery"
+          :validation-status="invalidQuery ? 'error' : undefined"
+          feedback="请输入正十进制序列号。"
+        >
+          <div class="serial-search">
+            <NInput
+              v-model:value="query"
+              clearable
+              placeholder="十进制序列号"
+              :input-props="{ 'aria-label': '查询证书序列号' }"
+              @update:value="search = ''"
+            />
+            <NButton attr-type="submit" :disabled="!query.trim() || invalidQuery">查询</NButton>
+          </div>
+        </NFormItem>
+      </NForm>
+      <NAlert v-if="search && revoked" :type="revoked.length ? 'warning' : 'info'">
+        <span role="status">{{ revoked.length ? '已列入此名单' : '未列入此名单' }}</span>
       </NAlert>
+      <NAlert v-if="ca.CRLBytes >= 12 * 1024 * 1024" type="warning">清单接近容量上限，请安排签发者轮换。</NAlert>
       <NAlert v-if="Date.now() >= Date.parse(ca.NextUpdate)" type="warning">本地名单已到期</NAlert>
     </section>
     <NForm v-if="ca.CanIssue" class="record-section" @submit.prevent="publish()">
@@ -104,9 +129,10 @@ function publish(importing = false) {
         <NButton attr-type="submit" :disabled="busy">{{ serial ? '吊销此版本' : '刷新名单' }}</NButton>
       </div>
     </NForm>
-    <NCollapse>
-      <NCollapseItem v-if="revoked?.length" :title="'已撤销序列号（' + revoked.length + '）'" name="serials">
-        <ValueList :values="revoked" />
+    <NCollapse v-model:expanded-names="expanded">
+      <NCollapseItem v-if="!search && ca.CRLEntries" :title="'已撤销序列号（' + ca.CRLEntries + '）'" name="serials">
+        <NPagination v-if="pages > 1" v-model:page="page" :page-count="pages" simple />
+        <ValueList v-if="revoked" :values="revoked" />
       </NCollapseItem>
       <NCollapseItem title="离线交接" name="file">
         <NForm class="form" @submit.prevent="publish(true)">
@@ -141,5 +167,11 @@ function publish(importing = false) {
 .issuer-lists {
   container-type: inline-size;
   gap: var(--section-gap);
+}
+.serial-search {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
 }
 </style>

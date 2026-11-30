@@ -2,6 +2,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,23 @@ func run() (result error) {
 	mux.Handle("/issuer/", http.StripPrefix("/issuer", workspace.CertificateHandler()))
 	server := httptest.NewTLSServer(mux)
 	defer server.Close()
+	var token [32]byte
+	_, _ = rand.Read(token[:])
+	admin := httptest.NewTLSServer(workspace.ManagementHandler(token, server.URL+"/issuer"))
+	defer admin.Close()
+	req, err := http.NewRequest(http.MethodGet, admin.URL+"/api/workspace", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %x", token))
+	res, err := admin.Client().Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("management: %s", res.Status)
+	}
 	resp, err := server.Client().Post(server.URL+"/issuer/v1/challenge", "application/json", nil)
 	if err != nil {
 		return err

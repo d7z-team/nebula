@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,10 @@ func TestUDPClientAssociations(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- ServeUDP(ctx, listener, func(ctx context.Context) (net.Conn, error) {
+			deadline, _ := ctx.Deadline()
+			if remaining := time.Until(deadline); remaining <= 0 || remaining > 15*time.Second {
+				t.Errorf("unexpected UDP dial deadline %v", deadline)
+			}
 			return (&net.Dialer{}).DialContext(ctx, "udp4", target.LocalAddr().String())
 		}, UDPOptions{MaxSessions: 2, IdleTimeout: time.Second})
 	}()
@@ -130,7 +135,9 @@ func TestTCPAcceptRecoveryAndCancellation(t *testing.T) {
 	target, service := net.Pipe()
 	defer service.Close()
 	done := make(chan error, 1)
-	go func() { done <- ServeTCP(ctx, l, func(context.Context) (net.Conn, error) { return target, nil }) }()
+	go func() {
+		done <- ServeTCP(ctx, l, func(context.Context) (net.Conn, error) { return target, nil }, TCPOptions{})
+	}()
 	client, err := net.DialTimeout("tcp4", l.Addr().String(), time.Second)
 	require.NoError(t, err)
 	defer client.Close()
@@ -153,4 +160,77 @@ func TestTCPAcceptRecoveryAndCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked in Accept")
 	}
+}
+
+func TestTCPIdleInEitherDirection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, front := net.Pipe()
+		back, target := net.Pipe()
+		defer client.Close()
+		defer target.Close()
+		done := make(chan struct{})
+		go func() { defer close(done); forwardTCP(t.Context(), front, back, time.Minute) }()
+		synctest.Wait()
+		for range 5 {
+			time.Sleep(40 * time.Second)
+			go func() { _, _ = target.Write([]byte("r")) }()
+			var reply [1]byte
+			_, err := io.ReadFull(client, reply[:])
+			require.NoError(t, err)
+		}
+		time.Sleep(time.Minute)
+		<-done
+		_, err := client.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF)
+	})
+}
+
+func TestTCPAdmissionDuringDial(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	calls := make(chan time.Duration, 2)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeTCP(ctx, l, func(dialCtx context.Context) (net.Conn, error) {
+			until, _ := dialCtx.Deadline()
+			calls <- time.Until(until)
+			select {
+			case <-release:
+			case <-dialCtx.Done():
+			}
+			return nil, errors.New("dial ended")
+		}, TCPOptions{MaxConnections: 1})
+	}()
+	connect := func() net.Conn {
+		t.Helper()
+		c, e := net.DialTimeout("tcp4", l.Addr().String(), time.Second)
+		require.NoError(t, e)
+		require.NoError(t, c.SetDeadline(time.Now().Add(time.Second)))
+		return c
+	}
+	first := connect()
+	defer first.Close()
+	select {
+	case deadline := <-calls:
+		require.Positive(t, deadline)
+		require.LessOrEqual(t, deadline, 15*time.Second)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	excess := connect()
+	defer excess.Close()
+	var one [1]byte
+	_, err = excess.Read(one[:])
+	require.ErrorIs(t, err, io.EOF)
+	require.Empty(t, calls)
+	close(release)
+	_, err = first.Read(one[:])
+	require.ErrorIs(t, err, io.EOF)
+	// A close may reach the client just before the worker returns its slot.
+	require.Eventually(t, func() bool { c := connect(); _, _ = c.Read(one[:]); c.Close(); return len(calls) > 0 }, time.Second, time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
 }

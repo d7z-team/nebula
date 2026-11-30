@@ -146,6 +146,7 @@ func readSettings(path, stateDir string) (*settings, error) {
 	slices.Sort(c.PKI.Renew)
 	c.PKI.Renew = slices.Compact(c.PKI.Renew)
 	c.Interface.Mode = cmp.Or(c.Interface.Mode, deploycfg.DefaultMode)
+	c.Revocation.Mode = cmp.Or(c.Revocation.Mode, deploycfg.CRLRequired)
 	c.Revocation.Interval = cmp.Or(c.Revocation.Interval, 5*time.Minute)
 	return &c, nil
 }

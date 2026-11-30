@@ -22,6 +22,8 @@ jobs:
           go-version: '1.27'
           check-latest: true
       - run: go test ./...
+      - run: go test ./...
+        working-directory: yamux
       - name: Run the public examples
         working-directory: examples
         shell: bash
@@ -58,7 +60,7 @@ jobs:
           check-latest: true
       - run: make fmt && git diff --exit-code -- '*.go'
       - run: make lint
-      - run: go mod tidy && git diff --exit-code -- go.mod go.sum
+      - run: make tidy && git diff --exit-code -- go.mod go.sum yamux/go.mod yamux/go.sum
       - run: make race
       - run: go test -race -count=1 ./e2e -args -portshare
 
@@ -119,14 +121,4 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27'
-      - name: Run fixed fault scenarios with the race detector
-        run: go test -race -count=1 -timeout=5m -run '^TestChaos' ./e2e -args -extended
-      - name: Run extended scenarios on shared sockets
-        run: go test -race -count=1 -timeout=5m ./e2e -args -extended -portshare
-      - name: Replay ten bounded action sequences
-        shell: bash
-        run: |
-          go test -c -o "$RUNNER_TEMP/mesh-e2e.test" ./e2e
-          for seed in {1..10}; do
-            "$RUNNER_TEMP/mesh-e2e.test" -test.v -test.run '^TestSeededChaos$' -test.timeout 3m -extended -seed "$seed"
-          done
+      - run: make chaos

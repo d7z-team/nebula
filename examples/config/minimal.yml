@@ -1,2 +1,3 @@
+revocation: {mode: offline}
 interface:
   mode: netstack

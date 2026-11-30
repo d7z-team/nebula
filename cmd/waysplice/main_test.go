@@ -89,7 +89,7 @@ func TestServeProcesses(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, demo.WriteCredentials(dir, opts[i].Auth))
 		path := filepath.Join(dir, "node.yml")
-		config := fmt.Sprintf("static_peers:\n  - tcp://%s\ntransport:\n  listen: {tcp: ['127.0.0.1:0']}\nforwards:\n%s\n", hubListener.Addr(), forward)
+		config := fmt.Sprintf("revocation: {mode: offline}\nstatic_peers:\n  - tcp://%s\ntransport:\n  listen: {tcp: ['127.0.0.1:0']}\nforwards:\n%s\n", hubListener.Addr(), forward)
 		config += "path_policy:\n  peers:\n    fd13::3: direct-only\n"
 		if i == 1 {
 			config += "anycast_ips: [10.13.0.200]\n"
@@ -228,7 +228,7 @@ func TestServeCheckConfiguration(t *testing.T) {
 		{"static_peers: [tcp://127.0.0.1:0]", "static_peers"},
 		{"forwards: {host_to_mesh: [{protocol: udp, listen: '127.0.0.1:5300', target: '[fd13::2%eth0]:53'}]}", "invalid service"},
 		{"interface: {mode: kernel}", "unknown mode"},
-		{"pki: {renew: [identity]}", "requires a known role and certificate service"},
+		{"pki: {renew: [identity]}", "no CRL service"},
 		{"transport: {lstn: {}}", "field lstn"},
 		{"static_peers: []\n---\n{}", "single YAML document"},
 		{"routes: {advertise: [192.0.2.0/24]}", "outside local grant"},

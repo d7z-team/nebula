@@ -25,6 +25,7 @@ type certificateView struct {
 	Archived, CanIssue                                     bool
 }
 type issuerView struct {
+	CRLBytes, CRLEntries int
 	ExternalService      string
 	AdditionalIssuers    []string `json:",omitempty"`
 	ServiceURL, KeyState string
@@ -69,6 +70,7 @@ type memberDetails struct {
 	Settings                      deploycfg.Deployment
 }
 type inventory struct {
+	Offline    bool
 	ServiceURL string
 	Issuers    []issuerView
 	Members    []memberSummary
@@ -78,6 +80,7 @@ type inventory struct {
 func (v *inventory) load(store *issuerStore) error {
 	tx := store.tx
 	*v = inventory{Issuers: []issuerView{}, Members: []memberSummary{}, Pending: []withdrawal{}}
+	v.Offline = tx.Bucket([]byte(settings)).Get([]byte("offline")) != nil
 	v.ServiceURL = string(tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
 	issues := map[string]string{}
 	err := tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
@@ -158,7 +161,13 @@ func (v *inventory) load(store *issuerStore) error {
 		if id != "root" && !row.Archived && row.State != "pending" {
 			row.Actions = append(row.Actions, "retire")
 		}
-		i := issuerView{ExternalService: a.ExternalService, AdditionalIssuers: a.AdditionalIssuers, ServiceURL: a.serviceURL, certificateView: row, DefaultStaticPeers: a.DefaultStaticPeers, ID: id, Parent: a.Parent, Network: scope.Network, Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate}
+		i := issuerView{
+			certificateView: row, ID: id, Parent: a.Parent, Network: scope.Network,
+			Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, DefaultStaticPeers: a.DefaultStaticPeers,
+			ExternalService: a.ExternalService, AdditionalIssuers: a.AdditionalIssuers, ServiceURL: a.serviceURL,
+			Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate,
+			CRLBytes: len(list.Raw), CRLEntries: len(list.RevokedCertificateEntries),
+		}
 		if id != "root" {
 			i.Cluster, e = store.clusterOf(id)
 			if e != nil {
@@ -256,7 +265,7 @@ func (v *inventory) load(store *issuerStore) error {
 		if row.Grant.State == "pending" {
 			owner.Identity.Actions = slices.DeleteFunc(owner.Identity.Actions, func(action string) bool { return action == "retire" })
 		}
-		if !row.Grant.Archived {
+		if !v.Offline && !row.Grant.Archived {
 			sources, err := m.deploymentIssuers(store)
 			if err != nil {
 				return err

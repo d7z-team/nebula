@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { unzipSync, strFromU8 } from 'fflate'
 import { once } from 'node:events'
-import { test, expect } from '@playwright/test'
+import { test, expect, type Route } from '@playwright/test'
 import type { Inventory } from '../src/api'
 
 declare global {
@@ -23,8 +23,8 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     throw new Error('Build the Admin UI and binary with make build, or set WAYSPLICE_BIN.')
   })
   const dir = await mkdtemp(join(tmpdir(), 'waysplice-panel-'))
-  async function startPanel() {
-    const server = spawn(binary, ['admin', '--dir', join(dir, 'signing')], {
+  async function startPanel(listen = '127.0.0.1:0') {
+    const server = spawn(binary, ['admin', '--dir', join(dir, 'signing'), '--listen', listen], {
       stdio: ['ignore', 'ignore', 'pipe']
     })
     const exit = once(server, 'exit')
@@ -46,6 +46,11 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     page.on('response', (r) => {
       if (r.status() >= 400) console.error(r.status(), new URL(r.url()).pathname)
     })
+    const token = async () => (await readFile(join(dir, 'signing', 'admin.token'), 'utf8')).trim()
+    const login = async (tab = page) => {
+      await tab.getByLabel('管理员令牌').fill(await token())
+      await tab.getByRole('button', { name: '打开工作台' }).click()
+    }
     const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
     const heading = (name: string) => page.getByRole('heading', { name, exact: true }).waitFor()
     const notice = (text: string) => page.getByRole('status').filter({ hasText: text }).waitFor()
@@ -65,6 +70,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
       await select('签发方式', '生成节点私钥并签发')
     }
     await page.goto(address)
+    await login()
     await click('创建或导入根 CA')
     const issuerDialog = page.getByRole('dialog', { name: '添加签发者' })
     await expect(issuerDialog).toBeVisible()
@@ -86,6 +92,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await expect(page).toHaveURL(/tab=crl/)
     const rootCRL = page.url()
     await page.reload()
+    await login()
     await expect(page.getByLabel('查询证书序列号')).toBeVisible()
     await click('添加签发者')
     await page.setViewportSize({ width: 390, height: 600 })
@@ -119,10 +126,19 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await page.getByRole('textbox', { name: '默认入网入口 1', exact: true }).fill('192.0.2.25:4242')
     await click('保存部署默认值')
     await notice('部署默认值已保存')
+    const delayed = Promise.withResolvers<Route>()
+    await page.route('**/api/listener', (route) => delayed.resolve(route), { times: 1 })
+    await click('证书服务')
+    const oldRequest = await delayed.promise
+    await click('取消')
     server.kill()
     await exit
-    ;({ server, exit, address } = await startPanel())
-    await page.goto(address)
+    ;({ server, exit, address } = await startPanel(new URL(address).host))
+    await click('证书服务')
+    await login()
+    await expect(page.getByText('未启动', { exact: true })).toBeVisible()
+    await oldRequest.fulfill({ status: 401 })
+    await click('取消')
     await startPair('edge-01')
     await page.getByRole('switch', { name: '节点身份自动续约' }).click()
     await expect(page.getByRole('button', { name: '签发并预览' })).toBeDisabled()
@@ -232,6 +248,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await heading('部署包预览')
     await expect(page.getByRole('treeitem', { name: 'node.key', exact: true })).toHaveCount(0)
     await page.reload()
+    await login()
     await heading('部署包预览')
     await expect(page.getByRole('treeitem', { name: 'node.key', exact: true })).toHaveCount(0)
     await page.goBack()
@@ -241,6 +258,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await exit
     ;({ server, exit, address } = await startPanel())
     await page.goto(address + '/' + identityHash)
+    await login()
     await click('编辑自动续约')
     await expect(page.getByRole('switch', { name: '节点身份自动续约' })).toBeChecked()
     await page.getByRole('switch', { name: '节点身份自动续约' }).click()
@@ -285,6 +303,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
       ['west', '10.13.0.18']
     ]) {
       const response = await page.request.post(address + '/api/members?cluster=cluster', {
+        headers: { Authorization: 'Bearer ' + (await token()) },
         data: {
           Name,
           IPv4,
@@ -298,6 +317,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
       await response.dispose()
     }
     await page.reload()
+    await login()
     await page.getByText('部署配置', { exact: true }).click()
     const peers = page.getByRole('group', { name: '节点静态入口' })
     await expect(peers.getByRole('textbox')).toHaveCount(2)
@@ -364,6 +384,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await click('保存部署配置')
     await notice('部署配置已保存')
     await page.reload()
+    await login()
     await expect(via).toHaveValue('fd13::2')
     await select('网关 1', '自动发现')
     await prefix.fill('')
@@ -372,6 +393,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await click('保存部署配置')
     await notice('部署配置已保存')
     await page.reload()
+    await login()
     await expect(gateway).toContainText('自动发现')
     await prefix.fill('192.0.2.128/25')
     await gateway.click()
@@ -380,6 +402,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await click('保存部署配置')
     await notice('部署配置已保存')
     await page.reload()
+    await login()
     await expect(gateway).toContainText('west · 10.13.0.18')
     await page.getByText('概览', { exact: true }).click()
     await click('续签授权')
@@ -429,7 +452,9 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await click('确认续签身份')
     await notice('身份已续签，有效至')
     assert.match((await download('导出身份证书', 'node.pem')).toString(), /BEGIN CERTIFICATE/)
-    const workspace: Inventory = await (await page.request.get(address + '/api/workspace')).json()
+    const workspace: Inventory = await (
+      await page.request.get(address + '/api/workspace', { headers: { Authorization: 'Bearer ' + (await token()) } })
+    ).json()
     const retired = workspace.Members.flatMap((m) => m.Memberships || []).find((m) => m.Grant.Name === alias)
     assert.ok(retired?.Grant)
     await page
@@ -445,7 +470,18 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await page.goto(address + '/#/certificates?selected=ca/cluster')
     await page.getByText('吊销清单', { exact: true }).click()
     await page.getByLabel('查询证书序列号').fill(retired.Grant.Serial)
+    await click('查询')
     await notice('已列入此名单')
+    await page.getByLabel('查询证书序列号').clear()
+    await page.getByText(/^已撤销序列号（/).click()
+    await expect(page.getByRole('listitem').filter({ hasText: retired.Grant.Serial })).toBeVisible()
+    await page.getByText('离线交接', { exact: true }).click()
+    const crl = await download('导出清单', 'cluster.crl')
+    await page
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'cluster.crl', mimeType: 'application/pkix-crl', buffer: crl })
+    await click('导入清单')
+    await notice('吊销清单已更新')
     await page.getByText('已签发', { exact: true }).click()
     await page.getByRole('table', { name: '已签发证书' }).getByRole('button', { name: alias }).click()
     await page.getByRole('heading', { name: new RegExp(alias + '.*集群授权') }).waitFor()
@@ -454,6 +490,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     const tabURL = page.url()
     const direct = await page.context().newPage()
     await direct.goto(tabURL + '&action=alias')
+    await login(direct)
     await expect(direct.getByRole('dialog', { name: '编辑显示名称' })).toBeVisible()
     await direct.keyboard.press('Escape')
     await expect(direct).toHaveURL(tabURL)
@@ -500,6 +537,11 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await click('签发身份')
     await expect(page.getByRole('heading', { name: /new-node.*节点身份/ })).toBeVisible()
     await expect(page.getByText('证书指纹（SHA-256）', { exact: true })).toBeVisible()
+    await click('证书服务')
+    await page.getByRole('checkbox', { name: /导出离线部署/ }).check()
+    await click('保存离线设置')
+    await click('证书服务')
+    await expect(page.getByRole('checkbox', { name: /导出离线部署/ })).toBeChecked()
     assert.deepEqual(errors, [])
   } finally {
     server.kill()

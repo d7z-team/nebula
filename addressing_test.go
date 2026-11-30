@@ -123,6 +123,7 @@ func TestIngressVIPAndGroupAuthority(t *testing.T) {
 	for _, packet := range [][]byte{testIPv4(vip, b, "source"), testIPv4(a, vip, "destination"), testIPv4(netip.MustParseAddr("10.13.0.255"), b, "broadcast source")} {
 		require.NoError(t, writeFrame(stream, packet))
 	}
+	require.Eventually(t, func() bool { return sink.Stats().RejectedInbound == 3 }, time.Second, time.Millisecond)
 	f.cfg.EnableMulticast = false
 	require.NoError(t, remote.ApplyTopology(t.Context(), f.cfg))
 	require.NoError(t, writeFrame(stream, testIPv4(a, group, "group disabled at receiver")))

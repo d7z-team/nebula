@@ -4,7 +4,7 @@
 
 ## 运行测试
 
-日常格式化、静态检查、单元测试和竞态检查见[仓库验证约定](../AGENTS.md#验证)。
+根模块和独立的 `yamux/` 模块共用根目录的 `make fmt`、`make lint`、`make check` 和 `make race`。根模块的集成测试使用 `go.mod` 固定的 yamux 版本。[仓库验证约定](../AGENTS.md#验证)
 
 双进程测试经同一入口发现对端，验证首个 UDP 请求及 TCP 半关闭后的应答。Linux 上分别使用默认套接字和显式 `--socket` 获取转发端口及到入口的路径。端口映射用例覆盖监听短暂故障和阻塞写入时取消。静态入口重连用例用虚拟时钟检查退避上限及恢复后的重试间隔。[双进程测试](../cmd/waysplice/main_test.go) · [端口映射](../portmap/portmap_test.go) · [重连](../service/transport_test.go)
 
@@ -25,7 +25,7 @@ go test -race ./pki/authority ./internal/admin ./service/... ./cmd/waysplice
 | 在线续约 | 从外部签发的身份启动。HTTPS 反代丢失已签身份响应时，客户端继续更新授权，并重试取回同一身份。重启核对两张叶的期限，并确认跨越续签的撤权预览覆盖新旧序列号。[端到端用例](../pki/authority/renewal_test.go) |
 | CA 私钥解锁 | 核对 OpenSSL 双向读写。签名器锁定时，管理 API 返回 423 和待解锁的签发者。解锁后重试原请求，核对失败事务已回滚，并验证并发确认只更新一次 CRL。[密钥与事务测试](../pki/authority/signing_key_test.go) |
 | 本机管理 | 核对 Unix 套接字权限和异常退出后的恢复。双进程测试查询节点状态，部署验收通过同一管理接口验证热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/waysplice/main_test.go) · [部署验收](../pki/authority/admin_test.go) |
-| 浏览器 | 验证签发、续签、退出和重新入群。覆盖窄屏下的路径规则编辑、部署包导出和证书树导航。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
+| 浏览器 | 在同一页面重启面板并重新登录，延迟送达旧请求的 401 后继续签发。验证续签、撤权、重新入群、CRL 查询和文件往返，以及窄屏下的部署编辑和导出。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
 ### 前端开发与构建
 
@@ -38,7 +38,7 @@ devdir=$(mktemp -d)
 go run ./cmd/waysplice admin --dir "$devdir" --listen 127.0.0.1:8380
 ```
 
-在第二个终端从仓库根目录启动 Vite，再打开 `http://127.0.0.1:5173`。Vite 将同源的 `/api/` 请求转给上述 Admin。
+在第二个终端从仓库根目录启动 Vite，再打开 `http://127.0.0.1:5173`。输入后端工作目录的 `admin.token`，Vite 将同源的 `/api/` 请求转给上述 Admin。
 
 ```sh
 cd internal/admin/web
@@ -87,20 +87,17 @@ sudo bash e2e/linux/tun.sh /tmp/waysplice
 | 查询缺少端点或网关前缀 | `TestAdvertRetainsUsableNATMapping` 检查 NAT 观测的筛选。`TestGatewayIntroductionBudget` 检查签名介绍接近大小上限时能否保留固定端点和已授权前缀。`TestRefreshIPWithCachedDefault` 比较本轮应答和有效缓存。`TestColdPrimaryDiscovery` 验证另一个邻居用完查询额度后仍能完成首次按 IP 连接。[地址发现](../lookup_test.go) |
 | TLS 密钥交换组不符或无法建链 | `TestTLSAdmissionAndPeerIdentity` 检查无共同组时的握手拒绝，`TestMixedTLSCredentials` 核对 TCP 和 QUIC 两端的协商结果，`TestChaosRelayPartition` 在中继分区恢复前后核对端到端组。[握手准入](../policy_integration_test.go) · [直连](../e2e/mesh_test.go) · [中继恢复](../e2e/chaos_test.go) |
 | 握手、换证或撤权异常 | `TestGrantDisclosure` 检查 TCP 和 QUIC 的授权交换。`TestGrantWriteRechecksPolicy` 和 `TestRevalidateDuringGrantWrite` 分别覆盖校验中和写入中提交新策略。`TestNodeAndGrantProof` 验证同钥续证，`TestRenewalRecoveryStatus` 核对暂时失败、需人工处理、安装冲突，以及手动换证后迟到响应的处理。[握手](../authentication_test.go) · [证书](../pki/boundaries_test.go) · [续约恢复](../service/renewal_test.go) |
-| 撤权后仍有业务或查询应答 | `TestMemberWithdrawalIsolation` 在三个节点间核对业务回执、双向重连及重启后的入口认证。`TestLookupReplyAfterRequesterWithdrawal` 检查下游晚到的有效介绍在转发处停止。`TestRevalidateConcurrentSessionAdmission` 核对复查期间新建会话在策略提交或取消后的状态。[端到端隔离](../e2e/chaos_test.go) · [查询](../lookup_test.go) · [会话复查](../policy_integration_test.go) |
+| 撤权后仍有业务或查询应答 | `TestMemberWithdrawalIsolation` 在三个节点间核对业务回执、双向重连及重启后的入口认证。`TestLookupReplyAfterRequesterWithdrawal` 检查下游晚到的有效介绍在转发处停止。`TestChaosPolicyReviewDuringAdmission` 并发发起握手和授权写入，核对复核提交或取消后的路径状态。[端到端隔离](../e2e/chaos_test.go) · [查询](../lookup_test.go) · [会话复查](../policy_integration_test.go) |
 | 主地址重复或同一密钥出现多个实例 | `TestInspectAddressClaims` 核对竞争声明。`TestInstanceConflictRecovery` 检查选定实例后的交付，`TestConcurrentInstanceAdmission` 核对冲突期间保留的地址归属及路径策略。`TestRelayTCPWithDuplicateInstance` 检查既有 TCP 连接。[实例诊断](../instance_test.go) · [中继长连接](../e2e/addressing_test.go) |
 | VIP 或下游地址交付失败 | 任播示例验证排空期间的新旧连接，网关测试核对双栈回包、IPv4 TTL 和 IPv6 Hop Limit。[任播](../examples/anycast/main.go) · [网关](../e2e/forwarding_test.go) · [gVisor 构建](integration.md#gvisor-的-ipv4-网关构建) |
 | 协议互通异常 | 查看帧的预期字节与共享端口的 mesh、网站分流测试。[线协议](../wire_test.go) · [端口复用](../portshare_test.go) |
 
 ## 重放故障
 
-先跑全包测试覆盖根包路由、整形及 `pki/authority` 的多集群续约和撤权，再按故障类型运行扩展测试。[多集群测试](../pki/authority/clusters_test.go)
-
-扩展故障场景用 `-extended` 启用。`-portshare` 让虚拟节点通过共享分支收发 TCP 和 UDP。按 CI 的混沌作业先执行独占端口的固定场景，再运行共享端口的整套扩展测试。
+从根目录运行与 CI 相同的混沌测试。根包与签发工作区的故障用例、独占端口的固定场景和共享端口的扩展场景使用竞态检测，随后重放种子 1 至 10。[测试入口](../Makefile) · [混沌作业](../.github/workflows/test.yml)
 
 ```sh
-go test -race -count=1 -timeout=5m -run '^TestChaos' ./e2e -args -extended
-go test -race -count=1 -timeout=5m ./e2e -args -extended -portshare
+make chaos
 ```
 
 复现单个问题时，可按拨号、NAT 或中继拓扑选择用例。
@@ -112,18 +109,10 @@ go test -v -count=1 -run '^TestNATPaths$/^(port|destination-specific)$' ./e2e
 go test -race -v -count=1 -run '^TestChaos(HiddenTransit|RelayPartition)$' ./e2e -args -extended
 ```
 
-`TestSeededChaos` 每个种子生成八步故障序列，每步在既有 TCP 连接上核对业务回执。以下命令覆盖定时和手动 CI 使用的十个种子。复现失败时只运行对应的种子，`-v` 会显示步号和动作。[混沌场景](../e2e/chaos_test.go)
+`TestSeededChaos` 每个种子生成八步故障序列，每步在既有 TCP 连接上核对业务回执。将下面的 `7` 换成失败的种子即可重放，`-v` 显示步号和动作。[混沌场景](../e2e/chaos_test.go)
 
 ```sh
-(
-  set -e
-  replay=$(mktemp -d)
-  trap 'rm -rf "$replay"' EXIT
-  go test -c -o "$replay/mesh.test" ./e2e
-  for seed in 1 2 3 4 5 6 7 8 9 10; do
-    "$replay/mesh.test" -test.v -test.run '^TestSeededChaos$' -test.timeout 3m -extended -seed "$seed"
-  done
-)
+go test -v -count=1 -timeout=3m -run '^TestSeededChaos$' ./e2e -args -extended -seed 7
 ```
 
 ## 中继容量验收

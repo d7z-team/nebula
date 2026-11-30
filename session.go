@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/yamux"
 
-	"github.com/hashicorp/yamux"
 	quic "github.com/quic-go/quic-go"
 )
 
@@ -291,6 +291,10 @@ func (n *Node) register(s *session) (*session, error) {
 	ctx, cancel := context.WithTimeout(n.ctx, n.o.DialTimeout)
 	defer cancel()
 	for {
+		if n.reviewing.Load() {
+			s.close()
+			return nil, ErrPolicyUpdating
+		}
 		p := n.policy.Load()
 		end, err := s.authorizationDeadline(ctx, p)
 		if err != nil {
@@ -298,6 +302,11 @@ func (n *Node) register(s *session) (*session, error) {
 			return nil, err
 		}
 		n.mu.Lock()
+		if n.reviewing.Load() {
+			n.mu.Unlock()
+			s.close()
+			return nil, ErrPolicyUpdating
+		}
 		if n.policy.Load() == p {
 			s.until = end
 			break
@@ -364,7 +373,6 @@ func (n *Node) register(s *session) (*session, error) {
 	if replaced != nil {
 		n.removeSessionLocked(replaced)
 	}
-	n.admissions++
 	// Publish the session and register its readers before Close can wait for them.
 	n.wg.Go(func() { n.serveSession(s) })
 	if s.q != nil {

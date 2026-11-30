@@ -131,7 +131,6 @@ func (n *Node) admitSessionLocked(s *session) error {
 	incumbent := n.preferredSessionLocked(paths, false, nil)
 	if recorded && c.confirmedAt.IsZero() && (incumbent == nil || !time.Now().Before(c.confirmBy)) {
 		delete(n.conflicts, s.peer)
-		n.admissions++
 		recorded = false
 	}
 	if !recorded && incumbent != nil && incumbent.instance != s.instance {
@@ -146,7 +145,6 @@ func (n *Node) admitSessionLocked(s *session) error {
 			}
 		}
 		n.conflicts[s.peer] = c
-		n.admissions++
 		recorded = true
 		incumbent.confirmProbe = true
 		n.requestProbeLocked(incumbent)
@@ -154,7 +152,6 @@ func (n *Node) admitSessionLocked(s *session) error {
 	if recorded {
 		if !c.selected && c.addClaim(s.handshakeClaim()) {
 			n.conflicts[s.peer] = c
-			n.admissions++
 		}
 		if c.keep != s.instance {
 			n.recordObservationLocked(s.observation(rejectedInstance), nil)
@@ -162,7 +159,6 @@ func (n *Node) admitSessionLocked(s *session) error {
 		}
 		if c.selected {
 			delete(n.conflicts, s.peer)
-			n.admissions++
 		}
 	}
 	// A disconnected run may still have readers unwinding in serveSession.
@@ -206,7 +202,6 @@ func (n *Node) ResolveInstanceConflict(peer PeerID, keep InstanceID) error {
 	if intro, ok := n.discovered[peer]; ok && intro.Instance != keep {
 		n.forgetIntroductionLocked(peer, intro)
 	}
-	n.admissions++
 	port := n.port
 	n.mu.Unlock()
 	for _, s := range dead {
@@ -233,43 +228,52 @@ func (n *Node) detachOtherInstancesLocked(peer PeerID, keep InstanceID) []*sessi
 	return detached
 }
 
-// recheckConflicts reviews the immutable handshake evidence outside the node lock.
-func (n *Node) recheckConflicts(ctx context.Context, p *topologyView, conflicts map[PeerID]instanceConflict) {
+// Only admission can add claims. Probe confirmation, selection and removal
+// can still change while these immutable claims are verified.
+func (n *Node) verifyConflictClaims(ctx context.Context, p *topologyView, conflicts map[PeerID]instanceConflict) {
 	for peer, c := range conflicts {
+		if _, local := p.members[n.id]; !local || c.overflow {
+			continue
+		}
+		var valid []instanceClaim
+		for _, w := range c.claims {
+			if !p.acceptsIdentity(pki.Identity{ID: peer, Addresses: w.addresses}) {
+				continue
+			}
+			if _, err := n.memberDeadline(ctx, p, peer, w.node, w.chain, w.usage); err == nil {
+				valid = append(valid, w)
+			}
+		}
+		c.claims = valid
+		conflicts[peer] = c
+	}
+}
+
+func (n *Node) applyConflictClaimsLocked(p *topologyView, reviewed map[PeerID]instanceConflict) {
+	for peer, c := range n.conflicts {
 		if _, local := p.members[n.id]; !local {
-			delete(conflicts, peer)
+			delete(n.conflicts, peer)
 			continue
 		}
 		if c.overflow {
 			continue
 		}
-		var valid []instanceClaim
-		var survivor InstanceID
-		multiple := false
-		for _, w := range c.claims {
-			if !p.acceptsIdentity(pki.Identity{ID: peer, Addresses: w.addresses}) {
-				continue
-			}
-			if _, err := n.memberDeadline(ctx, p, peer, w.node, w.chain, w.usage); err != nil {
-				continue
-			}
-			valid = append(valid, w)
-			if survivor != (InstanceID{}) && survivor != w.instance {
-				multiple = true
-			}
-			survivor = w.instance
-		}
-		if len(valid) == 0 || c.confirmedAt.IsZero() && !multiple {
-			delete(conflicts, peer)
+		c.claims = reviewed[peer].claims
+		if len(c.claims) == 0 {
+			delete(n.conflicts, peer)
 			continue
 		}
-		c.claims = valid
-		if !multiple {
-			c.keep = survivor
-			c.selected = true
-		} else if c.selected {
-			c.selected = slices.ContainsFunc(valid, func(w instanceClaim) bool { return w.instance == c.keep })
+		survivor := c.claims[0].instance
+		multiple := slices.ContainsFunc(c.claims, func(w instanceClaim) bool { return w.instance != survivor })
+		if !multiple && c.confirmedAt.IsZero() {
+			delete(n.conflicts, peer)
+			continue
 		}
-		conflicts[peer] = c
+		if !multiple {
+			c.keep, c.selected = survivor, true
+		} else if c.selected {
+			c.selected = slices.ContainsFunc(c.claims, func(w instanceClaim) bool { return w.instance == c.keep })
+		}
+		n.conflicts[peer] = c
 	}
 }

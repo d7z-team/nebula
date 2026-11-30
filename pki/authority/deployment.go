@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -17,6 +18,7 @@ import (
 )
 
 type deployment struct {
+	mode     string
 	pki      deploycfg.PKI
 	settings deploycfg.Deployment
 	grant    verifiedGrant
@@ -43,14 +45,20 @@ func staticPeerURLs(cluster pki.Cluster, peers []string) ([]string, error) {
 func (m memberRecord) deploymentPlan(store *issuerStore) (deployment, error) {
 	plan := deployment{settings: m.Config}
 	var err error
-	plan.issuers, err = m.deploymentIssuers(store)
-	if err != nil {
-		return plan, err
+	cfg := store.tx.Bucket([]byte(settings))
+	if cfg.Get([]byte("offline")) != nil {
+		plan.mode = deploycfg.CRLOffline
+	} else {
+		plan.mode = deploycfg.CRLRequired
+		plan.pki.Service = string(cfg.Get([]byte("serviceURL")))
+		plan.issuers, err = m.deploymentIssuers(store)
+		if err != nil {
+			return plan, err
+		}
 	}
-	plan.pki.Service = string(store.tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
 	for _, src := range plan.issuers {
 		if src.serviceURL == "" {
-			continue
+			return plan, fmt.Errorf("no CRL service for issuer %s", src.id)
 		}
 		if src.id == "root" && m.IdentityRenewal.Enabled {
 			plan.pki.Renew = append(plan.pki.Renew, pkihttp.Identity)
@@ -136,25 +144,19 @@ func bundle(store *issuerStore, m memberRecord, key []byte) ([]byte, error) {
 	if len(key) > 0 {
 		files["pki/node.key"] = key
 	}
-	cfg := deploycfg.File{Deployment: plan.settings, PKI: plan.pki}
+	cfg := deploycfg.File{Deployment: plan.settings, PKI: plan.pki, Revocation: deploycfg.Revocation{Mode: plan.mode}}
 	rules := make(map[string]deploycfg.IssuerRule)
 	for _, src := range plan.issuers {
 		var rule deploycfg.IssuerRule
 		if src.serviceURL != cfg.PKI.Service {
 			rule.Service = &src.serviceURL
 		}
-		if src.serviceURL != "" {
-			rule.MinNumber = src.list.Number.String()
-			if !src.onPath {
-				rule.Certificate = "pki/ca-" + src.id + ".pem"
-				files[rule.Certificate] = certificatePEM(src.Cert)
-			}
-		} else if !src.onPath {
-			continue
+		rule.MinNumber = src.list.Number.String()
+		if !src.onPath {
+			rule.Certificate = "pki/ca-" + src.id + ".pem"
+			files[rule.Certificate] = certificatePEM(src.Cert)
 		}
-		if rule != (deploycfg.IssuerRule{}) {
-			rules[pkihttp.Fingerprint(src.Cert)] = rule
-		}
+		rules[pkihttp.Fingerprint(src.Cert)] = rule
 	}
 	if len(rules) > 0 {
 		cfg.PKI.IssuersFile = "pki/issuers.yml"

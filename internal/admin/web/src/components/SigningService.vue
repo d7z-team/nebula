@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NAlert, NButton, NForm, NFormItem, NInput, NModal } from 'naive-ui'
+import { NCheckbox, NAlert, NButton, NForm, NFormItem, NInput, NModal } from 'naive-ui'
 import { operationError, json, request, type Issuer } from '../api'
 import { act, busy, inventory, sync } from '../workspace'
 const props = defineProps<{ external?: Issuer }>()
 const emit = defineEmits<{ close: [saved?: boolean] }>()
 const original = props.external?.ExternalService ?? inventory.value.ServiceURL
+const wasOffline = !props.external && inventory.value.Offline
+const offline = ref(wasOffline)
 const url = ref(original),
   listener = ref<string>(),
   problem = ref(''),
   copied = ref(false)
-const clean = computed(() => url.value.trim())
+const clean = computed(() => (offline.value ? '' : url.value.trim()))
 const parent = computed(() => inventory.value.Issuers.find((i) => i.ID === props.external?.Parent))
 const inherited = computed(() => (parent.value?.KeyState === 'external' ? parent.value.ServiceURL : ''))
 const effective = computed(() => clean.value || inherited.value)
@@ -38,7 +40,7 @@ async function save() {
     try {
       await request(
         props.external ? 'issuers/' + props.external.ID + '/service' : 'workspace/service',
-        { URL: clean.value },
+        props.external ? { URL: clean.value } : { URL: clean.value, Offline: offline.value },
         'PUT'
       )
       await sync()
@@ -47,7 +49,7 @@ async function save() {
       problem.value = operationError(e)
     }
   })
-  if (saved) emit('close', clean.value !== original)
+  if (saved) emit('close', clean.value !== original || offline.value !== wasOffline)
 }
 async function copy() {
   try {
@@ -80,7 +82,9 @@ async function copy() {
     <NForm class="editor-form" @submit.prevent="save">
       <div class="editor-fields form">
         <NAlert v-if="problem" type="error">{{ problem }}</NAlert>
+        <NCheckbox v-if="!external" v-model:checked="offline">导出离线部署（仅使用本地拒绝规则）</NCheckbox>
         <NFormItem
+          v-if="!offline"
           label="节点访问地址"
           :show-feedback="invalid"
           :validation-status="invalid ? 'error' : undefined"
@@ -90,7 +94,7 @@ async function copy() {
             v-model:value="url"
             :input-props="{ 'aria-label': '节点访问地址' }"
             :placeholder="
-              external ? (inherited ? '继承 ' + inherited : '留空使用离线模式') : 'https://pki.example.org/waysplice'
+              external ? (inherited ? '继承 ' + inherited : '填写外部服务地址') : 'https://pki.example.org/waysplice'
             "
             clearable
             @update:value="copied = false"
@@ -110,7 +114,9 @@ async function copy() {
       </div>
       <div class="form-footer">
         <NButton @click="emit('close')" :disabled="busy">取消</NButton>
-        <NButton type="primary" attr-type="submit" :disabled="invalid || busy">保存地址</NButton>
+        <NButton type="primary" attr-type="submit" :disabled="invalid || busy">
+          {{ offline ? '保存离线设置' : '保存地址' }}
+        </NButton>
       </div>
     </NForm>
   </NModal>

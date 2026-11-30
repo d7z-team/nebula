@@ -71,6 +71,7 @@ func (c *config) restartFields(next *settings) []string {
 	changed("probe.interval", c.Probe.Interval != next.Probe.Interval)
 	changed("probe.failure_threshold", c.Probe.FailureThreshold != next.Probe.FailureThreshold)
 	changed("dial_timeout", c.DialTimeout != next.DialTimeout)
+	changed("revocation.mode", c.Revocation.Mode != next.Revocation.Mode)
 	changed("revocation.cache_dir", c.Revocation.CacheDir != next.Revocation.CacheDir)
 	changed("revocation.interval", c.Revocation.Interval != next.Revocation.Interval)
 	return fields

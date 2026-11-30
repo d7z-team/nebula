@@ -4,6 +4,7 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"gopkg.d7z.net/waysplice/internal/atomicfile"
 	"gopkg.d7z.net/waysplice/pki/authority"
 )
 
@@ -90,12 +92,8 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 			return err
 		}
 	}
-	if local != nil {
-		if _, err = fmt.Fprintf(out, "waysplice admin: http://%s\n", local.Addr()); err != nil {
-			return err
-		}
-	}
 	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	ended := make(chan error, 2)
 	var servers []*http.Server
 	start := func(listener net.Listener, handler http.Handler) {
@@ -107,9 +105,18 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 		go func() { ended <- srv.Serve(listener) }()
 	}
 	if local != nil {
-		handler, err := panelHandler(ws.ManagementHandler(), issuerAddress)
+		var token [32]byte
+		_, _ = rand.Read(token[:])
+		path := filepath.Join(opts.Dir, "admin.token")
+		if err := atomicfile.Write(path, fmt.Appendf(nil, "%x\n", token)); err != nil {
+			return err
+		}
+		defer func() { _ = os.Remove(path) }()
+		if _, err = fmt.Fprintf(out, "waysplice token file: %s\nwaysplice admin: http://%s\n", path, local.Addr()); err != nil {
+			return err
+		}
+		handler, err := panelHandler(ws.ManagementHandler(token, issuerAddress))
 		if err != nil {
-			cancel()
 			return err
 		}
 		start(local, handler)

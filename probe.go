@@ -146,7 +146,6 @@ func (n *Node) probeSession(s *session) {
 		if c, ok := n.conflicts[s.peer]; ok && c.confirmedAt.IsZero() && !at.Before(c.since) && s.lastAlive.Before(c.confirmBy) && n.usableLocked(s) && c.keep == s.instance {
 			c.confirmedAt = s.lastAlive
 			n.conflicts[s.peer] = c
-			n.admissions++
 		}
 		n.mu.Unlock()
 		n.exchangeAdvert(s)

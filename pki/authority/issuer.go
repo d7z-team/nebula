@@ -32,6 +32,7 @@ type authority struct {
 
 // issuerStore caches parsed records for one transaction. Signing operations also use the panel's unlocked keys.
 type issuerStore struct {
+	crlLimit int
 	tx       *bolt.Tx
 	loaded   map[string]*parsedAuthority
 	unlocked *sync.Map

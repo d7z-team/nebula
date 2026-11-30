@@ -59,6 +59,7 @@ for ns in a b site exit; do
   pki issue -role grant -ipv4 "10.13.0.$i" -ipv6 "fd13::$i" "${routes[@]}" -ca cluster.pem -ca-key ca.key -in "$ns.csr" -approved-key "$id" -out "$ns.leaf"
   cat "$ns.leaf" cluster.pem > "$ns/pki/grant.pem"
   cat > "$ns/node.yml" <<YAML
+revocation: {mode: offline}
 interface: {mode: tun}
 transport:
   listen: {udp: ["192.0.2.$i:4242"], tcp: ["192.0.2.$i:4242"]}
@@ -71,6 +72,7 @@ YAML
 done
 cat > a/node.yml <<YAML
 management: true
+revocation: {mode: offline}
 interface: {mode: tun, route_table: 200}
 transport:
   listen: {udp: ["192.0.2.1:4242"]}
@@ -215,6 +217,7 @@ server.socket=ctx.wrap_socket(server.socket,server_side=True)
 print("ready")
 server.serve_forever()' > crl-http.log 2>&1 &
 wait_log crl-http '^ready'
+sed -i '/^revocation: {mode: offline}$/d' a/node.yml
 cat >> a/node.yml <<YAML
 pki:
   service: https://192.0.2.2:8081

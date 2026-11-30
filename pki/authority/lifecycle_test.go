@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"testing"
@@ -206,6 +207,8 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	require.True(t, details.GrantRenewal.Enabled)
 	require.Contains(t, details.Services, sourceView{ID: "root", OnPath: true, Service: rootURL})
 	local.call("POST", path+"/grant?cluster=cluster", memberInput{}, 204)
+	local.call("GET", path+"/bundle?cluster=cluster", nil, 400)
+	local.call("PUT", "workspace/service", map[string]string{"URL": grantURL}, 204)
 	second := unzip(t, local.call("GET", path+"/bundle?cluster=cluster", nil, 200))
 	require.Equal(t, first["pki/node.pem"], second["pki/node.pem"])
 	require.NotEqual(t, first["pki/grant.pem"], second["pki/grant.pem"])
@@ -448,11 +451,10 @@ func TestDeploymentIssuerInheritance(t *testing.T) {
 	w.call("PUT", "workspace/service", map[string]string{"URL": local}, 204)
 	require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(signers)).Delete([]byte("west")) }))
 	// An external branch below a local authority starts offline.
-	files := unzip(t, w.call("GET", path, nil, 200))
-	require.NotContains(t, files, "pki/ca-west.pem")
+	require.Contains(t, string(w.call("GET", path, nil, 400)), "no CRL service for issuer west")
 	require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(signers)).Delete([]byte("cluster")) }))
 	w.call("PUT", "issuers/cluster/service", map[string]string{"URL": external}, 204)
-	files = unzip(t, w.call("GET", path, nil, 200))
+	files := unzip(t, w.call("GET", path, nil, 200))
 	west, err := pki.ParseCertificatesPEM(files["pki/ca-west.pem"])
 	require.NoError(t, err)
 	var rules map[string]deploycfg.IssuerRule
@@ -486,14 +488,22 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	require.Equal(t, []string{shared, local[1], extra}, cfg.StaticPeers)
 	require.Equal(t, "https://pki.example", cfg.PKI.Service)
 	require.Empty(t, cfg.PKI.Renew)
+	for _, ca := range w.view().Issuers {
+		require.Contains(t, ca.Deployments, target{Kind: "grant", ID: peer, Cluster: "cluster"})
+	}
 	w.call("PUT", "cluster/cluster/defaults", map[string]any{"StaticPeers": []string{"udp://10.13.0.7:4242"}}, 400)
 	w.call("PUT", "cluster/cluster/defaults", map[string]any{"StaticPeers": []string{"tcp://192.0.2.3:443"}}, 204)
 	require.Equal(t, []string{shared, local[1], "tcp://192.0.2.3:443"}, export().StaticPeers)
 	detail.Settings.StaticPeers = []string{}
 	w.call("PUT", path+"/deployment?cluster=cluster", map[string]any{"Settings": detail.Settings}, 204)
 	require.Equal(t, []string{"tcp://192.0.2.3:443"}, export().StaticPeers)
-	w.call("PUT", "workspace/service", map[string]string{"URL": ""}, 204)
-	require.Empty(t, export().PKI.IssuersFile)
+	w.call("PUT", "workspace/service", map[string]any{"Offline": true}, 204)
+	cfg = export()
+	require.Equal(t, "offline", cfg.Revocation.Mode)
+	require.Empty(t, cfg.PKI.IssuersFile)
+	for _, ca := range w.view().Issuers {
+		require.Empty(t, ca.Deployments)
+	}
 }
 
 func TestExpiredIdentityRequiresReverification(t *testing.T) {
@@ -545,4 +555,42 @@ func TestExpiredIdentityRequiresReverification(t *testing.T) {
 	w.call("POST", "issuers/root/crl", map[string]string{"Serial": expired.SerialNumber.String()}, 204)
 	w.call("POST", path+"/reissue", in, 400)
 	require.NotContains(t, w.view().Members[0].Identity.Actions, "reissue")
+}
+
+func TestCRLCapacityRollsBackWithdrawal(t *testing.T) {
+	w := testWorkspace(t)
+	w.seed()
+	w.call("POST", "members?cluster=cluster", memberInput{Generate: true, Name: "edge"}, 200)
+	member := w.view().Members[0]
+	var serials []string
+	for i := 1; i <= 24; i++ {
+		serials = append(serials, fmt.Sprint(i))
+	}
+	require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { _, err := w.issuers(tx).publishCRL("root", nil, serials...); return err }))
+	root := w.call("GET", "issuers/root/list.crl", nil, 200)
+	cluster := w.call("GET", "issuers/cluster/list.crl", nil, 200)
+	d := decision{target: target{Kind: "identity", ID: member.Peer}}
+	d.Token = w.decision(d, 200).Token
+	err := w.db.Update(func(tx *bolt.Tx) error {
+		store := w.issuers(tx)
+		store.crlLimit = len(root)
+		_, err := store.decide(d)
+		return err
+	})
+	require.ErrorIs(t, err, pki.ErrCRLTooLarge)
+	require.NoError(t, w.db.View(func(tx *bolt.Tx) error {
+		require.Nil(t, tx.Bucket([]byte(operations)).Get([]byte("receipt/"+d.Token)))
+		return nil
+	}))
+	require.Empty(t, w.view().Pending)
+	require.Equal(t, root, w.call("GET", "issuers/root/list.crl", nil, 200))
+	require.Equal(t, cluster, w.call("GET", "issuers/cluster/list.crl", nil, 200))
+	require.True(t, w.decision(d, 200).Completed)
+}
+
+func TestCRLDownloadRejectsOversizedList(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeCRL(w, make([]byte, pki.MaxCRLBytes+1), "root.crl")
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.Equal(t, pki.ErrCRLTooLarge.Error()+"\n", w.Body.String())
 }

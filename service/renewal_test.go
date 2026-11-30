@@ -27,7 +27,7 @@ func TestRenewalRecoveryStatus(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, demo.WriteCredentials(dir, opts[0].Auth))
 	path := filepath.Join(dir, "node.yml")
-	require.NoError(t, os.WriteFile(path, []byte("interface:\n  mode: none\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("revocation: {mode: offline}\ninterface:\n  mode: none\n"), 0o600))
 	c, err := loadConfig(path, Options{})
 	require.NoError(t, err)
 	node, revocations, err := c.prepare(t.Context(), true)

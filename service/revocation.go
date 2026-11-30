@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/atomicfile"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
 	"gopkg.d7z.net/waysplice/internal/pkihttp"
 	"gopkg.d7z.net/waysplice/pki"
 	"gopkg.d7z.net/waysplice/service/localapi"
@@ -41,12 +43,13 @@ type issuerPolicy struct {
 }
 
 type revocations struct {
-	renewal      map[string]string
-	offlineCheck bool
-	manual       denyList
-	sources      []*crlSource
-	initialPoll  []*crlSource
-	active       atomic.Pointer[denyList]
+	renewal     map[string]string
+	dryRun      bool
+	offline     bool
+	manual      denyList
+	sources     []*crlSource
+	initialPoll []*crlSource
+	active      atomic.Pointer[denyList]
 }
 
 func (r *revocations) check(ctx context.Context, check waysplice.ChainCheck) (time.Time, error) {
@@ -60,18 +63,18 @@ func (r *revocations) check(ctx context.Context, check waysplice.ChainCheck) (ti
 		if list.certificates[string(cert.Raw)] {
 			return time.Time{}, fmt.Errorf("revoked certificate %s serial %s", cert.Issuer, cert.SerialNumber)
 		}
-		if i+1 == len(check.Chain) || len(list.issuers) == 0 {
+		if i+1 == len(check.Chain) || r.offline {
 			continue
 		}
 		issuer := check.Chain[i+1]
 		policy, managed := list.issuers[issuerOf(issuer)]
 		if !managed {
-			continue
+			return time.Time{}, fmt.Errorf("unconfigured CRL issuer %s", issuer.Subject)
 		}
 		if policy != nil && policy.serials[cert.SerialNumber.String()] {
 			return time.Time{}, fmt.Errorf("revoked certificate %s serial %s", cert.Issuer, cert.SerialNumber)
 		}
-		if r.offlineCheck {
+		if r.dryRun {
 			continue
 		}
 		if policy == nil || !now.Before(policy.until) {
@@ -172,7 +175,7 @@ func (r *revocations) configureIssuers(c *config) error {
 			base = *rule.Service
 		}
 		if base == "" {
-			continue
+			return fmt.Errorf("no CRL service for %s", ca.Subject)
 		}
 		if err := pkihttp.ValidateServiceURL(base); err != nil {
 			return fmt.Errorf("issuer %s: %w", ca.Subject, err)
@@ -201,12 +204,23 @@ func (r *revocations) configureIssuers(c *config) error {
 }
 
 func (c *config) openRevocations(ctx context.Context, check bool) (*revocations, error) {
-	r := &revocations{offlineCheck: check}
+	r := &revocations{dryRun: check, offline: c.Revocation.Mode == deploycfg.CRLOffline}
 	if err := r.loadManual(c.settings); err != nil {
 		return nil, err
 	}
 	if c.Revocation.Interval <= 0 {
 		return nil, errors.New("revocation.interval must be positive")
+	}
+	switch c.Revocation.Mode {
+	case deploycfg.CRLOffline:
+		if c.PKI.Service != "" || c.PKI.IssuersFile != "" || len(c.PKI.Renew) > 0 {
+			return nil, errors.New("offline revocation mode conflicts with online PKI settings")
+		}
+		r.publish()
+		return r, nil
+	case "", deploycfg.CRLRequired:
+	default:
+		return nil, fmt.Errorf("unknown revocation.mode %q", c.Revocation.Mode)
 	}
 	if err := r.configureIssuers(c); err != nil {
 		return nil, err
@@ -242,21 +256,27 @@ func (c *config) openRevocations(ctx context.Context, check bool) (*revocations,
 
 // restoreCache preserves the last signed number even when its time window has elapsed.
 func (s *crlSource) restoreCache() error {
-	data, err := os.ReadFile(s.cache)
+	f, err := os.Open(s.cache)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	data, err := pkihttp.ReadCRL(f, info.Size())
+	if err != nil {
+		return err
+	}
 	if err := s.install(data, true); err != nil {
 		return err
 	}
-	info, err := os.Stat(s.cache)
-	if err == nil {
-		s.accepted = info.ModTime()
-	}
-	return err
+	s.accepted = info.ModTime()
+	return nil
 }
 
 func (s *crlSource) status() localapi.CRLStatus {
@@ -303,12 +323,7 @@ func (s *crlSource) install(data []byte, restore bool) error {
 		serials[entry.SerialNumber.String()] = true
 	}
 	if !restore {
-		name, err := stageSnapshot(s.cache, list.Raw)
-		if err != nil {
-			return err
-		}
-		if err := os.Rename(name, s.cache); err != nil {
-			_ = os.Remove(name)
+		if err := atomicfile.Write(s.cache, list.Raw); err != nil {
 			return err
 		}
 	}
@@ -321,28 +336,4 @@ func (s *crlSource) install(data []byte, restore bool) error {
 	}
 	s.current, s.accepted = list, now
 	return nil
-}
-
-// stageSnapshot writes a complete replacement alongside its destination. The caller
-// renames it to commit or removes it on failure.
-func stageSnapshot(path string, data []byte) (string, error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	f, err := os.CreateTemp(dir, ".waysplice-*")
-	if err != nil {
-		return "", err
-	}
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
 }

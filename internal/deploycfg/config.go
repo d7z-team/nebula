@@ -40,7 +40,13 @@ type File struct {
 	Revocation Revocation `yaml:",omitempty"`
 }
 
+const (
+	CRLRequired = "required"
+	CRLOffline  = "offline"
+)
+
 type Revocation struct {
+	Mode             string             `yaml:",omitempty"`
 	DenyPeers        []waysplice.PeerID `yaml:"deny_peers,omitempty"`
 	DenyCertificates []string           `yaml:"deny_certificates,omitempty"`
 	CacheDir         string             `yaml:"cache_dir,omitempty"`

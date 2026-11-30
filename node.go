@@ -27,11 +27,13 @@ import (
 )
 
 var (
-	ErrNodeNotStarted      = errors.New("node not started")
-	ErrNodeAlreadyStarted  = errors.New("node already started")
-	ErrNodeClosed          = errors.New("node closed")
-	ErrInstanceConflict    = errors.New("peer instance conflict")
-	ErrPeerUnavailable     = errors.New("peer unavailable")
+	ErrNodeNotStarted     = errors.New("node not started")
+	ErrNodeAlreadyStarted = errors.New("node already started")
+	ErrNodeClosed         = errors.New("node closed")
+	ErrInstanceConflict   = errors.New("peer instance conflict")
+	ErrPeerUnavailable    = errors.New("peer unavailable")
+	// ErrPolicyUpdating indicates that a handshake may be retried after a policy review.
+	ErrPolicyUpdating      = errors.New("policy review in progress")
 	ErrPathPolicy          = errors.New("path denied")
 	ErrPacketTooLarge      = errors.New("packet exceeds receive limit")
 	ErrQueueFull           = errors.New("queue full")
@@ -179,7 +181,8 @@ type Node struct {
 	done                   chan struct{}
 	cred                   atomic.Pointer[credentials]
 	policy                 atomic.Pointer[topologyView]
-	admissions             uint64 // generation of session and conflict admissions
+	policyWriter           chan struct{}
+	reviewing              atomic.Bool
 	introMu                sync.Mutex
 	introCache             cachedIntroduction
 	transports             map[bool]*udpTransport
@@ -376,6 +379,7 @@ func New(parent context.Context, o Options) (*Node, error) {
 		resolutions:            make(map[netip.Addr]*ipResolution),
 		queries:                make(map[string]seenQuery),
 		handshakeSlots:         make(chan struct{}, o.MaxInboundHandshakes),
+		policyWriter:           make(chan struct{}, 1),
 		grantWrites:            make(map[chan struct{}]struct{}),
 		alternateProbeSlots:    make(chan struct{}, 8),
 		neighborDialSlots:      make(chan struct{}, 4),

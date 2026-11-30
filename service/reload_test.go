@@ -24,7 +24,7 @@ func TestPathPolicyReload(t *testing.T) {
 	const first = "path_policy:\n  default: direct-only\n  peers:\n    fd13::2: relay-only\n"
 	write := func(policy string) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(path, []byte("interface:\n  mode: none\ntransport:\n  listen: {}\n"+policy), 0o600))
+		require.NoError(t, os.WriteFile(path, []byte("revocation: {mode: offline}\ninterface:\n  mode: none\ntransport:\n  listen: {}\n"+policy), 0o600))
 	}
 	write(first)
 	svc, err := Start(t.Context(), path, Options{})
@@ -60,7 +60,7 @@ func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	dir := t.TempDir()
 	require.NoError(t, demo.WriteCredentials(dir, opts[0].Auth))
-	const original = "routes: {accept: [{prefix: 192.0.2.0/24, via: fd13::2}, {prefix: 2001:db8::/48}]}\nstatic_peers: ['tcp://[::1]:4242','udp://127.0.0.1:4242']\n"
+	const original = "revocation: {mode: offline}\nroutes: {accept: [{prefix: 192.0.2.0/24, via: fd13::2}, {prefix: 2001:db8::/48}]}\nstatic_peers: ['tcp://[::1]:4242','udp://127.0.0.1:4242']\n"
 	write := func(file, content string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600))
@@ -76,7 +76,7 @@ func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	defer node.Close()
 
-	write("node.yml", "routes: {accept: [{prefix: 2001:db8::/48}, {prefix: 192.0.2.0/24, via: fd13::2}]}\nstatic_peers: ['udp://127.0.0.1:4242','tcp://[0:0:0:0:0:0:0:1]:4242','udp://127.0.0.1:4242']\n")
+	write("node.yml", "revocation: {mode: offline}\nroutes: {accept: [{prefix: 2001:db8::/48}, {prefix: 192.0.2.0/24, via: fd13::2}]}\nstatic_peers: ['udp://127.0.0.1:4242','tcp://[0:0:0:0:0:0:0:1]:4242','udp://127.0.0.1:4242']\n")
 	same := c.reload(t.Context(), node, r)
 	require.Empty(t, same.Restart)
 	require.Empty(t, same.Failed)
@@ -93,7 +93,7 @@ func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
 	write("node.yml", fmt.Sprintf("pki: {service: http://issuer.invalid}\ntransport: {listen: {tcp: []}}\nstatic_peers: ['tcp://127.0.0.1:4000']\nrevocation:\n  deny_peers: ['%s']\n", self.ID))
 	require.ErrorContains(t, Check(t.Context(), c.path, Options{}), "pki.service")
 	report := c.reload(t.Context(), node, r)
-	require.ElementsMatch(t, []string{"pki.service", "transport.listen", "routes", "static_peers"}, report.Restart)
+	require.ElementsMatch(t, []string{"pki.service", "transport.listen", "routes", "static_peers", "revocation.mode"}, report.Restart)
 	require.Contains(t, report.Applied, "revocation.policy")
 	require.Len(t, report.Failed, 1)
 	require.Contains(t, report.Failed[0], "credentials")

@@ -14,13 +14,39 @@ import (
 )
 
 // Dial opens a new connection to a fixed target. It must honor ctx while dialing.
+// ServeTCP and ServeUDP allow up to 15 seconds per attempt.
 type Dial func(ctx context.Context) (net.Conn, error)
 
-// ServeTCP owns listener, forwards accepted streams, and waits for its connections
-// to close on cancellation. TCP half-close preserves replies after a request EOF.
-func ServeTCP(ctx context.Context, listener net.Listener, dial Dial) error {
+func (dial Dial) connect(ctx context.Context) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return dial(ctx)
+}
+
+// TCPOptions bounds the connections owned by one TCP listener.
+type TCPOptions struct {
+	// MaxConnections includes pending target dials. Zero selects 128.
+	MaxConnections int
+	// IdleTimeout is refreshed by forwarded bytes in either direction. Zero selects five minutes.
+	IdleTimeout time.Duration
+}
+
+// ServeTCP owns listener, rejects excess connections and waits for admitted
+// connections on shutdown. Target dials have a 15-second deadline.
+func ServeTCP(ctx context.Context, listener net.Listener, dial Dial, opts TCPOptions) error {
+	if opts.MaxConnections < 0 || opts.IdleTimeout < 0 {
+		listener.Close()
+		return errors.New("negative TCP connection limit or timeout")
+	}
+	if opts.MaxConnections == 0 {
+		opts.MaxConnections = 128
+	}
+	if opts.IdleTimeout == 0 {
+		opts.IdleTimeout = 5 * time.Minute
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
+	slots := make(chan struct{}, opts.MaxConnections)
 	var wg sync.WaitGroup
 	defer func() {
 		stop()
@@ -36,33 +62,62 @@ func ServeTCP(ctx context.Context, listener net.Listener, dial Dial) error {
 			}
 			return err
 		}
-		wg.Go(func() {
-			defer client.Close()
-			target, err := dial(ctx)
-			if err != nil {
+		select {
+		case slots <- struct{}{}:
+			wg.Go(func() {
+				defer func() { <-slots }()
+				target, err := dial.connect(ctx)
+				if err != nil {
+					client.Close()
+					return
+				}
+				forwardTCP(ctx, client, target, opts.IdleTimeout)
+			})
+		default:
+			client.Close()
+		}
+	}
+}
+
+type idleTimeoutWriter struct {
+	dst   io.Writer
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func (w idleTimeoutWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.timer.Reset(w.idle)
+	}
+	return n, err
+}
+
+func forwardTCP(ctx context.Context, client, target net.Conn, idle time.Duration) {
+	closeBoth := sync.OnceFunc(func() {
+		client.Close()
+		target.Close()
+	})
+	defer closeBoth()
+	stop := context.AfterFunc(ctx, closeBoth)
+	defer stop()
+	timer := time.AfterFunc(idle, closeBoth)
+	defer timer.Stop()
+	copyTo := func(dst, src net.Conn) {
+		if _, err := io.Copy(idleTimeoutWriter{dst, timer, idle}, src); err == nil {
+			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
 				return
 			}
-			defer target.Close()
-			abort := context.AfterFunc(ctx, func() {
-				client.Close()
-				target.Close()
-			})
-			defer abort()
-			copyTo := func(dst, src net.Conn) {
-				if _, err := io.Copy(dst, src); err == nil {
-					if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
-						return
-					}
-				}
-				dst.Close()
-				src.Close()
-			}
-			var back sync.WaitGroup
-			back.Go(func() { copyTo(client, target) })
-			copyTo(target, client)
-			back.Wait()
-		})
+		}
+		closeBoth()
 	}
+	repliesDone := make(chan struct{})
+	go func() {
+		defer close(repliesDone)
+		copyTo(client, target)
+	}()
+	copyTo(target, client)
+	<-repliesDone
 }
 
 // UDPOptions bounds live client associations on one listening socket.
@@ -125,7 +180,7 @@ func ServeUDP(ctx context.Context, listener net.PacketConn, dial Dial, opts UDPO
 			if full {
 				continue
 			}
-			c, err = dial(ctx)
+			c, err = dial.connect(ctx)
 			if err != nil {
 				continue
 			}

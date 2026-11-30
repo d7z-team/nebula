@@ -19,6 +19,8 @@ export interface Credential {
   CanIssue: boolean
 }
 export interface Issuer extends Credential {
+  CRLBytes: number
+  CRLEntries: number
   ServiceURL: string
   ExternalService: string
   AdditionalIssuers?: string[]
@@ -106,6 +108,7 @@ export type Member = MemberSummary &
     Addresses?: Addresses
   }
 export interface Inventory {
+  Offline: boolean
   ServiceURL: string
   Issuers: Issuer[]
   Members: MemberSummary[]
@@ -167,8 +170,11 @@ export function unlockIssuer(issuer: string) {
   return prompt.promise
 }
 
+export const adminToken = shallowRef('')
+
 export async function send(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST') {
-  const headers = new Headers()
+  const token = adminToken.value
+  const headers = new Headers({ Authorization: 'Bearer ' + token })
   let body: BodyInit | undefined
   if (data instanceof Uint8Array) {
     headers.set('Content-Type', 'application/octet-stream')
@@ -179,12 +185,21 @@ export async function send(path: string, data?: unknown, method = data === undef
   }
   for (;;) {
     const response = await fetch('/api/' + path, { method, headers, body })
+    if (token !== adminToken.value) throw new Error('管理员会话已变更。')
+    if (response.status === 401) {
+      adminToken.value = ''
+      const error = new Error('请输入当前工作目录的管理员令牌。')
+      unlockPrompt.value?.reject(error)
+      unlockPrompt.value = null
+      throw error
+    }
     if (response.status !== 423) return response
     const { Issuer } = await response.json()
     await unlockIssuer(Issuer)
   }
 }
 const operationMessages = new Map([
+  ['CRL exceeds the 16 MiB DER limit', '吊销清单超过 16 MiB，本次变更未生效。请轮换签发者。'],
   ['expected one PEM CSR', '请上传一份 PEM 格式的签发申请文件（CSR）。'],
   ['supply the member CSR and approved SPKI fingerprint', '请上传签发申请文件，并填写已核对的公钥指纹。'],
   ['CSR fingerprint mismatch', '公钥指纹与签发申请不匹配。请向申请方重新核对。'],
@@ -209,6 +224,8 @@ export function operationError(error: unknown) {
   const detail = (error instanceof Error ? error.message : String(error)).trim()
   const translated = operationMessages.get(detail)
   if (translated) return translated
+  const missingService = /^no CRL service for issuer (.+)$/.exec(detail)
+  if (missingService) return '请为签发者 ' + missingService[1] + ' 配置证书服务，或明确选择离线部署。'
   const expired = /^refresh the expired (.+) CRL$/.exec(detail)
   if (expired) return expired[1] + ' 的吊销清单已过期，请更新后重试。'
   const address = /^unavailable member address (.+)$/.exec(detail)

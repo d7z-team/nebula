@@ -49,7 +49,7 @@ func TestExternalDeviceRecovery(t *testing.T) {
 	require.NoError(t, demo.WriteCredentials(dir, options[0].Auth))
 	path := filepath.Join(dir, "node.yml")
 	ep := options[1].Transport.TCP4.Addr()
-	config := fmt.Sprintf("interface: {mode: external, mtu: 1400}\nanycast_ips: [10.13.0.200]\nroutes: {accept: [{prefix: 0.0.0.0/0, via: fd13::3}]}\nstatic_peers: ['tcp://%s']\ntransport: {listen: {udp: ['127.0.0.1:0'], tcp: ['127.0.0.1:0']}}\n", ep)
+	config := fmt.Sprintf("revocation: {mode: offline}\ninterface: {mode: external, mtu: 1400}\nanycast_ips: [10.13.0.200]\nroutes: {accept: [{prefix: 0.0.0.0/0, via: fd13::3}]}\nstatic_peers: ['tcp://%s']\ntransport: {listen: {udp: ['127.0.0.1:0'], tcp: ['127.0.0.1:0']}}\n", ep)
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	require.NoError(t, service.Check(ctx, path, service.Options{}))
 	_, err = service.Start(ctx, path, service.Options{})

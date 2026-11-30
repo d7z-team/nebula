@@ -7,6 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -33,8 +34,11 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+var testToken = [32]byte{1}
+
 func panelRequest(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://localhost/api/"+path, strings.NewReader(body))
+	r.Header.Set("Authorization", fmt.Sprintf("Bearer %x", testToken))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
@@ -51,7 +55,9 @@ func testWorkspace(t *testing.T) workspaceTest {
 	db, e := Open(filepath.Join(t.TempDir(), "signer"))
 	require.NoError(t, e)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	return workspaceTest{t, db, db.ManagementHandler()}
+	w := workspaceTest{t, db, db.ManagementHandler(testToken, "")}
+	w.call("PUT", "workspace/service", map[string]any{"Offline": true}, 204)
+	return w
 }
 
 func (w workspaceTest) call(method, path string, input any, status int) []byte {
@@ -99,6 +105,34 @@ func (w workspaceTest) seed() {
 	w.Helper()
 	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
 	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}, Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Pools: []netip.Prefix{netip.MustParsePrefix("10.13.0.192/27")}}, 201)
+}
+
+func TestRevokedSerialPages(t *testing.T) {
+	w := testWorkspace(t)
+	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
+	serials := make([]string, 105)
+	for i := range serials {
+		serials[i] = fmt.Sprint(i + 1)
+	}
+	require.NoError(t, w.db.Update(func(tx *bolt.Tx) error {
+		_, err := w.issuers(tx).publishCRL("root", nil, serials...)
+		return err
+	}))
+	require.Equal(t, len(serials), w.view().Issuers[0].CRLEntries)
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"", serials[:100]},
+		{"?page=2", serials[100:]},
+		{"?serial=104", []string{"104"}},
+		{"?serial=106", []string{}},
+	} {
+		var result revokedSerialsPage
+		require.NoError(t, json.Unmarshal(w.request("GET", "issuers/root/revoked"+tc.query, "", 200), &result))
+		require.Equal(t, 2, result.Pages)
+		require.Equal(t, tc.want, result.Serials, tc.query)
+	}
 }
 
 func unzip(t *testing.T, data []byte) map[string][]byte {
@@ -266,7 +300,7 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	})
 	_, err = Open(dir)
 	require.Error(t, err)
-	h := db.ManagementHandler()
+	h := db.ManagementHandler(testToken, "")
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"root","Password":"takeover-root"}`).Code)
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"cluster","Parent":"root","Network":"test","Prefixes":["10.0.0.0/28","fd00::/124"]}`).Code)
 	const count = 8
@@ -308,7 +342,7 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	require.NoError(t, db.Close())
 	db, err = Open(dir)
 	require.NoError(t, err)
-	source := workspaceTest{t, db, db.ManagementHandler()}
+	source := workspaceTest{t, db, db.ManagementHandler(testToken, "")}
 	reopened := source.view()
 	require.Len(t, reopened.Members, count)
 	require.Equal(t, m.Peer, reopened.Members[0].Peer)
@@ -391,6 +425,7 @@ func TestPanelAPIBehindProxy(t *testing.T) {
 		{"panel.example", "https://another.example", "cross-site", http.StatusForbidden},
 	} {
 		r := httptest.NewRequest("GET", "http://"+tc.host+"/api/workspace", nil)
+		r.Header.Set("Authorization", fmt.Sprintf("Bearer %x", testToken))
 		r.Header.Set("Sec-Fetch-Site", tc.site)
 		r.Header.Set("Origin", tc.origin)
 		w := httptest.NewRecorder()

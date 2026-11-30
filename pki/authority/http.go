@@ -1,13 +1,19 @@
 package authority
 
 import (
+	"cmp"
 	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.d7z.net/waysplice/internal/deploycfg"
@@ -22,6 +28,63 @@ const maxManagementBody = 24 << 20
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeCRL(w http.ResponseWriter, der []byte, filename string) {
+	if len(der) > pki.MaxCRLBytes {
+		http.Error(w, pki.ErrCRLTooLarge.Error(), http.StatusInternalServerError)
+		return
+	}
+	if filename != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	}
+	w.Header().Set("Content-Type", "application/pkix-crl")
+	_, _ = w.Write(der)
+}
+
+type revokedSerialsPage struct {
+	Serials []string
+	Pages   int
+}
+
+func writeRevokedSerials(w http.ResponseWriter, r *http.Request, der []byte) {
+	const pageSize = 100
+	query := r.URL.Query()
+	page, err := strconv.Atoi(cmp.Or(query.Get("page"), "1"))
+	if err != nil || page < 1 {
+		http.Error(w, "expected a positive page number", http.StatusBadRequest)
+		return
+	}
+	var serial *big.Int
+	if input := query.Get("serial"); input != "" {
+		serial, err = parseCertificateSerial(input)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	list, err := x509.ParseRevocationList(der)
+	if err != nil {
+		writeAPIError(w, err, http.StatusInternalServerError)
+		return
+	}
+	result := revokedSerialsPage{Serials: []string{}}
+	entries := list.RevokedCertificateEntries
+	result.Pages = (len(entries) + pageSize - 1) / pageSize
+	if serial != nil {
+		for _, entry := range entries {
+			if serial.Cmp(entry.SerialNumber) == 0 {
+				result.Serials = append(result.Serials, serial.String())
+				break
+			}
+		}
+	} else if page <= result.Pages {
+		start := (page - 1) * pageSize
+		for _, entry := range entries[start:min(start+pageSize, len(entries))] {
+			result.Serials = append(result.Serials, entry.SerialNumber.String())
+		}
+	}
+	writeJSON(w, result)
 }
 
 func inspectCertificate(w http.ResponseWriter, r *http.Request) {
@@ -89,10 +152,14 @@ func writeAPIError(w http.ResponseWriter, err error, status int) {
 	http.Error(w, err.Error(), status)
 }
 
-// ManagementHandler exposes the trusted local administration API, including signing and unlock.
-func (ws *Workspace) ManagementHandler() http.Handler {
+// ManagementHandler authenticates local management requests with the hex encoding
+// of a random 32-byte token. A zero token denies all requests. issuerAddress is
+// the address of the separately mounted node-facing listener, if any.
+func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) http.Handler {
+	expected := []byte("Bearer " + hex.EncodeToString(token[:]))
 	db, issuers := ws.db, ws.issuers
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/listener", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, issuerAddress) })
 	download := func(w http.ResponseWriter, name, kind string, data []byte) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 		w.Header().Set("Content-Type", kind)
@@ -141,24 +208,6 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 		}
 		writeJSON(w, details)
 	})
-	mux.HandleFunc("GET /api/issuers/{id}/revoked", func(w http.ResponseWriter, r *http.Request) {
-		var serials []string
-		err := db.View(func(tx *bolt.Tx) error {
-			a, e := (&issuerStore{tx: tx}).get(r.PathValue("id"))
-			if e != nil {
-				return e
-			}
-			for _, entry := range a.list.RevokedCertificateEntries {
-				serials = append(serials, entry.SerialNumber.String())
-			}
-			return nil
-		})
-		if err != nil {
-			writeAPIError(w, err, http.StatusBadRequest)
-			return
-		}
-		writeJSON(w, serials)
-	})
 	mux.HandleFunc("POST /api/issuers", func(w http.ResponseWriter, r *http.Request) {
 		var in authorityInput
 		update(w, r, &in, http.StatusCreated, func(tx *bolt.Tx) error { tx.OnCommit(ws.requestCRLRefresh); return issuers(tx).addAuthority(in) })
@@ -188,8 +237,10 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 			return
 		}
 		switch r.PathValue("file") {
+		case "revoked":
+			writeRevokedSerials(w, r, a.CRL)
 		case "list.crl":
-			download(w, id+".crl", "application/pkix-crl", a.CRL)
+			writeCRL(w, a.CRL, id+".crl")
 		case "ca.pem":
 			download(w, id+".pem", "application/x-pem-file", certificatePEM(a.Cert))
 		default:
@@ -274,13 +325,27 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 		download(w, "deployment.zip", "application/zip", archive)
 	})
 	mux.HandleFunc("PUT /api/workspace/service", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ URL string }
+		var in struct {
+			URL     string
+			Offline bool
+		}
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
 			if err := pkihttp.ValidateServiceURL(in.URL); err != nil {
 				return err
 			}
+			if in.Offline && in.URL != "" {
+				return errors.New("offline deployments require an empty service URL")
+			}
+			b := tx.Bucket([]byte(settings))
+			if in.Offline {
+				if err := b.Put([]byte("offline"), []byte{1}); err != nil {
+					return err
+				}
+			} else if err := b.Delete([]byte("offline")); err != nil {
+				return err
+			}
 			tx.OnCommit(ws.requestCRLRefresh)
-			return tx.Bucket([]byte(settings)).Put([]byte("serviceURL"), []byte(in.URL))
+			return b.Put([]byte("serviceURL"), []byte(in.URL))
 		})
 	})
 	mux.HandleFunc("PUT /api/issuers/{id}/service", func(w http.ResponseWriter, r *http.Request) {
@@ -488,6 +553,11 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 	mux.HandleFunc("POST /api/inspect/cert", inspectCertificate)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if token == ([32]byte{}) || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), expected) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "administrator token required", http.StatusUnauthorized)
+			return
+		}
 		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 			http.Error(w, "unexpected browser origin", http.StatusForbidden)
 			return

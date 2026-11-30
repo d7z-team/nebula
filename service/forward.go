@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"time"
 
 	"gopkg.d7z.net/waysplice/internal/deploycfg"
 	"gopkg.d7z.net/waysplice/portmap"
@@ -28,8 +27,6 @@ func openForward(ctx context.Context, b deploycfg.Binding, n *waysplicegvisor.Ne
 	}
 	target := b.Target.String()
 	dial := func(ctx context.Context) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
 		return dialContext(ctx, b.Protocol, target)
 	}
 	lc := net.ListenConfig{}
@@ -48,7 +45,7 @@ func openForward(ctx context.Context, b deploycfg.Binding, n *waysplicegvisor.Ne
 			return f, err
 		}
 		f.listener = l
-		f.run = func() error { return portmap.ServeTCP(ctx, l, dial) }
+		f.run = func() error { return portmap.ServeTCP(ctx, l, dial, portmap.TCPOptions{}) }
 		addr = l.Addr().(*net.TCPAddr).AddrPort()
 	} else {
 		var pc net.PacketConn

@@ -57,9 +57,18 @@ func TestInstanceConflictRecovery(t *testing.T) {
 			f := newFixture(t, "tcp", "tcp", "tcp")
 			id := f.cfg.Members[1].ID
 			f.cfg.Members[0].BytesPerSecond = 1
-			var withdrawn atomic.Bool
+			var withdrawn, pause atomic.Bool
+			entered, release := make(chan struct{}), make(chan struct{})
 			firstCert := grantLeaf(t, f.opts[1].Auth.Certificates)
-			f.opts[0].Auth.CheckChain = func(_ context.Context, c ChainCheck) (time.Time, error) {
+			f.opts[0].Auth.CheckChain = func(ctx context.Context, c ChainCheck) (time.Time, error) {
+				if ctx.Value(reviewContextKey{}) != nil && pause.CompareAndSwap(true, false) {
+					close(entered)
+					select {
+					case <-ctx.Done():
+						return time.Time{}, ctx.Err()
+					case <-release:
+					}
+				}
 				if withdrawn.Load() && c.Chain[0].Equal(firstCert) {
 					return time.Time{}, errors.New("withdrawn")
 				}
@@ -97,8 +106,20 @@ func TestInstanceConflictRecovery(t *testing.T) {
 				withdrawn.Store(true)
 				require.NoError(t, client.Revalidate(t.Context()))
 			} else {
+				pause.Store(true)
+				done := make(chan error, 1)
+				ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), reviewContextKey{}, true), 3*time.Second)
+				defer cancel()
+				go func() { done <- client.Revalidate(ctx) }()
+				select {
+				case <-entered:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
 				require.ErrorIs(t, client.ResolveInstanceConflict(id, client.instance), ErrInstanceConflict)
 				require.NoError(t, client.ResolveInstanceConflict(id, b.instance))
+				close(release)
+				require.NoError(t, <-done)
 			}
 			holds = client.InstanceConflicts()
 			require.Len(t, holds, 1)

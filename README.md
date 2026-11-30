@@ -27,7 +27,7 @@ go build -o waysplice ./cmd/waysplice
 
 Linux builds also provide Alpine, Debian, RPM, and Arch Linux packages for amd64 and arm64. Each package includes the default node configuration and the distribution's service file. [Linux installation](docs/serve.md#安装-linux-服务)
 
-To issue certificates and prepare deployments in the browser, build the panel with Node.js 22.22+ (22.x) or 24.11+ and npm. Open the loopback URL printed by the command on your signing workstation. [Administration guide](docs/admin.md)
+To issue certificates and prepare deployments in the browser, build the panel with Node.js 22.22+ (22.x) or 24.11+ and npm. The command prints a loopback URL and a token file path. Open the URL on your signing workstation and enter the token from that file. [Administration guide](docs/admin.md)
 
 ```sh
 make build
@@ -105,3 +105,5 @@ Development checks and commands for replaying network faults are in the project 
 ## License
 
 Waysplice originated from Slack's Nebula project and is distributed under the MIT license. [Upstream Nebula](https://github.com/slackhq/nebula) · [MIT license](LICENSE)
+
+The bundled yamux module is a fork of HashiCorp's yamux and uses the Mozilla Public License 2.0. [yamux license](yamux/LICENSE)

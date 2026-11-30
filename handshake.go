@@ -79,6 +79,9 @@ func (s *session) writeGrant(ctx context.Context, w io.Writer, local *credential
 	_, usage := handshakeUsages(s.outgoing)
 	var done chan struct{}
 	for {
+		if n.reviewing.Load() {
+			return ErrPolicyUpdating
+		}
 		p := n.policy.Load()
 		until, err := n.credentialDeadline(ctx, p, local)
 		if err != nil {
@@ -96,6 +99,10 @@ func (s *session) writeGrant(ctx context.Context, w io.Writer, local *credential
 		}
 		until = earlierDeadline(remoteEnd, until)
 		n.mu.Lock()
+		if n.reviewing.Load() {
+			n.mu.Unlock()
+			return ErrPolicyUpdating
+		}
 		if p != n.policy.Load() {
 			n.mu.Unlock()
 			continue

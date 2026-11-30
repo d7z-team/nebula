@@ -108,7 +108,7 @@ func TestRevalidateDuringGrantWrite(t *testing.T) {
 		first := startGrantWrite(n, peer, w)
 		synctest.Wait()
 
-		// Both reviews commit while the first grant is blocked.
+		// The second writer waits behind the committed review.
 		reviews := make(chan error, 2)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -119,7 +119,7 @@ func TestRevalidateDuringGrantWrite(t *testing.T) {
 		synctest.Wait()
 		require.Empty(t, reviews)
 
-		// A later handshake to the same peer belongs to neither snapshot.
+		// The later handshake is admitted after the first commit.
 		later, reader := net.Pipe()
 		defer later.Close()
 		defer reader.Close()
@@ -131,14 +131,8 @@ func TestRevalidateDuringGrantWrite(t *testing.T) {
 		require.Equal(t, bytes.Join(n.cred.Load().Grant, nil), body[grantHeaderBytes:])
 		require.NoError(t, <-first)
 		synctest.Wait()
-		require.Len(t, reviews, 2)
-		for range 2 {
-			require.NoError(t, <-reviews)
-		}
-
-		go func() { reviews <- n.Revalidate(t.Context()) }()
-		synctest.Wait()
-		require.Empty(t, reviews)
+		require.Len(t, reviews, 1)
+		require.NoError(t, <-reviews)
 		time.Sleep(time.Second)
 		require.ErrorIs(t, <-second, os.ErrDeadlineExceeded)
 		require.NoError(t, <-reviews)

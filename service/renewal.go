@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/atomicfile"
 	"gopkg.d7z.net/waysplice/internal/pkihttp"
 	"gopkg.d7z.net/waysplice/pki"
 	"gopkg.d7z.net/waysplice/service/localapi"
@@ -121,7 +122,7 @@ func (j *renewalJob) install(ctx context.Context, node *waysplice.Node, active *
 	if !node.ControlStatus().Ready {
 		return errors.New("current local credentials are not authorized")
 	}
-	name, err := stageSnapshot(j.path, data)
+	name, err := atomicfile.Stage(j.path, data)
 	if err != nil {
 		return err
 	}

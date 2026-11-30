@@ -2,6 +2,7 @@ package authority
 
 import (
 	"bytes"
+	"cmp"
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
@@ -18,12 +19,25 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+func parseCertificateSerial(input string) (*big.Int, error) {
+	// A 160-bit certificate serial fits in 49 decimal digits.
+	if len(input) <= 49 {
+		if n, ok := new(big.Int).SetString(input, 10); ok && n.Sign() > 0 && n.BitLen() <= 160 {
+			return n, nil
+		}
+	}
+	return nil, errors.New("invalid decimal certificate serial")
+}
+
 // publishCRL uses the new CA key for its first CRL and resolves existing signers on demand.
 func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ...string) (string, error) {
 	tx := store.tx
 	a, err := read[authority](tx, authorities, id)
 	if err != nil {
 		return "", err
+	}
+	if len(a.CRL) > pki.MaxCRLBytes {
+		return "", pki.ErrCRLTooLarge
 	}
 	cert, err := x509.ParseCertificate(a.Cert)
 	if err != nil {
@@ -51,9 +65,9 @@ func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ..
 		if serial == "" {
 			continue
 		}
-		n, ok := new(big.Int).SetString(serial, 10)
-		if !ok || n.Sign() <= 0 || n.BitLen() > 160 {
-			return "", errors.New("invalid decimal certificate serial")
+		n, err := parseCertificateSerial(serial)
+		if err != nil {
+			return "", err
 		}
 		if recorded == nil {
 			recorded = revocationTimes(next)
@@ -78,6 +92,9 @@ func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ..
 	a.CRL, err = x509.CreateRevocationList(rand.Reader, next, cert, signer)
 	if err != nil {
 		return "", err
+	}
+	if len(a.CRL) > cmp.Or(store.crlLimit, pki.MaxCRLBytes) {
+		return "", pki.ErrCRLTooLarge
 	}
 	if err := put(tx, authorities, id, a); err != nil {
 		return "", err

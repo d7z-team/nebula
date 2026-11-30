@@ -124,8 +124,7 @@ func (ws *Workspace) CertificateHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/pkix-crl")
-		_, _ = w.Write(list)
+		writeCRL(w, list, "")
 	})
 	return mux
 }

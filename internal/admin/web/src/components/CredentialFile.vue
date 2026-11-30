@@ -17,14 +17,23 @@ async function read(files: UploadFileInfo[]) {
   error.value = ''
   if (!file) return
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer())
+    const der = props.crl && new Uint8Array(await file.slice(0, 1).arrayBuffer())[0] === 0x30
     if (selection !== file) return
-    if (props.crl && bytes[0] === 0x30) {
-      const chunks = []
-      for (let i = 0; i < bytes.length; i += 8192) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)))
-      const base64 = btoa(chunks.join('')).replace(/.{1,64}/g, '$&\n')
-      value.value = '-----BEGIN X509 CRL-----\n' + base64 + '-----END X509 CRL-----\n'
-    } else value.value = new TextDecoder().decode(bytes)
+    if (props.crl && file.size > (der ? 16 : 24) * 1024 * 1024) {
+      error.value = '文件过大，CRL 的 DER 上限为 16 MiB。'
+      return
+    }
+    let text: string
+    if (der) {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(file)
+      })
+      text = '-----BEGIN X509 CRL-----\n' + data.slice(data.indexOf(',') + 1) + '\n-----END X509 CRL-----\n'
+    } else text = await file.text()
+    if (selection === file) value.value = text
   } catch {
     if (selection === file) error.value = '读取文件失败，请重新选择。'
   }

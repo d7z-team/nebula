@@ -138,7 +138,7 @@ function closeService(saved = false) {
   const query = { ...route.query }
   delete query.service
   returnToLocation({ query })
-  if (saved) notice.value = '地址已更新。使用此地址的节点需重新安装部署配置并重启。'
+  if (saved) notice.value = '证书服务设置已更新。受影响的节点需重新安装部署配置并重启。'
 }
 const deploymentIssue = computed(() => {
   const m = member.value
@@ -818,16 +818,8 @@ function canSign(issuer: string) {
                 <dt>节点访问地址</dt>
                 <dd class="copy-field">
                   <code>{{ ca.ServiceURL || '未配置' }}</code>
-                  <small>
-                    {{
-                      ca.CanIssue
-                        ? '来自工作目录'
-                        : ca.ExternalService
-                          ? '外部服务'
-                          : ca.ServiceURL
-                            ? '继承上级 CA'
-                            : '离线'
-                    }}
+                  <small v-if="ca.ServiceURL">
+                    {{ ca.CanIssue ? '来自工作目录' : ca.ExternalService ? '外部服务' : '继承上级 CA' }}
                   </small>
                   <NButton text type="primary" @click="openService(ca)">设置地址</NButton>
                 </dd>

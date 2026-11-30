@@ -103,6 +103,8 @@ openssl crl -in cluster.crl -noout -issuer -crlnumber -nextupdate
 
 ### 在 Go 中接收和查询 CRL
 
+签名 DER 上限为 `pki.MaxCRLBytes`（16 MiB）。在线分发使用 DER，手工导入支持 PEM。
+
 `pki.ParseFullCRL` 校验完整名单的结构和签名。按签发者持续接收更新时，使用 `pki.ParseCRLUpdate(data, issuer, previous)`。首次将 `previous` 设为 `nil`，之后传入同一签发者上次接受的名单。同一份名单可以重复接收。更新名单的编号须递增，签署时间可以相同或更晚，并须保留此前的全部撤销序列号。调用方在安装和授权时检查有效时间。
 
 同时查询多个签发者时，用 `make(pki.RevocationIndex)` 建立索引，对各签发者当前的完整名单调用 `Add`，再用 `Revoked(证书, 直接签发者)` 查询。替换名单时从当前各 CA 的完整名单重建索引。[Go 示例](../examples/pki/main.go)

@@ -30,7 +30,6 @@ func (n *Node) removeSessionLocked(s *session) {
 		delete(n.peers, s.peer)
 		if c, ok := n.conflicts[s.peer]; ok && c.confirmedAt.IsZero() {
 			delete(n.conflicts, s.peer)
-			n.admissions++
 		}
 	}
 }

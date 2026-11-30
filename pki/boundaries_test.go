@@ -7,7 +7,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/pem"
 	"math"
+	"math/big"
 	"net"
 	"net/netip"
 	"testing"
@@ -393,4 +396,30 @@ func TestNodeAndGrantProof(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = VerifyObjectSignature(tampered, "private", "introduction")
 	require.Error(t, err)
+}
+
+func TestFullCRLSizeBoundary(t *testing.T) {
+	key, err := GenerateKey("ed25519")
+	require.NoError(t, err)
+	now := time.Now()
+	ca, err := CreateRoot(key, CAProfile{Subject: pkix.Name{CommonName: "size"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)})
+	require.NoError(t, err)
+	// A non-critical private extension lets the signature cover the exact boundary.
+	padding := make([]byte, MaxCRLBytes)
+	signed := func(size int) []byte {
+		list := &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: now, NextUpdate: now.Add(time.Hour), ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 2, 3, 4}, Value: padding[:size]}}}
+		der, e := x509.CreateRevocationList(rand.Reader, list, ca, key)
+		require.NoError(t, e)
+		return der
+	}
+	// Measure near the target so all DER length prefixes keep their width.
+	probe := signed(MaxCRLBytes - 1024)
+	exact := signed(MaxCRLBytes - 1024 + (MaxCRLBytes - len(probe)))
+	require.Len(t, exact, MaxCRLBytes)
+	_, err = ParseFullCRL(exact, ca)
+	require.NoError(t, err)
+	_, err = ParseFullCRL(pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: exact}), ca)
+	require.NoError(t, err)
+	_, err = ParseCRLUpdate(append(exact, 0), ca, nil)
+	require.ErrorIs(t, err, ErrCRLTooLarge)
 }

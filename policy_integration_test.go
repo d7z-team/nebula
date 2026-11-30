@@ -7,6 +7,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	randv2 "math/rand/v2"
 	"net/netip"
 	"slices"
 	"sync/atomic"
@@ -121,15 +123,17 @@ func TestRoleCredentialsAndObjectAuthorization(t *testing.T) {
 	require.Error(t, y.ReloadCertificates(t.Context(), untrusted.opts[1].Auth.Certificates))
 }
 
-func TestRevalidateConcurrentSessionAdmission(t *testing.T) {
+type reviewContextKey struct{}
+
+func TestChaosPolicyReviewDuringAdmission(t *testing.T) {
 	for _, outcome := range []string{"commit", "cancel"} {
 		t.Run(outcome, func(t *testing.T) {
-			f := newFixture(t, "tcp", "tcp")
-			peer := f.cfg.Members[1].ID
+			f := newFixture(t, "tcp", "tcp", "tcp", "tcp")
+			denied, healthy := f.cfg.Members[1].ID, f.cfg.Members[2].ID
 			var pause, deny atomic.Bool
 			entered, release := make(chan struct{}), make(chan struct{})
 			f.opts[0].Auth.CheckChain = func(ctx context.Context, c ChainCheck) (time.Time, error) {
-				if pause.CompareAndSwap(true, false) {
+				if ctx.Value(reviewContextKey{}) != nil && pause.CompareAndSwap(true, false) {
 					close(entered)
 					select {
 					case <-ctx.Done():
@@ -137,16 +141,20 @@ func TestRevalidateConcurrentSessionAdmission(t *testing.T) {
 					case <-release:
 					}
 				}
-				if deny.Load() && c.Member == peer {
+				if deny.Load() && c.Member == denied {
 					return time.Time{}, ErrPathPolicy
 				}
 				return time.Time{}, nil
 			}
 			f.start()
 			n := f.nodes[0]
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			require.NoError(t, n.ConnectPeerID(t.Context(), denied))
+			require.NoError(t, n.ConnectPeerID(t.Context(), healthy))
+			keep := n.preferredSession(healthy, false)
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), reviewContextKey{}, true), 5*time.Second)
 			defer cancel()
 			pause.Store(true)
+			deny.Store(true)
 			done := make(chan error, 1)
 			go func() { done <- n.Revalidate(ctx) }()
 			select {
@@ -154,17 +162,42 @@ func TestRevalidateConcurrentSessionAdmission(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			require.NoError(t, n.ConnectPeerID(ctx, peer))
-			deny.Store(true)
+			require.ErrorIs(t, <-startGrantWrite(n, f.nodes[2], io.Discard), ErrPolicyUpdating)
+			_, err := n.ConnectEndpoint(ctx, f.cfg.Members[3].Endpoints[0])
+			require.Error(t, err)
+			churn, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			rng := randv2.New(randv2.NewPCG(7, 23))
+			for step := range 16 {
+				if step == 8 {
+					if outcome == "cancel" {
+						cancel()
+					} else {
+						close(release)
+					}
+				}
+				switch rng.IntN(3) {
+				case 0:
+					_, _ = n.ConnectEndpoint(churn, f.cfg.Members[3].Endpoints[0])
+				case 1:
+					err := <-startGrantWrite(n, f.nodes[2], io.Discard)
+					if err != nil {
+						require.ErrorIs(t, err, ErrPolicyUpdating)
+					}
+				default:
+					n.ControlStatus()
+				}
+			}
+			require.NoError(t, churn.Err())
 			if outcome == "cancel" {
-				cancel()
 				require.ErrorIs(t, <-done, context.Canceled)
 			} else {
-				close(release)
 				require.NoError(t, <-done)
 			}
-			_, active := n.PreferredPath(peer)
+			_, active := n.PreferredPath(denied)
 			require.Equal(t, outcome == "cancel", active)
+			require.Same(t, keep, n.preferredSession(healthy, false))
+			require.NoError(t, <-startGrantWrite(n, f.nodes[2], io.Discard))
 		})
 	}
 }

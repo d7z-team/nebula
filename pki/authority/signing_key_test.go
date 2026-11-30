@@ -69,7 +69,7 @@ func TestChaosUnlockDuringWithdrawal(t *testing.T) {
 	db, err := Open(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	w = workspaceTest{t, db, db.ManagementHandler()}
+	w = workspaceTest{t, db, db.ManagementHandler(testToken, "")}
 	m := w.view().Members[0]
 	path := "members/" + m.Peer
 	w.call("GET", path+"/bundle?cluster=cluster", nil, 200)

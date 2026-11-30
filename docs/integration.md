@@ -43,7 +43,7 @@ Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥�
 
 在签发端导入 `gopkg.d7z.net/waysplice/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，节点的 `pki.service` 填写带前缀的对外地址。
 
-`ws.ManagementHandler()` 提供签发、撤权和解锁操作，只挂载到宿主控制访问的管理入口。两个处理器共享工作目录及本进程中已解锁的签名器。获取 `CertificateHandler()` 时开始名单维护。关闭时先停止 HTTP 服务，等待在途请求结束，再调用 `ws.Close()`。[可运行的 HTTPS 示例](../examples/authority/main.go) · [命令行部署](admin.md#证书服务) · [证书服务协议](mesh.md#证书服务协议)
+`ws.ManagementHandler(token, issuerAddress)` 验证 Bearer 凭据后提供签发、撤权和解锁。用 `crypto/rand` 生成 32 字节令牌，通过私有渠道交付其十六进制文本。第二个参数是节点证书服务的监听地址，未挂载时传空字符串。两个处理器共享工作目录及本进程中已解锁的签名器。获取 `CertificateHandler()` 时开始名单维护。关闭时先停止 HTTP 服务，等待在途请求结束，再调用 `ws.Close()`。[可运行的 HTTPS 示例](../examples/authority/main.go) · [命令行部署](admin.md#证书服务) · [证书服务协议](mesh.md#证书服务协议)
 
 ## 从节点 API 接入
 
@@ -110,6 +110,8 @@ func serve(serviceCtx context.Context, opts waysplice.Options, ep waysplice.Endp
 | 控制物理地址披露 | 创建节点时设置 `Options.Transport.HideEndpoints`；以 `Member.Restricted` 和双向 `Links` 限定直连邻居。 | 本机的签名介绍省略端点，响应会合查询时只回复记录。直连邻居仍可看到实际套接字地址。 |
 | 选择可传播的物理地址 | 用 `Options.Transport.AllowAdvertiseEndpoint` 按来源、地址和观测者筛选候选端点。 | 获准端点随本机签名介绍传播。其他成员可能缓存先前的介绍直到到期。 |
 | 限制主动联系的物理地址 | 用 `Options.Transport.AllowOutboundEndpoint` 筛选 TCP、QUIC 拨号、备用路径探测和 UDP 打洞目的地。 | `ConnectEndpoint` 遇到拒绝返回 `ErrPathPolicy`，自动拨号继续选择候选或获准中继。已有会话由成员路径策略控制。 |
+
+复核期间，新会话登记和新握手授权写入会返回可重试的 `ErrPolicyUpdating`，既有路径继续承载流量。拓扑更新、换证和复核串行执行，宿主应在证书检查回调外发起这三种操作。回调可以查询节点状态，并应响应 context 取消。
 
 `Revalidate` 和 `ApplyTopology` 在提交前遇到上下文取消时返回错误，宿主可重新发起调用。提交后，即使上下文取消，也会等到提交时已登记的握手授权帧写完或写入失败，再返回成功。各节点分别生效，已交给传输层的字节仍可能稍后到达。[握手与撤权边界](mesh.md#证书生命周期与宿主授权)
 
@@ -367,7 +369,7 @@ opts.InboundPolicy = func(peer waysplice.PeerID, src, dst netip.Addr) bool {
 
 `Topology.Network` 默认为固定集群 CA 中的网络名；独立加载拓扑时可显式填写，加载时检查名称一致。
 
-用 `waysplice.NewRouteTable(node.Cluster(), routes)` 构造静态网关选择，传给 `waysplicetun.Open` 或 `waysplicegvisor.NewNetwork`。TUN 在节点启动后调用 `device.Run(ctx)`，取消或关闭设备会唤醒读循环。用户态栈提供 `ListenTCP`、`ListenUDP`、`DialTCP` 和 `DialUDP`，可与宿主的 `net.Listener` 或 `net.PacketConn` 通过 `portmap.ServeTCP`、`portmap.ServeUDP` 双向组合。每个节点同时挂接一个 IP 端口。需要按流选择任播实例时，可向用户态栈的 `Options.ResolveNextHop` 提供应用自己的选择器。返回 `ErrNextHopRequired` 会继续查静态表，未命中时交给自动发现。[TUN](../waysplicetun/tun.go) · [用户态网卡](../waysplicegvisor/network.go) · [转发 API](../portmap/portmap.go)
+用 `waysplice.NewRouteTable(node.Cluster(), routes)` 构造静态网关选择，传给 `waysplicetun.Open` 或 `waysplicegvisor.NewNetwork`。TUN 在节点启动后调用 `device.Run(ctx)`，取消或关闭设备会唤醒读循环。用户态栈提供 `ListenTCP`、`ListenUDP`、`DialTCP` 和 `DialUDP`，可与宿主的 `net.Listener` 或 `net.PacketConn` 通过 `portmap.ServeTCP(ctx, listener, dial, portmap.TCPOptions{})`、`portmap.ServeUDP` 双向组合。每个节点同时挂接一个 IP 端口。需要按流选择任播实例时，可向用户态栈的 `Options.ResolveNextHop` 提供应用自己的选择器。返回 `ErrNextHopRequired` 会继续查静态表，未命中时交给自动发现。[TUN](../waysplicetun/tun.go) · [用户态网卡](../waysplicegvisor/network.go) · [转发 API](../portmap/portmap.go)
 
 已有 `*waysplicegvisor.Network` 时，可将 `DialContext` 直接交给标准库的 HTTP 客户端。地址使用具体的 mesh IP 和端口，IPv6 使用方括号。支持 `tcp`、`udp` 及其 `4`、`6` 地址族形式。传入的 context 约束建连过程，连接建立后的读写超时由调用方设置。[用户态拨号示例](../examples/netstack/main.go)
 

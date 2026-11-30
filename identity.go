@@ -208,37 +208,33 @@ func (n *Node) ReloadCertificates(ctx context.Context, in LocalCertificates) err
 	if err != nil {
 		return err
 	}
-	for {
-		p := n.policy.Load()
-		end, err := n.credentialDeadline(ctx, p, c)
-		if err != nil {
-			return err
-		}
-		if err := n.checkLocalIntroductionBudget(p, c); err != nil {
-			return err
-		}
-		n.mu.Lock()
-		if n.state == closed || n.ctx.Err() != nil {
-			n.mu.Unlock()
-			return ErrNodeClosed
-		}
-		if err := ctx.Err(); err != nil {
-			n.mu.Unlock()
-			return err
-		}
-		if n.policy.Load() != p {
-			n.mu.Unlock()
-			continue
-		}
-		if !time.Now().Before(end) {
-			n.mu.Unlock()
-			return ErrPathPolicy
-		}
-		c.until = end
-		n.cred.Store(c)
-		n.mu.Unlock()
-		return nil
+	ctx, finish, err := n.beginPolicyUpdate(ctx)
+	if err != nil {
+		return err
 	}
+	defer finish()
+	p := n.policy.Load()
+	end, err := n.credentialDeadline(ctx, p, c)
+	if err != nil {
+		return err
+	}
+	if err := n.checkLocalIntroductionBudget(p, c); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.state == closed || n.ctx.Err() != nil {
+		return ErrNodeClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(end) {
+		return ErrPathPolicy
+	}
+	c.until = end
+	n.cred.Store(c)
+	return nil
 }
 
 func (n *Node) memberOf(p *topologyView) bool {

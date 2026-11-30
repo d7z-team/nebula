@@ -6,7 +6,7 @@ release: ${PKG_RELEASE}
 maintainer: d7z-team <2+dragon@noreply.code.d7z.net>
 description: Private IPv4 and IPv6 mesh networking with TLS and QUIC.
 homepage: https://code.d7z.net/d7z-team/waysplice
-license: MIT
+license: MIT AND MPL-2.0
 depends:
   - ca-certificates
 overrides:
@@ -41,6 +41,8 @@ contents:
       mode: 0755
   - src: LICENSE
     dst: /usr/share/licenses/waysplice/LICENSE
+  - src: yamux/LICENSE
+    dst: /usr/share/licenses/waysplice/yamux/LICENSE
   - src: internal/admin/web/dist/licenses.txt
     dst: /usr/share/licenses/waysplice/licenses.txt
   - src: internal/admin/web/dist/monaco-notices.txt

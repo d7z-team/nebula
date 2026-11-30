@@ -1,15 +1,21 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import UnlockIssuer from './components/UnlockIssuer.vue'
-import { unlockPrompt } from './api'
+import { adminToken, unlockPrompt } from './api'
 import { RouterView } from 'vue-router'
-import { NAlert, NButton, NConfigProvider, NDialogProvider, NSpin, zhCN, dateZhCN } from 'naive-ui'
+import { NAlert, NButton, NConfigProvider, NDialogProvider, NInput, zhCN, dateZhCN } from 'naive-ui'
 import { act, busy, error, sync } from './workspace'
 const ready = ref(false)
+const input = ref('')
 async function openWorkspace() {
-  if (await act(sync)) ready.value = true
+  await act(async () => {
+    ready.value = false
+    adminToken.value = input.value.trim()
+    input.value = ''
+    await sync()
+    ready.value = true
+  })
 }
-onMounted(openWorkspace)
 </script>
 <template>
   <n-config-provider
@@ -26,16 +32,41 @@ onMounted(openWorkspace)
   >
     <NDialogProvider>
       <UnlockIssuer v-if="unlockPrompt" :key="unlockPrompt.issuer" :prompt="unlockPrompt" />
-      <main>
-        <template v-if="!ready">
-          <NAlert v-if="error" title="无法打开签发工作目录" type="error">
-            {{ error }}
-            <NButton secondary :loading="busy" @click="openWorkspace">重试</NButton>
-          </NAlert>
-          <NSpin v-else class="selection-state" role="status" aria-label="正在读取工作目录" />
-        </template>
-        <RouterView v-else />
+      <main v-if="!ready || !adminToken" class="login-page">
+        <form class="login-form form card" aria-labelledby="workspace-title" @submit.prevent="openWorkspace">
+          <h1 id="workspace-title">Waysplice 签发工作台</h1>
+          <div class="login-field">
+            <label for="admin-token">管理员令牌</label>
+            <NInput
+              v-model:value="input"
+              type="password"
+              :input-props="{ id: 'admin-token', autocomplete: 'off' }"
+              placeholder="签发工作目录中的 admin.token"
+            />
+          </div>
+          <NAlert v-if="error" type="error">{{ error }}</NAlert>
+          <NButton type="primary" attr-type="submit" :disabled="busy || !input.trim()" :loading="busy">
+            打开工作台
+          </NButton>
+        </form>
       </main>
+      <main v-else><RouterView /></main>
     </NDialogProvider>
   </n-config-provider>
 </template>
+<style scoped>
+.login-page {
+  overflow: auto;
+}
+.login-form {
+  flex: none;
+  width: min(100%, 26rem);
+  margin: auto;
+  padding: clamp(20px, 4vw, 32px);
+  gap: 20px;
+}
+.login-field {
+  display: grid;
+  gap: 6px;
+}
+</style>
