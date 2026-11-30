@@ -47,6 +47,8 @@ type Options struct {
 	Transport TransportOptions
 	Topology  Topology
 	Probe     ProbeOptions
+	// PathPolicy limits direct and relayed paths to certified member addresses.
+	PathPolicy PathPolicy
 	// MaintenanceInterval sets the cadence of neighbor retries and expiry cleanup. Zero selects two seconds.
 	MaintenanceInterval time.Duration
 	// DialTimeout is the base timeout for dialing, handshakes, control exchanges
@@ -182,7 +184,8 @@ type Node struct {
 	introCache             cachedIntroduction
 	transports             map[bool]*udpTransport
 	peers                  map[PeerID]*peerPaths
-	modes                  map[PeerID]PathMode
+	peerPathOverrides      map[PeerID]PathMode
+	pathPolicy             PathPolicy
 	discovered             map[PeerID]learnedIntroduction
 	discoveredOwners       map[netip.Addr]PeerID
 	attempts               map[PeerID]*peerAttempt
@@ -329,6 +332,12 @@ func New(parent context.Context, o Options) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := o.PathPolicy.Validate(cluster, c.identity.Addresses); err != nil {
+		return nil, fmt.Errorf("path_policy: %w", err)
+	}
+	pathPolicy := o.PathPolicy
+	pathPolicy.Peers = maps.Clone(pathPolicy.Peers)
+	o.PathPolicy = PathPolicy{}
 	o.Topology = Topology{}
 	o.Auth.TrustedEndpoints = slices.Clone(o.Auth.TrustedEndpoints)
 	for _, ep := range o.Auth.TrustedEndpoints {
@@ -351,7 +360,8 @@ func New(parent context.Context, o Options) (*Node, error) {
 		done:                   make(chan struct{}),
 		peers:                  make(map[PeerID]*peerPaths),
 		conflicts:              make(map[PeerID]instanceConflict),
-		modes:                  make(map[PeerID]PathMode),
+		peerPathOverrides:      make(map[PeerID]PathMode),
+		pathPolicy:             pathPolicy,
 		attempts:               make(map[PeerID]*peerAttempt),
 		directDials:            make(map[endpointDialKey]*endpointAttempt),
 		deniedUDP:              make(map[netip.AddrPort]deniedEndpoint),

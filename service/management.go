@@ -43,7 +43,7 @@ func (s *Service) report(ctx context.Context, reload bool) (localapi.Report, err
 	}
 }
 
-// Reload rereads credentials and manual revocations and schedules CRL polls.
+// Reload rereads path policy, credentials and manual revocations and schedules CRL polls.
 // Inspect Failed and Restart in the report for per-setting outcomes.
 func (s *Service) Reload(ctx context.Context) (localapi.Report, error) { return s.report(ctx, true) }
 
@@ -102,9 +102,13 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		d.Kind = "anycast"
 	case cluster.ValidPrimary(ip):
 		d.Kind = "primary"
-		if id, ok := node.LookupPeer(ip); ok {
-			peer = id
+		id, configured, effective := node.PeerPathPolicyByIP(ip)
+		peer = id
+		if id != (nebula.PeerID{}) {
 			d.Owner = &id
+		}
+		if id != node.ID() {
+			d.PathPolicy = pathPolicyStatus(id, configured, effective)
 		}
 	case cluster.Contains(ip) || ip.IsUnspecified() || ip.IsLoopback():
 		d.Kind = "reserved"
@@ -117,6 +121,11 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		if id != (nebula.PeerID{}) {
 			peer = id
 			d.Gateway = &id
+			configured, effective := node.PeerPathPolicy(id)
+			d.PathPolicy = pathPolicyStatus(id, configured, effective)
+		} else if rule.Via.IsValid() {
+			id, configured, effective := node.PeerPathPolicyByIP(rule.Via)
+			d.PathPolicy = pathPolicyStatus(id, configured, effective)
 		}
 	}
 	if peer != (nebula.PeerID{}) {
@@ -125,6 +134,14 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		}
 	}
 	return snapshot, nil
+}
+
+func pathPolicyStatus(peer nebula.PeerID, configured, effective nebula.PathMode) *localapi.PathPolicy {
+	status := &localapi.PathPolicy{Configured: configured.String()}
+	if peer != (nebula.PeerID{}) {
+		status.Effective = effective.String()
+	}
+	return status
 }
 
 func (s *Service) serveHTTP(l net.Listener) error {

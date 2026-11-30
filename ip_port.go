@@ -267,7 +267,7 @@ func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte, allowAutomatic bo
 			peers = slices.Clone(peers)
 			now := time.Now()
 			for id, intro := range n.discovered {
-				if _, known := slices.BinarySearchFunc(configured, id, comparePeer); !known && intro.subscribesToGroup(ip.destination, n.modes[id], now) {
+				if _, known := slices.BinarySearchFunc(configured, id, comparePeer); !known && intro.subscribesToGroup(ip.destination, n.peerPathOverrides[id], now) {
 					peers = append(peers, id)
 				}
 			}
@@ -340,7 +340,7 @@ func (p *IPPort) enqueue(via PeerID, ip innerPacket, b []byte, allowAutomatic bo
 // and completed address lookups. The caller holds both port and node locks.
 func (p *IPPort) peerQueueLocked(cfg *topologyView, peer PeerID, ip innerPacket) (*ipQueue, error) {
 	n := p.node
-	if n.modeLocked(peer) == Blocked || !n.ready(cfg) && n.preferredSessionLocked(n.peers[peer], false, &ip) == nil {
+	if n.peerPathModeLocked(peer) == Blocked || !n.ready(cfg) && n.preferredSessionLocked(n.peers[peer], false, &ip) == nil {
 		return nil, ErrPathPolicy
 	}
 	instance, suspended := p.reconcileQueueLocked(peer)

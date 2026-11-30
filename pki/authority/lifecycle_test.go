@@ -46,6 +46,7 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	service := deploycfg.Forward{Protocol: "udp", Listen: netip.AddrPortFrom(vip, 53).String(), Target: dual.Target}
 	conflictingGateway := netip.MustParseAddr("10.13.0.42")
 	settings.Routes.Accept = nebula.ImportedRoutes{{Prefix: allowed, Via: conflictingGateway}}
+	settings.PathPolicy.Peers = map[string]string{"fd13:0::42": "relay-only"}
 	settings.Forwards.MeshToHost = []deploycfg.Forward{dual, primary, service}
 	settings.Forwards.HostToMesh = []deploycfg.Forward{{Protocol: "udp", Listen: "127.0.0.1:1053", Target: service.Listen}}
 	settings.StaticPeers = []string{"udp://192.0.2.8:4242"}
@@ -77,6 +78,9 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	change := decision{target: target{Kind: "grant", ID: m.Peer, Cluster: "cluster"}, Change: &next}
 	require.Contains(t, string(w.call("POST", "decisions", change, 400)), "192.0.2.0/24")
 	next.IPv4 = netip.MustParseAddr("10.13.0.41")
+	next.IPv6 = netip.MustParseAddr("fd13::42")
+	require.Contains(t, string(w.call("POST", "decisions", change, 400)), "connection rule for fd13::42")
+	next.IPv6 = m.Memberships[0].Addresses.IPv6
 	preview := w.decision(change, 200)
 	require.Equal(t, []netip.Prefix{enabled}, preview.RemovedRoutes)
 	require.Equal(t, []deploycfg.Forward{primary, service}, preview.RemovedForwards)

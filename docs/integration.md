@@ -27,7 +27,7 @@ for _, f := range status.Forwards {
 return svc.Wait()
 ```
 
-`Wait` 等待后台任务和设备释放，返回父 context 的取消原因或运行故障。宿主主动调用 `Close` 会等待相同的清理过程，同一实例可重复关闭。宿主通过 `Reload` 重读文件，查看结果的 `Applied`、`Failed`、`Restart` 以及正在拉取的名单。Unix 命令将 SIGHUP 转交给这个方法。
+`Wait` 等待后台任务和设备释放，返回父 context 的取消原因或运行故障。宿主主动调用 `Close` 会等待相同的清理过程，同一实例可重复关闭。`Reload` 应用路径策略、本机凭据和手动吊销名单的更新，并报告需要重启的设置。Unix 命令将 SIGHUP 转交给这个方法。[重载范围](serve.md#在线重载)
 
 嵌入应用通过 `service.Options.StateDir` 指定每个部署的状态目录。显式的 `revocation.cache_dir` 优先，其次为 `StateDir/crl`，两者都省略时使用配置文件旁的 `state/crl`。相对路径以部署文件所在目录为准。
 
@@ -105,7 +105,7 @@ func serve(serviceCtx context.Context, opts nebula.Options, ep nebula.Endpoint) 
 | 为同一成员换证 | `ReloadCertificates(ctx, set)` 校验并替换整组本机凭据。 | 新握手和签名使用新凭据。已建立的会话仍按其实际握手证书授权，每条路径的 `PathStatus.LocalNodeSerial` 和 `LocalGrantSerial` 可用于核对。 |
 | 撤回对证书或公钥的信任 | 更新 `Options.Auth.CheckChain` 读取的宿主策略，再调用 `Revalidate(ctx)`。 | 本机复查凭据、会话和实例冲突，清空发现缓存，关闭失权路径。可用 `ControlStatus()` 和 `Paths()` 核对结果。[按公钥撤权示例](#热加载与宿主授权) |
 | 调整网关、VIP、邻接或中继权限 | 用 `ApplyTopology(ctx, view)` 安装完整的本地视图。 | 失去授权的路径、电路和排队包会被清理。移除一个远端的成员条目会收回其静态授权，有效集群凭据仍可在路径允许时使用该成员自己的主地址。 |
-| 限制本机到一个成员的路径 | 用 `SetPeerPathPolicy(peerID, RelayOnly)` 限定中继路径，或用 `Blocked` 封锁该成员。 | 本机关闭与新模式冲突的路径。`Blocked` 还会让本机拒收该成员的签名介绍，并在地址查询结果中排除该成员。 |
+| 限制本机到成员的路径 | 用 `ApplyPathPolicy` 设置主地址规则，或用 `SetPeerPathPolicy` 按公钥身份附加限制。 | 本机关闭与新策略冲突的路径。[路径策略](#选择直连或中继) |
 | 限制哪些网关可代表某个源网段 | 网关的集群授权和本机拓扑共同限定地址收发范围。在 `Options.InboundPolicy` 按认证成员与包地址进一步筛选。 | 策略在合规入站 IP 包交付前逐包执行，适用于已有会话。[下一跳与回程](addressing.md#下一跳与回程) |
 | 控制物理地址披露 | 创建节点时设置 `Options.Transport.HideEndpoints`；以 `Member.Restricted` 和双向 `Links` 限定直连邻居。 | 本机的签名介绍省略端点，响应会合查询时只回复记录。直连邻居仍可看到实际套接字地址。 |
 | 选择可传播的物理地址 | 用 `Options.Transport.AllowAdvertiseEndpoint` 按来源、地址和观测者筛选候选端点。 | 获准端点随本机签名介绍传播。其他成员可能缓存先前的介绍直到到期。 |
@@ -241,15 +241,20 @@ for _, m := range matches {
 
 ## 选择直连或中继
 
-`SetPeerPathPolicy(peerID, mode)` 绑定节点公钥指纹，可在建链和发现前预设。只有一个主地址时，可先用 `LookupPeer(ip)` 确认当前归属。调用 `configured, effective := node.PeerPathPolicy(peerID)` 可读取配置值和叠加拓扑限制后的有效模式。`Auto` 清除本机覆盖并允许在合规路径间选路，`DirectOnly` 只许直连，`RelayOnly` 只许经中继，`Blocked` 封锁到该成员的路径。两端任一成员启用 `Restricted` 后，只有列在双向 `Links` 的邻居才能直连。电路每个中间成员还须启用 `Transit`。
+`Options.PathPolicy` 在启动前配置默认连接方式和集群主地址例外。`ApplyPathPolicy` 支持运行中替换整组规则。任一主地址的规则适用于已验证的整个双栈成员。两条地址规则并存时取允许方式的交集。
+
+`SetPeerPathPolicy(peerID, mode)` 以公钥身份附加限制，也可在发现前预设。`Auto` 清除附加限制，`DirectOnly` 只许直连，`RelayOnly` 只许中继，`Blocked` 同时阻止建链和接收该成员的签名介绍。用 `PeerPathPolicy` 或 `PeerPathPolicyByIP` 查询配置和叠加拓扑后的生效模式。[邻接与中继许可](mesh.md#发现选路与中继)
 
 ```go
-if err := node.SetPeerPathPolicy(peerID, nebula.RelayOnly); err != nil {
+if err := node.ApplyPathPolicy(nebula.PathPolicy{
+    Peers: map[netip.Addr]nebula.PathMode{peerIP: nebula.RelayOnly},
+}); err != nil {
     return err
 }
-if err := node.ConnectPeerID(ctx, peerID); err != nil {
+if err := node.ConnectPeer(ctx, peerIP); err != nil {
     return err
 }
+peerID, _, _ := node.PeerPathPolicyByIP(peerIP)
 if path, ok := node.PreferredPath(peerID); ok {
     next := path.Peer
     if len(path.Circuit) > 0 {
@@ -303,7 +308,7 @@ opts.RelayWeights = map[nebula.PeerID]uint16{backboneID: 8}
 
 1. 在 H 调用 `New` 前设置 `Options.Transport.HideEndpoints = true`。分发给其他节点的拓扑保留 H 的双栈主地址和邻接，留空 H 的 `Member.Endpoints`。按主地址或获授权的下游地址查询 H，仍会返回 H 的签名身份、匹配前缀和有效期。
 2. 各跳宿主在自己的拓扑中批准电路的双向 `Links`，并为 R1、H、R2 设置 `Transit`。将 H 标为 `Restricted`，它的 `Links` 只列 R1、R2。在 H 的本地视图填入这两个邻居的可达物理端点。接收入站的邻居也必须允许 H 的连接。如果邻居本身受限，需要在它的私有视图批准 H 的物理来源。
-3. H 启动后会维护这两个邻居，也可调用 `ConnectPeerID` 等待邻接就绪。其他成员可以复用 H 主动建立的双向会话。期望 A 到 B 始终使用中继时，在 A、B 对彼此设置 `RelayOnly`。撤回 H 的 `Transit` 会拆除经 H 的电路，获准以 H 为终点的连接仍可建立。
+3. H 启动后会维护这两个邻居，也可调用 `ConnectPeerID` 等待邻接就绪。其他成员可以复用 H 主动建立的双向会话。期望 A 到 B 始终使用中继时，在 A、B 对彼此的集群主地址设置 `RelayOnly`。撤回 H 的 `Transit` 会拆除经 H 的电路，获准以 H 为终点的连接仍可建立。
 
 H 收到会合请求时只回复签名介绍。H 主动拨号、打洞和探测备线时，`Restricted` 与双向 `Links` 将直连范围限定到获准邻居。直接邻居能从套接字看到 H 的物理地址，此前已分发的签名记录也可能缓存至到期。[三节点示例](../examples/relay/main.go) · [五节点故障重放](testing.md#重放故障)
 

@@ -21,8 +21,8 @@ func format(s localapi.Snapshot) string {
 	if !s.Node.AuthorizedUntil.IsZero() {
 		authorizedUntil = s.Node.AuthorizedUntil.UTC().Format(time.RFC3339)
 	}
-	fmt.Fprintf(&b, "Peer: %s\nIPv4: %s  IPv6: %s\nCredentials ready: %t  Authorized until: %s\nDirect neighbors: %d  Direct paths: %d  Relay paths: %d\nTransit circuits: %d  Draining: %t\n",
-		s.Node.Peer, s.Addresses.IPv4, s.Addresses.IPv6, s.Node.Ready, authorizedUntil, s.DirectNeighbors, s.DirectPaths, s.RelayPaths, s.Relay.TransitCircuits, s.Relay.Draining)
+	fmt.Fprintf(&b, "Peer: %s\nIPv4: %s  IPv6: %s\nCredentials ready: %t  Authorized until: %s\nDirect neighbors: %d  Direct paths: %d  Relay paths: %d\nTransit enabled: %t  Transit circuits: %d  Draining: %t\n",
+		s.Node.Peer, s.Addresses.IPv4, s.Addresses.IPv6, s.Node.Ready, authorizedUntil, s.DirectNeighbors, s.DirectPaths, s.RelayPaths, s.Relay.Enabled, s.Relay.TransitCircuits, s.Relay.Draining)
 	fmt.Fprintf(&b, "Node serial: %s  Grant serial: %s\nManual revocations: %d peers, %d certificates\n", s.Node.NodeSerial, s.Node.GrantSerial, s.DeniedPeers, s.DeniedCertificates)
 	fmt.Fprintf(&b, "Node expires: %s  Grant expires: %s\n", s.Node.NodeExpires.UTC().Format(time.RFC3339), s.Node.GrantExpires.UTC().Format(time.RFC3339))
 	for _, r := range s.Renewals {
@@ -66,6 +66,13 @@ func format(s localapi.Snapshot) string {
 		if d.Owner != nil {
 			fmt.Fprintf(&b, "Owner: %s\n", d.Owner)
 		}
+		if p := d.PathPolicy; p != nil {
+			fmt.Fprintf(&b, "Path policy: %s", p.Configured)
+			if p.Effective != "" && p.Effective != p.Configured {
+				fmt.Fprintf(&b, " (effective: %s)", p.Effective)
+			}
+			b.WriteByte('\n')
+		}
 		switch {
 		case d.Path != nil:
 			fmt.Fprintf(&b, "Preferred path: %s", d.Path.Transport)
@@ -79,6 +86,8 @@ func format(s localapi.Snapshot) string {
 			b.WriteString("Delivery: local\n")
 		case d.Owner != nil || d.Gateway != nil:
 			b.WriteString("Preferred path: no established path\n")
+		case d.Kind == "primary":
+			b.WriteString("Preferred path: peer not discovered\n")
 		case d.Kind == "downstream":
 			b.WriteString("Discovered gateway: none\n")
 		}

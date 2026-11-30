@@ -500,7 +500,7 @@ func TestChaosRelayOnlyWhileShaping(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "tcp", direct.Transport)
 	out, results, received := queueShapedPackets(t, a, b, b.Addresses().IPv4, "in flight", "second", "third")
-	require.NoError(t, a.SetPeerPathPolicy(b.id, RelayOnly))
+	require.NoError(t, a.ApplyPathPolicy(PathPolicy{Peers: map[netip.Addr]PathMode{b.Addresses().IPv6: RelayOnly}}))
 	select {
 	case r := <-results:
 		require.ErrorIs(t, r.Err, ErrPathPolicy)

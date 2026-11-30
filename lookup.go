@@ -264,7 +264,7 @@ func (n *Node) cachedAnswers(q query, peers map[PeerID]bool) []lookupAnswer {
 	now := time.Now()
 	var answers []lookupAnswer
 	add := func(id PeerID, intro learnedIntroduction) {
-		if len(intro.record) == 0 || !intro.active(n.modes[id], now) {
+		if len(intro.record) == 0 || !intro.active(n.peerPathOverrides[id], now) {
 			return
 		}
 		if prefix := intro.match(q, id, reserved); prefix.IsValid() {

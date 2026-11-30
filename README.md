@@ -77,7 +77,7 @@ func Receive(ctx context.Context, opts nebula.Options, peer netip.Addr) error {
 
 To send packets as well, keep the port returned by `OpenIPPort` and call `port.WriteIP(nebula.PeerID{}, packet)`. For an unknown primary address, the node queues the first packet while it queries authenticated neighbors. [Two-node send and receive example](examples/quickstart/main.go)
 
-For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula-tls serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply credential updates, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `nebula-tls status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
+For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula-tls serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply changes to path policy, credentials, and manual revocations, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `nebula-tls status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
 
 ## Examples
 

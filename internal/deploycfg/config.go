@@ -55,6 +55,7 @@ type Deployment struct {
 	Management          bool         `yaml:"management,omitempty"`
 	StaticPeers         []string     `yaml:"static_peers,omitempty"`
 	Relay               bool         `yaml:"relay,omitempty"`
+	PathPolicy          PathPolicy   `yaml:"path_policy,omitempty"`
 	AnycastIPs          []netip.Addr `yaml:"anycast_ips,omitempty"`
 	Broadcast           bool         `yaml:"broadcast,omitempty"`
 	Multicast           struct {
@@ -88,8 +89,59 @@ func (c Deployment) Validate(cluster pki.Cluster, id pki.Identity) error {
 	if err := topology.Validate(cluster, id.ID); err != nil {
 		return err
 	}
+	policy, err := c.PathPolicy.Parse()
+	if err != nil {
+		return fmt.Errorf("path_policy: %w", err)
+	}
+	if err := policy.Validate(cluster, id.Addresses); err != nil {
+		return fmt.Errorf("path_policy: %w", err)
+	}
 	_, err = c.Bindings(id)
 	return err
+}
+
+// PathPolicy is the YAML and management representation of a node's path policy.
+type PathPolicy struct {
+	Default string            `yaml:",omitempty"`
+	Peers   map[string]string `yaml:",omitempty"`
+}
+
+// Parse converts the configured modes and addresses to their canonical forms.
+func (p PathPolicy) Parse() (nebula.PathPolicy, error) {
+	var policy nebula.PathPolicy
+	switch p.Default {
+	case "", nebula.Auto.String():
+	case nebula.DirectOnly.String():
+		policy.Default = nebula.DirectOnly
+	default:
+		return policy, errors.New("default must be auto or direct-only")
+	}
+	if len(p.Peers) == 0 {
+		return policy, nil
+	}
+	policy.Peers = make(map[netip.Addr]nebula.PathMode, len(p.Peers))
+	for raw, value := range p.Peers {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			return policy, fmt.Errorf("peers: invalid address %q", raw)
+		}
+		if _, exists := policy.Peers[ip]; exists {
+			return policy, fmt.Errorf("peers: duplicate address %s", ip)
+		}
+		var mode nebula.PathMode
+		switch value {
+		case nebula.Auto.String():
+			mode = nebula.Auto
+		case nebula.DirectOnly.String():
+			mode = nebula.DirectOnly
+		case nebula.RelayOnly.String():
+			mode = nebula.RelayOnly
+		default:
+			return policy, fmt.Errorf("peers: %s must use auto, direct-only or relay-only", ip)
+		}
+		policy.Peers[ip] = mode
+	}
+	return policy, nil
 }
 
 func (c Deployment) Topology(id pki.Identity) (nebula.Topology, error) {

@@ -108,7 +108,7 @@ func (n *Node) transmitIP(ctx context.Context, peer PeerID, q *ipQueue) (*sessio
 func (n *Node) outboundSession(peer PeerID, q *ipQueue, submitting bool) (*session, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.modeLocked(peer) == Blocked {
+	if n.peerPathModeLocked(peer) == Blocked {
 		return nil, ErrPathPolicy
 	}
 	paths := n.peers[peer]
@@ -151,7 +151,7 @@ func (s *session) checkIPSubmission(ctx context.Context, packet *outboundPacket)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.usableLocked(s) {
-		if len(s.path) == 0 && !n.modeLocked(s.peer).allowsDirect() || len(s.path) > 0 && !n.circuitAllowedLocked(s.path) {
+		if !s.transportAllowedLocked() || len(s.path) > 0 && !n.circuitAllowedLocked(s.path) {
 			return ErrPathPolicy
 		}
 		if !packet.authorizedBy(n, n.id, s.peer) {
@@ -224,7 +224,7 @@ func (p *IPPort) revalidateQueues(expiredPeers map[PeerID]bool) {
 		if p.queues[peer] == nil {
 			continue
 		}
-		if n.modeLocked(peer) == Blocked || expiredPeers[peer] && n.peers[peer] == nil {
+		if n.peerPathModeLocked(peer) == Blocked || expiredPeers[peer] && n.peers[peer] == nil {
 			p.stats.RejectedOutbound += uint64(p.discardQueueLocked(peer, ErrPathPolicy))
 			p.stats.LastDrop = ErrPathPolicy.Error()
 			continue

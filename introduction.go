@@ -277,7 +277,7 @@ func (n *Node) learnIntroduction(ctx context.Context, record signedIntroduction,
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.policy.Load() != p || n.modes[peer] == Blocked {
+	if n.policy.Load() != p || n.peerPathOverrides[peer] == Blocked {
 		return peer, false
 	}
 	bound, _ := n.deliveryInstanceLocked(peer)

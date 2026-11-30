@@ -289,6 +289,15 @@ func prepareGrantChange(tx *bolt.Tx, w *withdrawal, m memberRecord, history []le
 			return fmt.Errorf("update the gateway for %s before assigning %s to this node", route.Prefix, route.Via)
 		}
 	}
+	policy, err := m.Config.PathPolicy.Parse()
+	if err != nil {
+		return fmt.Errorf("path_policy: %w", err)
+	}
+	for _, ip := range []netip.Addr{in.IPv4, in.IPv6} {
+		if _, ok := policy.Peers[ip]; ok {
+			return fmt.Errorf("remove the connection rule for %s before assigning it to this node", ip)
+		}
+	}
 	// Preview the approved scope without consuming a serial or requesting an external signature.
 	scope := pki.Scope{RoutedPrefixes: in.Routes, AnycastIPs: in.VIPs}
 	for _, p := range m.Config.Routes.Advertise {

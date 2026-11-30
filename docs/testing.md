@@ -21,11 +21,11 @@ go test -race ./pki/authority ./internal/admin ./service/... ./cmd/nebula-tls
 | 场景 | 验收行为 |
 | --- | --- |
 | 服务启动与重载 | 对冷启动和缓存重启统计 CRL 请求，检查分发站断网时的就绪状态。延迟补充站点的 HTTPS 响应期间连续重载，核对在途请求合并与会话撤权。凭据文件不完整时，手动吊销仍能独立生效。[订阅](../service/revocation_test.go) · [重载](../service/reload_test.go) |
-| 证书签发与撤权 | 核对同一身份在不同集群的授权、地址和部署分别生效。确认范围变化时要求重新预览，重复确认返回原回执。外部名单齐备后才完成交接，归档保留当时的有效入口。[工作目录](../pki/authority/admin_test.go) · [多集群](../pki/authority/clusters_test.go) · [生命周期](../pki/authority/lifecycle_test.go) |
+| 证书签发与撤权 | 核对多集群授权、换址时的部署规则冲突和重复确认回执。外部名单齐备后完成交接，归档保留当时的有效入口。[工作目录](../pki/authority/admin_test.go) · [多集群](../pki/authority/clusters_test.go) · [生命周期](../pki/authority/lifecycle_test.go) |
 | 在线续约 | 从外部签发的身份启动。HTTPS 反代丢失已签身份响应时，客户端继续更新授权，并重试取回同一身份。重启核对两张叶的期限，并确认跨越续签的撤权预览覆盖新旧序列号。[端到端用例](../pki/authority/renewal_test.go) |
 | CA 私钥解锁 | 核对 OpenSSL 双向读写。签名器锁定时，管理 API 返回 423 和待解锁的签发者。解锁后重试原请求，核对失败事务已回滚，并验证并发确认只更新一次 CRL。[密钥与事务测试](../pki/authority/signing_key_test.go) |
 | 本机管理 | 核对 Unix 套接字权限和异常退出后的恢复。双进程测试查询节点状态，部署验收通过同一管理接口验证热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/nebula-tls/main_test.go) · [部署验收](../pki/authority/admin_test.go) |
-| 浏览器 | 验证签发、续签、退出和重新入群，以及窄屏下从失效授权链接返回证书树。核对证书服务地址、双栈转发、任播和继承入口，比较导出 ZIP 与首次签发响应的 SHA-256。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
+| 浏览器 | 验证签发、续签、退出和重新入群。覆盖窄屏下的路径规则编辑、部署包导出和证书树导航。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
 ### 前端开发与构建
 
@@ -77,18 +77,18 @@ sudo bash e2e/linux/tun.sh /tmp/nebula-tls
 | 有端点但连不上 | 用 `TestTCPFallbackOnInitialDial` 检查 UDP 黑洞后的 TCP 回退，用 `TestOutboundEndpointPolicyWithRelay` 核对出站策略和中继路径。[传输回退](../mesh_test.go) · [端点拨号](../dial_test.go) |
 | 已建连接在 UDP 中断或恢复时断流 | `TestHealthSwitchesTransportAndRecovers` 在同一条业务 TCP 连接上核对三次回执，覆盖 UDP 直连、双向 UDP 中断后的 TCP 回退，以及 UDP 恢复且延迟更低时的回切。[传输切换](../e2e/chaos_test.go) |
 | 共享端口集中接入时拒连或丢包 | `TestSharedListenersInboundHandshakes` 检查 TCP 与 QUIC 共用名额时的拒绝计数和后续重连。`TestUDPBranchCloseWithBacklog` 检查分支满时的报文保留顺序、关闭时释放积压，以及另一分支的收发。[节点接入](../portshare_test.go) · [分支收发](../portshare/raw_test.go) |
-| 动态中继撤回和恢复 | `TestChaosAutomaticRelayWithdrawal` 在隐藏端点的两跳中继上切换中继许可，验证业务电路关闭和恢复。 |
+| 动态中继撤回和恢复 | `TestChaosAutomaticRelayWithdrawal` 在经过两个中继节点的电路中撤回及恢复一个节点的转发许可。[自动中继测试](../automatic_test.go) |
 | 大量邻居探活滞后或 TCP 路径翻倍 | `TestMaintenanceProbesWholeHub` 验证四个探活名额在同一轮持续处理邻居。`TestInboundTCPCanaryAndExplicitDial` 核对唯一 TCP 候选的后台探测和显式拨号。[邻接测试](../interconnect_test.go) |
 | 调长探活间隔后发现记录过期、断线或误摘路径 | `TestSlowProbeRenewsIntroductionAndReconnects` 检查签名介绍提前续期和常驻邻居重连。`TestProbeFailureThresholdAfterRecovery` 在 QUIC 上先恢复短暂丢包，再验证连续失败达到阈值时摘除路径。[探活测试](../interconnect_test.go) |
 | 换址或切换地址族后断流 | `TestNATPaths` 和 `TestGatewayLayouts` 覆盖不同的映射、过滤及多层 NAT。`TestChaosMobileHandover` 和 `TestDualUnderlayFamilyFailover` 在既有业务连接上检查回执。[NAT](../e2e/nat_test.go) · [移动换址](../e2e/chaos_test.go) · [双栈切换](../e2e/mesh_test.go) |
-| 整形期间切路或建邻失败 | `TestChaosRelayOnlyWhileShaping` 检查在途包和后续包的路径；`TestColdCircuitAcrossSlowHops` 在延迟中继上交付首包。[发送队列](../addressing_test.go) · [中继与邻接](../interconnect_test.go) |
+| 路径策略与切路 | `TestPrimaryPathPolicy` 核对首次握手与双栈发现。`TestChaosRelayOnlyWhileShaping` 在报文等待带宽时切换策略并检查交付。`TestColdCircuitAcrossSlowHops` 在延迟中继上交付首包。[首次建链](../automatic_test.go) · [发送队列](../addressing_test.go) · [中继建链](../interconnect_test.go) · [重载](../service/reload_test.go) |
 | 多个站点通告同一网段 | `TestChaosPinnedGatewayWithdrawal` 通过实际 IP 交付验证网关离线、不同入站来源、撤回及恢复时的固定出站选择。[自动选路测试](../automatic_test.go) |
 | 撤回中继路径或关闭流时阻塞 | `TestCircuitWithdrawalWhileOpening` 在下游握手停顿时撤回路径，核对拨号返回、名额释放和邻接复用。`TestQUICStreamCloseDuringWrite` 检查关闭流能唤醒阻塞写入，同一连接的其他流仍可读到完整响应和 EOF。[电路生命周期](../circuit_capacity_test.go) · [QUIC 流关闭](../wire_test.go) |
 | 查询缺少端点或网关前缀 | `TestAdvertRetainsUsableNATMapping` 检查 NAT 观测的筛选。`TestGatewayIntroductionBudget` 检查签名介绍接近大小上限时能否保留固定端点和已授权前缀。`TestRefreshIPWithCachedDefault` 比较本轮应答和有效缓存。`TestColdPrimaryDiscovery` 验证另一个邻居用完查询额度后仍能完成首次按 IP 连接。[地址发现](../lookup_test.go) |
 | TLS 密钥交换组不符或无法建链 | `TestTLSAdmissionAndPeerIdentity` 检查无共同组时的握手拒绝，`TestMixedTLSCredentials` 核对 TCP 和 QUIC 两端的协商结果，`TestChaosRelayPartition` 在中继分区恢复前后核对端到端组。[握手准入](../policy_integration_test.go) · [直连](../e2e/mesh_test.go) · [中继恢复](../e2e/chaos_test.go) |
 | 握手、换证或撤权异常 | `TestGrantDisclosure` 检查 TCP 和 QUIC 的授权交换。`TestGrantWriteRechecksPolicy` 和 `TestRevalidateDuringGrantWrite` 分别覆盖校验中和写入中提交新策略。`TestNodeAndGrantProof` 验证同钥续证，`TestRenewalRecoveryStatus` 核对暂时失败、需人工处理、安装冲突，以及手动换证后迟到响应的处理。[握手](../authentication_test.go) · [证书](../pki/boundaries_test.go) · [续约恢复](../service/renewal_test.go) |
 | 撤权后仍有业务或查询应答 | `TestMemberWithdrawalIsolation` 在三个节点间核对业务回执、双向重连及重启后的入口认证。`TestLookupReplyAfterRequesterWithdrawal` 检查下游晚到的有效介绍在转发处停止。`TestRevalidateConcurrentSessionAdmission` 核对复查期间新建会话在策略提交或取消后的状态。[端到端隔离](../e2e/chaos_test.go) · [查询](../lookup_test.go) · [会话复查](../policy_integration_test.go) |
-| 主地址重复或同一密钥出现多个实例 | `TestInspectAddressClaims` 核对竞争声明。`TestInstanceConflictWhileProbesBusy` 和 `TestInstanceConflictRecovery` 分别覆盖满载时的冲突复核和选定实例后的交付。`TestRelayTCPWithDuplicateInstance` 检查既有 TCP 连接。[实例诊断](../instance_test.go) · [中继长连接](../e2e/addressing_test.go) |
+| 主地址重复或同一密钥出现多个实例 | `TestInspectAddressClaims` 核对竞争声明。`TestInstanceConflictRecovery` 检查选定实例后的交付，`TestConcurrentInstanceAdmission` 核对冲突期间保留的地址归属及路径策略。`TestRelayTCPWithDuplicateInstance` 检查既有 TCP 连接。[实例诊断](../instance_test.go) · [中继长连接](../e2e/addressing_test.go) |
 | VIP 或下游地址交付失败 | 任播示例验证排空期间的新旧连接，网关测试核对双栈回包、IPv4 TTL 和 IPv6 Hop Limit。[任播](../examples/anycast/main.go) · [网关](../e2e/forwarding_test.go) · [gVisor 构建](integration.md#gvisor-的-ipv4-网关构建) |
 | 协议互通异常 | 查看帧的预期字节与共享端口的 mesh、网站分流测试。[线协议](../wire_test.go) · [端口复用](../portshare_test.go) |
 

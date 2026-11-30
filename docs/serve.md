@@ -23,7 +23,7 @@ Linux 上在 `node.yml` 写入 `management: true` 并启动服务，以服务用
 
 ```sh
 nebula-tls status
-nebula-tls status --ip 172.30.0.8
+nebula-tls status --ip 10.13.0.8
 nebula-tls status --ip fd13::2 --json
 ```
 
@@ -31,13 +31,15 @@ nebula-tls status --ip fd13::2 --json
 
 `Credentials ready` 显示本机凭据在当前策略下是否可用。`Authorized until` 还受 CA 和吊销清单期限约束，叶证书实际到期时间分别见 `Node expires` 和 `Grant expires`。启用在线续约时，`Renewal` 行给出各自的在途状态、下次尝试时间及最近的错误。已就绪的节点可以有零个直连邻居。
 
-查询下游 IP 时，`Route` 显示命中的本机前缀，以及 `auto` 或配置的网关主地址。即使网关离线，仍能核对这条规则。`Discovered gateway` 显示当前候选网关的公钥指纹，`Preferred path` 显示到它的首选已建路径。已发现网关但尚未建链时显示 `no established path`。查询读取本地记录。自动选路下，各业务流可使用不同网关。
+`Transit enabled` 表示本机是否启用了中继转发。当前占用见 `Transit circuits`。查成员主地址时，`Path policy` 显示配置策略，已知归属且生效模式不同时也显示生效模式。`Preferred path` 显示首选已建路径，`udp` 和 `tcp` 表示直连，`relay` 后列出中继跃点。尚未识别成员时显示 `peer not discovered`，已知成员但未建链时显示 `no established path`。
+
+查下游 IP 时，`Route` 显示命中的本机前缀和网关设置，路径信息对应 `Discovered gateway`。指定网关离线时仍可查看它的配置策略。查任播地址时，`Observation` 列出本机已知的成员通告等记录。自动选网关和任播实例时，各业务流可使用不同成员。状态查询读取本机记录。
 
 ### Unix HTTP API
 
 | 方法和路径 | 含义 |
 | --- | --- |
-| `GET /status` | 节点状态、双栈地址、邻居与路径数、中继状态、实际转发监听及目标、已加载身份和授权的序列号与到期时间、各角色的 `renewals` 状态、手动吊销数量及各 CRL 的更新情况。可加 `?ip=172.30.0.8` 查询目的地址。 |
+| `GET /status` | 节点状态、路径计数、实际转发端口、凭据、续约与吊销状态。加 `?ip=10.13.0.8` 查看目的地址诊断。已知对端时 `path_policy` 含 `effective`，有首选已建路径时返回 `preferred_path`。 |
 | `GET /paths` | 各条已建路径的传输、跃点、测量值和授权状态。 |
 | `POST /reload` | 与 SIGHUP 共用重载流程。JSON 结果列出已应用、未变、失败和需要重启的字段。单项失败也会返回已完成的其他操作。远程 CRL 拉取异步完成。 |
 | `PUT /relay/drain` | 请求体 `{"enabled":true}` 排空中继，已有电路可继续使用。`false` 恢复新电路准入，重启后恢复默认值。 |
@@ -87,6 +89,8 @@ sudo rc-service nebula-tls reload
 ## 自动发现与中继
 
 A 和 B 可以各自只连接 H。访问一个未知的成员主地址会触发有界的邻居查询，节点验证签名介绍并尝试建链。若 A、B 无法直连，在 H 的配置中设置 `relay: true`。需要更多跃点时，每个中间节点都需允许中继并拥有实际的认证邻接。隐藏端点的成员也可通过这种方式接收连接或提供中继。
+
+如果 A 和 B 之间应当始终经中继，在两端的 `path_policy.peers` 里对彼此设为 `relay-only`，并保留各自到 H 的直连。同一个成员如果还是本机的静态入口，禁止直连也会切断经该邻居访问其他成员的路径。[路径策略配置](serve-config.md#路径策略)
 
 服务节点用 `anycast_ips` 启用证书授权的 VIP；多个节点可提供同一个地址。普通客户端按需发现实例，活跃流沿用有效绑定。下游路由采用自动选择时，回包优先沿用仍符合导入规则的入站网关。规则指定 `via` 时，回包也走指定网关。端口映射可在本机已启用的 VIP 上监听。IPv4 广播和 IP 组播由各节点选择启用，覆盖本地有效的发现视图。组投递受队列容量限制。
 
@@ -205,12 +209,12 @@ ip -6 route get 2001:db8:99::2
 
 ## 在线重载
 
-在 Unix 上向运行中的 `nebula-tls serve` 进程发送 `kill -HUP PID`。进程先更新手动吊销名单，复查受影响的会话，再从启动时的路径读取节点证书、私钥和集群授权。可以同时提交这些更新。每组独立生效，文件无效时保留该组上一次有效内容。换证沿用同一节点公钥和双栈主地址。符合策略的在用会话继续使用原握手凭据。
+在 Unix 上向运行中的 `nebula-tls serve` 进程发送 `kill -HUP PID`。进程重读路径策略、手动吊销名单，以及启动时路径中的节点证书、私钥和集群授权。每组独立生效，校验失败时保留该组上一次有效内容。应用路径变更时关闭不再允许的会话，后续流量按新策略建链。换证沿用同一节点公钥和双栈主地址。符合策略的在用会话继续使用原握手凭据。
 
 每次处理信号会输出一行本地结果。下面这条日志中，凭据已经生效，监听地址会在重启后更新。
 
 ```text
-reload applied=["credentials"] unchanged=["revocation.manual"] failed=[] restart_required=["transport.listen"] ready=true crl_started=0 crl_inflight=0
+reload applied=["credentials"] unchanged=["path_policy" "revocation.manual"] failed=[] restart_required=["transport.listen"] ready=true crl_started=0 crl_inflight=0
 ```
 
 `failed` 列出读取或校验失败的项目和原因。修正对应文件后可再次发送信号。`ready` 表示本机在当前策略下能否使用自己的身份。配置了远程 CRL 时，`crl_started` 是本次发起的请求数，`crl_inflight` 是复用的在途请求数。随后每个来源分别记录更新、未变或失败的结果。其他系统可通过重启服务应用文件变更。[配置生效范围](serve-config.md#节点配置)

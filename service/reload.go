@@ -76,7 +76,7 @@ func (c *config) restartFields(next *settings) []string {
 	return fields
 }
 
-// reload applies independent inputs at their startup paths. The monitor owns
+// reload applies independent settings. The monitor owns
 // the snapshots and serializes local changes with remote CRL installation.
 func (c *config) reload(ctx context.Context, node *nebula.Node, r *revocations) localapi.Report {
 	var report localapi.Report
@@ -105,6 +105,16 @@ func (c *config) reload(ctx context.Context, node *nebula.Node, r *revocations) 
 		} else if !sameSet(c.opts.Auth.TrustedEndpoints, endpoints) {
 			report.Restart = append(report.Restart, "static_peers")
 		}
+		policy, err := next.PathPolicy.Parse()
+		active := &c.opts.PathPolicy
+		changed := err == nil && (active.Default != policy.Default || !maps.Equal(active.Peers, policy.Peers))
+		if changed {
+			err = node.ApplyPathPolicy(policy)
+			if err == nil {
+				*active = policy
+			}
+		}
+		record("path_policy", changed, err)
 		before := r.manual
 		err = r.loadManual(next)
 		record("revocation.manual", !maps.Equal(before.peers, r.manual.peers) || !maps.Equal(before.certificates, r.manual.certificates), err)

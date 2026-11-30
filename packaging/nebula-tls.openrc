@@ -8,7 +8,7 @@ supervisor=supervise-daemon
 respawn_delay=3
 umask=0077
 extra_started_commands="reload"
-description_reload="Reload credentials and revocation policy"
+description_reload="Reload path policy, credentials and manual revocations"
 
 export STATE_DIRECTORY=/var/lib/nebula-tls
 

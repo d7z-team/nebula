@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { NButton, NCheckbox, NDynamicInput, NFormItem, NInput, NInputNumber, NSelect } from 'naive-ui'
+import { NAutoComplete, NButton, NCheckbox, NDynamicInput, NFormItem, NInput, NInputNumber, NSelect } from 'naive-ui'
+import type { AutoCompleteOption } from 'naive-ui'
 import { Trash2, Plus } from '@lucide/vue'
 import ForwardList from './ForwardList.vue'
 import ImportRouteFields from './ImportRouteFields.vue'
@@ -30,6 +31,8 @@ const form = reactive({
   circuitsPerNeighbor: initial?.CircuitsPerNeighbor || null,
   rate: String(initial?.BytesPerSecond || ''),
   relay: initial?.Relay || false,
+  defaultPath: initial?.PathPolicy.Default || 'auto',
+  peerPaths: Object.entries(initial?.PathPolicy.Peers || {}).map(([address, mode]) => ({ address, mode })),
   management: initial?.Management || false,
   accept: (initial?.Routes.Accept || []).map((r) => ({ ...r })),
   routes: [...(initial?.Routes.Advertise || [])],
@@ -41,18 +44,34 @@ const form = reactive({
 const ip = computed(() => form.mode !== 'none'),
   tun = computed(() => form.mode === 'tun')
 const reserved = computed(() => [...(props.cluster?.Prefixes || []), ...(props.cluster?.Pools || [])])
-const gateways = computed(() => {
-  const self = props.primaryAddresses.map((ip) => socketIP(ip, false)?.address)
-  return props.members
+const localAddresses = computed(() => props.primaryAddresses.map((ip) => socketIP(ip, false)?.address))
+const memberAddressLimits = computed(() => ({
+  within: props.cluster.Prefixes || [],
+  reserved: props.cluster.Pools || []
+}))
+const otherMembers = computed(() =>
+  props.members
     .flatMap((m) => m.Memberships || [])
     .filter(
       (m) =>
         m.Cluster === props.cluster.ID &&
-        m.AdvertisedRoutes?.length &&
-        !self.includes(m.Addresses.ipv4) &&
-        !self.includes(m.Addresses.ipv6)
+        !localAddresses.value.includes(m.Addresses.ipv4) &&
+        !localAddresses.value.includes(m.Addresses.ipv6)
     )
-})
+)
+const gateways = computed(() => otherMembers.value.filter((m) => m.AdvertisedRoutes?.length))
+const pathAddresses = computed(() =>
+  otherMembers.value
+    .flatMap(({ Grant, Addresses }) =>
+      [Addresses.ipv4, Addresses.ipv6].map((value) => ({ label: value, value, text: Grant.Name + ' · ' + value }))
+    )
+    .sort((a, b) => a.text.localeCompare(b.text))
+)
+const defaultPathModes = [
+  { label: '自动', value: 'auto' },
+  { label: '仅直连', value: 'direct-only' }
+]
+const peerPathModes = [...defaultPathModes, { label: '仅中继', value: 'relay-only' }]
 const destinations = computed(() => [...new Set(gateways.value.flatMap((g) => g.AdvertisedRoutes || []))].sort())
 const meshForwards = ref<InstanceType<typeof ForwardList>>(),
   hostForwards = ref<InstanceType<typeof ForwardList>>()
@@ -70,8 +89,16 @@ function integerError(text: string, min: number, max: number) {
     ? ''
     : '请填写 ' + min + '–' + max + ' 的整数。'
 }
+function memberAddressErrors(addresses: string[]) {
+  return networkErrors(addresses, 'address', memberAddressLimits.value).map(
+    (error, index) =>
+      error ||
+      (localAddresses.value.includes(socketIP(addresses[index], false)?.address) ? '请选择其他节点的集群主地址。' : '')
+  )
+}
 const errors = computed(() => ({
   peers: networkErrors(form.peers, 'endpoint', { reserved: reserved.value }),
+  peerPaths: memberAddressErrors(form.peerPaths.map((p) => p.address)),
   rate: integerError(form.rate, 0, Number.MAX_SAFE_INTEGER),
   mtu: ip.value ? integerError(form.mtu, 1280, 65535) : '',
   device:
@@ -100,14 +127,7 @@ const errors = computed(() => ({
     ? form.accept.map(({ via }) => {
         if (via === undefined) return ''
         if (!via.trim()) return '请填写网关的集群主地址。'
-        const invalid = networkErrors([via], 'address', {
-          within: props.cluster?.Prefixes || [],
-          reserved: props.cluster?.Pools || []
-        })[0]
-        if (invalid) return invalid
-        return props.primaryAddresses.some((a) => socketIP(a, false)?.address === socketIP(via, false)?.address)
-          ? '请选择其他节点的集群主地址。'
-          : ''
+        return memberAddressErrors([via])[0]
       })
     : [],
   routes: ip.value ? networkErrors(form.routes, 'prefix', { within: props.routes }) : [],
@@ -131,6 +151,10 @@ function values() {
     },
     StaticPeers: form.peers.map((p) => p.trim()),
     Relay: form.relay,
+    PathPolicy: {
+      Default: form.defaultPath === 'auto' ? '' : form.defaultPath,
+      Peers: Object.fromEntries(form.peerPaths.map(({ address, mode }) => [address.trim(), mode]))
+    },
     Management: form.management,
     MaxCircuits: form.maxCircuits || 0,
     CircuitsPerNeighbor: form.circuitsPerNeighbor || 0,
@@ -164,6 +188,62 @@ defineExpose({ values, invalid })
         v-model="form.peers"
         :errors="errors.peers"
       />
+      <NFormItem class="default-path" label="默认连接方式" :show-feedback="false">
+        <NSelect aria-label="默认连接方式" v-model:value="form.defaultPath" :options="defaultPathModes" />
+      </NFormItem>
+      <div class="list-field">
+        <div class="field-label">指定节点的连接方式</div>
+        <NDynamicInput v-if="form.peerPaths.length" v-model:value="form.peerPaths">
+          <template #default="{ value, index }">
+            <div class="grid path-rule">
+              <NFormItem
+                :show-label="false"
+                :feedback="errors.peerPaths[index]"
+                :show-feedback="!!errors.peerPaths[index]"
+                :validation-status="errors.peerPaths[index] ? 'error' : undefined"
+              >
+                <NAutoComplete
+                  v-model:value="value.address"
+                  :input-props="{ 'aria-label': '路径策略节点主地址 ' + (index + 1), spellcheck: false }"
+                  placeholder="选择节点或输入集群 IP"
+                  :get-show="() => true"
+                  :show-empty="false"
+                  :render-label="(option: AutoCompleteOption) => String(option.text ?? option.label)"
+                  :options="
+                    pathAddresses.filter((p) => p.text.toLowerCase().includes(value.address.trim().toLowerCase()))
+                  "
+                />
+              </NFormItem>
+              <NFormItem :show-label="false" :show-feedback="false">
+                <NSelect
+                  :aria-label="'节点连接方式 ' + (index + 1)"
+                  v-model:value="value.mode"
+                  :options="peerPathModes"
+                />
+              </NFormItem>
+            </div>
+          </template>
+          <template #action="{ index, remove }">
+            <NButton
+              class="path-rule-remove"
+              quaternary
+              :aria-label="'删除连接规则 ' + (index + 1)"
+              @click="remove(index)"
+            >
+              <template #icon><Trash2 /></template>
+            </NButton>
+          </template>
+        </NDynamicInput>
+        <NButton
+          class="add-item"
+          secondary
+          size="small"
+          @click="form.peerPaths.push({ address: '', mode: form.defaultPath })"
+        >
+          <template #icon><Plus /></template>
+          添加连接规则
+        </NButton>
+      </div>
       <NFormItem
         label="发送和中继限速（字节/秒）"
         :feedback="errors.rate"
@@ -248,7 +328,7 @@ defineExpose({ values, invalid })
     </section>
     <section v-if="ip">
       <h3>路由与服务地址</h3>
-      <div class="route-field">
+      <div class="list-field">
         <NetworkList
           label="向集群发布的网段"
           placeholder="192.0.2.0/24"
@@ -260,7 +340,7 @@ defineExpose({ values, invalid })
           <ValueList :values="routes" />
         </div>
       </div>
-      <div class="route-field">
+      <div class="list-field">
         <div class="field-label">通过集群访问的网段</div>
         <NDynamicInput v-if="form.accept.length" v-model:value="form.accept">
           <template #default="{ value, index }">
@@ -280,7 +360,7 @@ defineExpose({ values, invalid })
             </NButton>
           </template>
         </NDynamicInput>
-        <NButton class="add-route" secondary size="small" @click="form.accept.push({ prefix: '' })">
+        <NButton class="add-item" secondary size="small" @click="form.accept.push({ prefix: '' })">
           <template #icon><Plus /></template>
           添加目标网段
         </NButton>
@@ -353,12 +433,30 @@ defineExpose({ values, invalid })
   margin: 0;
   font-size: 1rem;
 }
-.route-field {
+.list-field {
   display: grid;
   gap: 4px;
 }
-.add-route {
+.add-item {
   justify-self: start;
+}
+.default-path {
+  max-inline-size: 18rem;
+}
+.path-rule {
+  flex: 1;
+  min-inline-size: 0;
+  margin-inline-end: 8px;
+  gap: 8px;
+}
+.path-rule-remove {
+  align-self: start;
+  flex-shrink: 0;
+}
+@container (width > 28rem) {
+  .path-rule {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
 }
 .scope-hint {
   display: flex;

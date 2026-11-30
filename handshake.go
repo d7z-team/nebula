@@ -63,7 +63,7 @@ func (n *Node) tlsConfig(peer PeerID, outgoing bool, c *credentials) *tls.Config
 			return ErrPathPolicy
 		}
 		n.mu.Lock()
-		blocked := n.modeLocked(id) == Blocked
+		blocked := n.peerPathModeLocked(id) == Blocked
 		n.mu.Unlock()
 		if blocked {
 			return ErrPathPolicy

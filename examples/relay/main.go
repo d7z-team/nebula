@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -34,18 +35,14 @@ func run() error {
 	options[1].InboundCircuitLimits.Default = 8
 	// The relay probes every five seconds and retries offline neighbors every two.
 	options[1].Probe.Interval = 5 * time.Second
+	options[0].PathPolicy = nebula.PathPolicy{Peers: map[netip.Addr]nebula.PathMode{b.IPv4: nebula.RelayOnly}}
+	options[2].PathPolicy = nebula.PathPolicy{Peers: map[netip.Addr]nebula.PathMode{a.IPv4: nebula.RelayOnly}}
 	nodes, err := demo.Listen(context.Background(), "udp", options)
 	if err != nil {
 		return err
 	}
 	for _, node := range nodes {
 		defer node.Close()
-	}
-	if err := nodes[0].SetPeerPathPolicy(circuit[2], nebula.RelayOnly); err != nil {
-		return err
-	}
-	if err := nodes[2].SetPeerPathPolicy(circuit[0], nebula.RelayOnly); err != nil {
-		return err
 	}
 	for _, node := range nodes {
 		if err := node.Start(); err != nil {

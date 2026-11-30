@@ -96,7 +96,7 @@ func (n *Node) connectPeer(ctx context.Context, peer PeerID, slots chan struct{}
 			err = ctx.Err()
 		case n.state != running:
 			err = n.state.runningError()
-		case n.modeLocked(peer) == Blocked:
+		case n.peerPathModeLocked(peer) == Blocked:
 			err = ErrPathPolicy
 		case n.preferredSessionLocked(n.peers[peer], false, nil) != nil:
 			// A registered path in either direction satisfies the caller.
@@ -179,7 +179,7 @@ func (n *Node) startDialLocked(peer PeerID, reserved chan struct{}) *peerAttempt
 
 func (n *Node) establishPath(peer PeerID) error {
 	n.mu.Lock()
-	mode := n.modeLocked(peer)
+	mode := n.peerPathModeLocked(peer)
 	n.mu.Unlock()
 	var directErr, relayErr error
 	if mode.allowsDirect() {
@@ -188,7 +188,7 @@ func (n *Node) establishPath(peer PeerID) error {
 			return nil
 		}
 		n.mu.Lock()
-		mode = n.modeLocked(peer)
+		mode = n.peerPathModeLocked(peer)
 		connected := n.preferredSessionLocked(n.peers[peer], false, nil) != nil
 		n.mu.Unlock()
 		if connected {
@@ -210,7 +210,7 @@ func (n *Node) establishPath(peer PeerID) error {
 func (n *Node) dialDirect(ctx context.Context, peer PeerID) (*session, error) {
 	n.mu.Lock()
 	eps := n.endpointsLocked(peer)
-	mode := n.modeLocked(peer)
+	mode := n.peerPathModeLocked(peer)
 	n.mu.Unlock()
 	if !mode.allowsDirect() {
 		return nil, ErrPathPolicy
@@ -340,7 +340,7 @@ func (n *Node) dialEndpoint(ctx context.Context, peer PeerID, e Endpoint, nodeOw
 			n.mu.Unlock()
 			return nil, errOutboundEndpointDenied
 		}
-		if (!byEndpoint && !n.modeLocked(peer).allowsDirect()) || !n.endpointAllowedLocked(e.Network, e.Address, false) {
+		if (!byEndpoint && !n.peerPathModeLocked(peer).allowsDirect()) || !n.endpointAllowedLocked(e.Network, e.Address, false) {
 			n.mu.Unlock()
 			return nil, ErrPathPolicy
 		}

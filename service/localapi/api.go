@@ -39,8 +39,15 @@ type Destination struct {
 	Route        *nebula.ImportedRoute  `json:"route,omitempty"`
 	Gateway      *nebula.PeerID         `json:"gateway,omitempty"`
 	Owner        *nebula.PeerID         `json:"owner,omitempty"`
+	PathPolicy   *PathPolicy            `json:"path_policy,omitempty"`
 	Path         *nebula.PathStatus     `json:"preferred_path,omitempty"`
 	Observations []nebula.IPObservation `json:"observations"`
+}
+
+// PathPolicy reports the configured mode and the effective mode for a known peer.
+type PathPolicy struct {
+	Configured string `json:"configured"`
+	Effective  string `json:"effective,omitempty"`
 }
 
 // CRLStatus describes a subscription and its last accepted signed list.

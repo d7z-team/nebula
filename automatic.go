@@ -48,7 +48,7 @@ func (n *Node) importsAddressLocked(peer PeerID, addr netip.Addr) bool {
 		return false
 	}
 	intro := n.discovered[peer]
-	return intro.importedPrefix(p, addr, n.modes[peer], time.Now()).IsValid()
+	return intro.importedPrefix(p, addr, n.peerPathOverrides[peer], time.Now()).IsValid()
 }
 
 // groupRecipients has already classified dst and checked the local group policy.
@@ -97,7 +97,7 @@ func (n *Node) pinnedGatewayLocked(via, dst netip.Addr) PeerID {
 	peer := n.discoveredOwners[via]
 	intro := n.discovered[peer]
 	now := time.Now()
-	if (intro.IPv4 == via || intro.IPv6 == via) && intro.active(n.modes[peer], now) &&
+	if (intro.IPv4 == via || intro.IPv6 == via) && intro.active(n.peerPathOverrides[peer], now) &&
 		!now.Before(intro.retryAfter) && longestPrefix(dst, intro.RoutedPrefixes).IsValid() {
 		return peer
 	}
@@ -149,7 +149,7 @@ func (n *Node) selectGatewayLocked(dst netip.Addr, key flowKey) (PeerID, int) {
 		if now.Before(intro.retryAfter) {
 			continue
 		}
-		p := intro.importedPrefix(cfg, dst, n.modes[peer], now)
+		p := intro.importedPrefix(cfg, dst, n.peerPathOverrides[peer], now)
 		if !p.IsValid() || p.Bits() < bits {
 			continue
 		}
@@ -192,7 +192,7 @@ func (p *IPPort) resolveGatewayLocked(ip innerPacket, b []byte, lookupComplete b
 	now := time.Now()
 	if pin := p.flows[key]; now.Before(pin.until) {
 		intro := n.discovered[pin.peer]
-		if !now.Before(intro.retryAfter) && intro.importedPrefix(cfg, ip.destination, n.modes[pin.peer], now).IsValid() {
+		if !now.Before(intro.retryAfter) && intro.importedPrefix(cfg, ip.destination, n.peerPathOverrides[pin.peer], now).IsValid() {
 			pin.until = now.Add(flowIdleTimeout)
 			p.flows[key] = pin
 			return pin.peer, nil

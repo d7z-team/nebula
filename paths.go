@@ -148,7 +148,7 @@ func (n *Node) dialNeighborsLocked(next int) int {
 	for range targets {
 		next %= len(targets)
 		peer := targets[next]
-		if n.attempts[peer] == nil && n.modeLocked(peer) != Blocked && n.preferredSessionLocked(n.peers[peer], false, nil) == nil {
+		if n.attempts[peer] == nil && n.peerPathModeLocked(peer) != Blocked && n.preferredSessionLocked(n.peers[peer], false, nil) == nil {
 			select {
 			case n.neighborDialSlots <- struct{}{}:
 				n.startDialLocked(peer, n.neighborDialSlots)
@@ -211,7 +211,7 @@ func (n *Node) probeAlternatePaths(s *session, failures int) {
 	paths.lastCanary = time.Now()
 	start := paths.nextEndpoint
 	var eps []Endpoint
-	direct := n.modeLocked(s.peer).allowsDirect()
+	direct := n.peerPathModeLocked(s.peer).allowsDirect()
 	if direct {
 		eps = n.endpointsLocked(s.peer)
 	}

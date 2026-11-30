@@ -122,7 +122,7 @@ func (n *Node) outboundUDP(ep Endpoint) *udpTransport {
 
 func (n *Node) punch(peer PeerID) {
 	n.mu.Lock()
-	mode := n.modeLocked(peer)
+	mode := n.peerPathModeLocked(peer)
 	eps := n.endpointsLocked(peer)
 	n.mu.Unlock()
 	if !mode.allowsDirect() {

@@ -54,6 +54,7 @@ export interface Forward {
   Listen: string
   Target: string
 }
+export type PathMode = 'auto' | 'direct-only' | 'relay-only'
 export interface Deployment {
   Forwards: { MeshToHost: Forward[] | null; HostToMesh: Forward[] | null }
   StaticPeers: string[] | null
@@ -61,6 +62,7 @@ export interface Deployment {
   AnycastIPs: string[] | null
   Interface: { Mode: string; Name: string; MTU: number; RouteTable: number }
   Relay: boolean
+  PathPolicy: { Default: '' | 'auto' | 'direct-only'; Peers: Record<string, PathMode> | null }
   Management: boolean
   MaxCircuits: number
   CircuitsPerNeighbor: number

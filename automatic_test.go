@@ -14,6 +14,62 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPrimaryPathPolicy(t *testing.T) {
+	f := newFixture(t, "tcp", "tcp", "tcp")
+	for i := range f.opts {
+		member := f.cfg.Members[i]
+		member.Transit = i == 1
+		f.opts[i].Topology = Topology{Automatic: true, Members: []Member{member}}
+		f.opts[i].MaintenanceInterval = time.Hour
+	}
+	aMember, hub, bMember := f.cfg.Members[0], f.cfg.Members[1], f.cfg.Members[2]
+	f.opts[0].PathPolicy = PathPolicy{Default: DirectOnly, Peers: map[netip.Addr]PathMode{bMember.IPv4: RelayOnly}}
+	f.opts[0].Auth.TrustedEndpoints = []Endpoint{hub.Endpoints[0], bMember.Endpoints[0]}
+	f.opts[2].Auth.TrustedEndpoints = []Endpoint{hub.Endpoints[0], aMember.Endpoints[0]}
+	f.opts[2].Transport.HideEndpoints = true
+	f.start()
+	a, h, b := f.nodes[0], f.nodes[1], f.nodes[2]
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	_, found := a.LookupPeer(bMember.IPv4)
+	require.False(t, found)
+	// Both directions enforce the rule when the cluster grant supplies the address
+	// for a peer that was unknown at the start of the physical handshake.
+	_, err := b.ConnectEndpoint(ctx, aMember.Endpoints[0])
+	require.Error(t, err)
+	_, err = a.ConnectEndpoint(ctx, bMember.Endpoints[0])
+	require.ErrorIs(t, err, ErrPathPolicy)
+	_, found = a.PreferredPath(b.ID())
+	require.False(t, found)
+
+	for _, node := range []*Node{a, b} {
+		got, err := node.ConnectEndpoint(ctx, hub.Endpoints[0])
+		require.NoError(t, err)
+		require.Equal(t, h.ID(), got)
+	}
+	require.Eventually(t, func() bool { return h.preferredSession(b.ID(), true) != nil }, time.Second, time.Millisecond)
+	require.NoError(t, a.ConnectPeer(ctx, bMember.IPv6))
+	path, found := a.PreferredPath(b.ID())
+	require.True(t, found)
+	require.Equal(t, []PeerID{a.ID(), h.ID(), b.ID()}, path.Circuit)
+	id, configured, effective := a.PeerPathPolicyByIP(bMember.IPv6)
+	require.Equal(t, b.ID(), id)
+	require.Equal(t, RelayOnly, configured)
+	require.Equal(t, RelayOnly, effective)
+
+	require.NoError(t, a.ApplyPathPolicy(PathPolicy{Peers: map[netip.Addr]PathMode{
+		bMember.IPv4: RelayOnly,
+		bMember.IPv6: DirectOnly,
+	}}))
+	_, found = a.PreferredPath(b.ID())
+	require.False(t, found)
+	require.ErrorIs(t, a.ConnectPeer(ctx, bMember.IPv6), ErrPathPolicy)
+
+	require.NoError(t, a.ApplyPathPolicy(PathPolicy{Default: DirectOnly}))
+	require.ErrorIs(t, a.ConnectPeer(ctx, bMember.IPv6), ErrPeerUnavailable)
+	require.NotNil(t, a.preferredSession(h.ID(), true))
+}
+
 func TestChaosAutomaticRelayWithdrawal(t *testing.T) {
 	// Only the two ends know the respective entry addresses. Intermediates
 	// accept new circuits on their live legs even with hidden endpoints.

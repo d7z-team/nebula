@@ -117,7 +117,7 @@ func (n *Node) allowsDestinationLocked(from, to PeerID, dst netip.Addr, cert *pk
 			return subscribed
 		}
 		intro := n.discovered[to]
-		return intro.subscribesToGroup(dst, n.modes[to], time.Now())
+		return intro.subscribesToGroup(dst, n.peerPathOverrides[to], time.Now())
 	}
 	if from == n.id {
 		if via := cfg.importRoute(dst).Via; via.IsValid() {

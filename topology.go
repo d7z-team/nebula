@@ -327,7 +327,7 @@ func (n *Node) AnycastMembers(vip netip.Addr) []PeerID {
 	if p.automatic && p.cluster.ValidAnycast(vip) {
 		now := time.Now()
 		for id, intro := range n.discovered {
-			if intro.importedPrefix(p, vip, n.modes[id], now).IsValid() {
+			if intro.importedPrefix(p, vip, n.peerPathOverrides[id], now).IsValid() {
 				out = append(out, id)
 			}
 		}

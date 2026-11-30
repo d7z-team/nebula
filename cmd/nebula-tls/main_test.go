@@ -90,6 +90,7 @@ func TestServeProcesses(t *testing.T) {
 		require.NoError(t, demo.WriteCredentials(dir, opts[i].Auth))
 		path := filepath.Join(dir, "node.yml")
 		config := fmt.Sprintf("static_peers:\n  - tcp://%s\ntransport:\n  listen: {tcp: ['127.0.0.1:0']}\nforwards:\n%s\n", hubListener.Addr(), forward)
+		config += "path_policy:\n  peers:\n    fd13::3: direct-only\n"
 		if i == 1 {
 			config += "anycast_ips: [10.13.0.200]\n"
 		}
@@ -127,6 +128,7 @@ func TestServeProcesses(t *testing.T) {
 			require.NotNil(t, view.Destination)
 			require.NotNil(t, view.Destination.Owner)
 			require.Equal(t, h.ID, *view.Destination.Owner)
+			require.Equal(t, &localapi.PathPolicy{Configured: "direct-only", Effective: "direct-only"}, view.Destination.PathPolicy)
 			require.NotNil(t, view.Destination.Path)
 			require.Equal(t, "tcp", view.Destination.Path.Transport)
 			if i == 0 {

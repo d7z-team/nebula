@@ -30,6 +30,8 @@ type InboundCircuitLimits struct {
 
 // RelayStatus is a snapshot of local circuit admission and maintenance.
 type RelayStatus struct {
+	// Enabled is the current topology's permission to forward transit circuits.
+	Enabled  bool
 	Draining bool
 	// TransitCircuits includes forwarding circuits under construction.
 	TransitCircuits int
@@ -44,6 +46,7 @@ func (n *Node) RelayStatus() RelayStatus {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	status := n.relay
+	status.Enabled = n.policy.Load().members[n.id].Transit
 	status.InboundCircuits = maps.Clone(status.InboundCircuits)
 	return status
 }
@@ -166,7 +169,7 @@ func (n *Node) circuitAllowedLocked(path []PeerID) bool {
 	}
 	last := len(path) - 1
 	if pos == 0 || pos == last {
-		if !n.modeLocked(path[last-pos]).allowsRelay() {
+		if !n.peerPathModeLocked(path[last-pos]).allowsRelay() {
 			return false
 		}
 	} else if !p.members[n.id].Transit {
@@ -178,7 +181,7 @@ func (n *Node) circuitAllowedLocked(path []PeerID) bool {
 		}
 		neighbor := i == pos-1 || i == pos+1
 		if p.automatic {
-			if n.modes[peer] == Blocked || neighbor && n.preferredSessionLocked(n.peers[peer], true, nil) == nil {
+			if n.peerPathOverrides[peer] == Blocked || neighbor && n.preferredSessionLocked(n.peers[peer], true, nil) == nil {
 				return false
 			}
 			continue
@@ -187,7 +190,7 @@ func (n *Node) circuitAllowedLocked(path []PeerID) bool {
 		if !ok || i > 0 && !slices.Contains(m.Links, path[i-1]) || i > 0 && i < last && !m.Transit {
 			return false
 		}
-		if neighbor && !n.modeLocked(peer).allowsDirect() {
+		if neighbor && !n.peerPathModeLocked(peer).allowsDirect() {
 			return false
 		}
 	}

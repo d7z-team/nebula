@@ -2,15 +2,57 @@ package service
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"gopkg.d7z.net/nebula/examples/demo"
+	"gopkg.d7z.net/nebula/service/localapi"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestPathPolicyReload(t *testing.T) {
+	opts, err := demo.NodeOptions(demo.NewHost(1))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, demo.WriteCredentials(dir, opts[0].Auth))
+	path := filepath.Join(dir, "node.yml")
+	ip := netip.MustParseAddr("fd13::2")
+	const first = "path_policy:\n  default: direct-only\n  peers:\n    fd13::2: relay-only\n"
+	write := func(policy string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte("interface:\n  mode: none\ntransport:\n  listen: {}\n"+policy), 0o600))
+	}
+	write(first)
+	svc, err := Start(t.Context(), path, Options{})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, svc.Close()) }()
+	pathPolicy := func() *localapi.PathPolicy {
+		t.Helper()
+		view, err := svc.Status(t.Context(), ip)
+		require.NoError(t, err)
+		require.NotNil(t, view.Destination)
+		return view.Destination.PathPolicy
+	}
+	require.Equal(t, &localapi.PathPolicy{Configured: "relay-only"}, pathPolicy())
+	write(first + "    fd13:0::2: auto\n")
+	report, err := svc.Reload(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(report.Failed, " "), "path_policy: peers: duplicate address fd13::2")
+	require.Equal(t, &localapi.PathPolicy{Configured: "relay-only"}, pathPolicy())
+	write("path_policy:\n  default: direct-only\n")
+	report, err = svc.Reload(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, report.Failed)
+	require.Contains(t, report.Applied, "path_policy")
+	require.Equal(t, &localapi.PathPolicy{Configured: "direct-only"}, pathPolicy())
+
+	write("path_policy:\n  peers:\n    fd13::1: relay-only\n")
+	require.ErrorContains(t, Check(t.Context(), path, Options{}), "must be another member's cluster primary address")
+}
 
 func TestReloadAppliesRevocationWhileCredentialsIncomplete(t *testing.T) {
 	self := demo.NewHost(1)

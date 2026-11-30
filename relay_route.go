@@ -158,7 +158,7 @@ func (p *topologyView) relayDistances(source, target PeerID) map[PeerID]int {
 func (n *Node) dialRelay(target PeerID, attempts int) error {
 	n.mu.Lock()
 	p := n.policy.Load()
-	if !n.memberOf(p) || !n.modeLocked(target).allowsRelay() {
+	if !n.memberOf(p) || !n.peerPathModeLocked(target).allowsRelay() {
 		n.mu.Unlock()
 		return ErrPathPolicy
 	}

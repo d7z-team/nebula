@@ -87,7 +87,7 @@ func (c Client) Paths(ctx context.Context) ([]nebula.PathStatus, error) {
 	return result, err
 }
 
-// Reload rereads credentials and revocations and reports settings requiring a restart.
+// Reload rereads path policy, credentials and manual revocations and reports settings that require a restart.
 func (c Client) Reload(ctx context.Context) (Report, error) {
 	var result Report
 	err := c.request(ctx, http.MethodPost, "/reload", "", &result)

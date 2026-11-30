@@ -194,6 +194,9 @@ func loadConfig(path string, opts Options) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.opts.PathPolicy, err = c.PathPolicy.Parse(); err != nil {
+		return nil, fmt.Errorf("path_policy: %w", err)
+	}
 	if c.Interface.Mode == "tun" && runtime.GOOS != "linux" {
 		return nil, errors.New("TUN requires Linux")
 	}

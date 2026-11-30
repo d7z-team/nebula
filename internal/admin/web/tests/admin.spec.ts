@@ -317,6 +317,16 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
       await expect(page.getByRole('button', { name: '保存部署配置' })).toBeInViewport()
       assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 720)
     }
+    await select('默认连接方式', '仅直连')
+    await click('添加连接规则')
+    const peerPath = page.getByRole('textbox', { name: '路径策略节点主地址 1' })
+    await expect.poll(() => detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+    await peerPath.fill('192.0.2.1')
+    await expect(page.getByRole('button', { name: '保存部署配置' })).toBeDisabled()
+    await peerPath.fill('west')
+    await page.locator('.n-base-select-option').getByText('west · 10.13.0.18', { exact: true }).click()
+    await expect(peerPath).toHaveValue('10.13.0.18')
+    await select('节点连接方式 1', '仅中继')
     await page.setViewportSize({ width: 1280, height: 720 })
     await page.getByPlaceholder('默认 1300').fill('900')
     await expect(page.getByRole('button', { name: '保存部署配置' })).toBeDisabled()
@@ -380,6 +390,10 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await heading('部署包预览')
     const renewed = unzipSync(await download('导出 ZIP', 'edge-01.zip'))
     assert.match(strFromU8(renewed['node.yml']), /prefix: 192\.0\.2\.128\/25\s+via: 10\.13\.0\.18/)
+    assert.match(
+      strFromU8(renewed['node.yml']),
+      /path_policy:\s+default: direct-only\s+peers:\s+10\.13\.0\.18: relay-only/
+    )
     await expect(page.getByRole('treeitem', { name: 'node.key', exact: true })).toHaveCount(0)
     await click('关闭预览')
     await page.getByText('签发历史', { exact: true }).click()

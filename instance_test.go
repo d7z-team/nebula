@@ -320,12 +320,15 @@ func TestConcurrentInstanceAdmission(t *testing.T) {
 	require.NoError(t, client.ResolveInstanceConflict(id, f.nodes[winner].instance))
 	withdrawn.Store(grantLeaf(t, f.opts[winner].Auth.Certificates))
 	require.NoError(t, client.Revalidate(t.Context()))
+	peer := f.cfg.Members[1]
+	require.NoError(t, client.ApplyPathPolicy(PathPolicy{Peers: map[netip.Addr]PathMode{peer.IPv6: DirectOnly}}))
+	owner, configured, effective := client.PeerPathPolicyByIP(peer.IPv4)
+	require.Equal(t, id, owner)
+	require.Equal(t, DirectOnly, configured)
+	require.Equal(t, DirectOnly, effective)
 	port, err := client.OpenIPPort(IPPortOptions{Deliver: func(PeerID, []byte) {}})
 	require.NoError(t, err)
 	require.ErrorIs(t, port.WriteIP(id, testIPv4(client.Addresses().IPv4, f.ips[1], "await selection")), ErrInstanceConflict)
-	owner, ok := client.LookupPeer(f.ips[1])
-	require.True(t, ok)
-	require.Equal(t, id, owner)
 	for _, i := range refused {
 		_, err := client.ConnectEndpoint(t.Context(), f.cfg.Members[i].Endpoints[0])
 		require.ErrorIs(t, err, ErrInstanceConflict)
