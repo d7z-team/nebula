@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"encoding/binary"
@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 var ErrInvalidPacketAddress = errors.New("invalid inner IP packet")

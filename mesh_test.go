@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"bytes"
@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/portshare"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/portshare"
 
 	"github.com/stretchr/testify/require"
 )

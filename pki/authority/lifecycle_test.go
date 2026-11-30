@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/internal/testutil"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/internal/testutil"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
@@ -45,7 +45,7 @@ func TestReviewedGrantChangeAndWithdrawal(t *testing.T) {
 	primary := deploycfg.Forward{Protocol: "tcp", Listen: netip.AddrPortFrom(m.Memberships[0].Addresses.IPv4, 53).String(), Target: dual.Target}
 	service := deploycfg.Forward{Protocol: "udp", Listen: netip.AddrPortFrom(vip, 53).String(), Target: dual.Target}
 	conflictingGateway := netip.MustParseAddr("10.13.0.42")
-	settings.Routes.Accept = nebula.ImportedRoutes{{Prefix: allowed, Via: conflictingGateway}}
+	settings.Routes.Accept = waysplice.ImportedRoutes{{Prefix: allowed, Via: conflictingGateway}}
 	settings.PathPolicy.Peers = map[string]string{"fd13:0::42": "relay-only"}
 	settings.Forwards.MeshToHost = []deploycfg.Forward{dual, primary, service}
 	settings.Forwards.HostToMesh = []deploycfg.Forward{{Protocol: "udp", Listen: "127.0.0.1:1053", Target: service.Listen}}

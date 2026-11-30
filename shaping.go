@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"container/heap"

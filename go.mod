@@ -1,4 +1,4 @@
-module gopkg.d7z.net/nebula
+module gopkg.d7z.net/waysplice
 
 go 1.27.3
 

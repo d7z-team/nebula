@@ -10,7 +10,7 @@ import (
 )
 
 func TestStatusListenerRestarts(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "nebula.sock")
+	path := filepath.Join(t.TempDir(), "run", "waysplice.sock")
 	l, err := Listen(path)
 	require.NoError(t, err)
 	socketInfo, err := os.Stat(path)

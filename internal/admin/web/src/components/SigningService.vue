@@ -90,7 +90,7 @@ async function copy() {
             v-model:value="url"
             :input-props="{ 'aria-label': '节点访问地址' }"
             :placeholder="
-              external ? (inherited ? '继承 ' + inherited : '留空使用离线模式') : 'https://pki.example.org/nebula'
+              external ? (inherited ? '继承 ' + inherited : '留空使用离线模式') : 'https://pki.example.org/waysplice'
             "
             clearable
             @update:value="copied = false"

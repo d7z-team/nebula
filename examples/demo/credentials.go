@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // NewIssuers creates the ordinary root and its demo cluster authority.
@@ -66,7 +66,7 @@ func Enrollment(approved crypto.PublicKey, v4, v6 netip.Addr, routes []netip.Pre
 }
 
 // WriteCredentials writes freshly issued demo credentials under dir/pki.
-func WriteCredentials(dir string, auth nebula.AuthOptions) error {
+func WriteCredentials(dir string, auth waysplice.AuthOptions) error {
 	dir = filepath.Join(dir, "pki")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

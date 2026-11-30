@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"cmp"
@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // IPObservation describes a local fact about an address. Unknown fields are zero.

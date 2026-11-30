@@ -1,15 +1,15 @@
-# 用 nebula-tls admin 管理签发工作目录
+# 用 waysplice admin 管理签发工作目录
 
-已安装含面板的二进制时，在签发机器上运行 `nebula-tls admin`，用浏览器打开终端打印的回环 URL。面板随二进制提供，可离线运行。若从源码构建，在仓库根目录执行以下命令。
+已安装含面板的二进制时，在签发机器上运行 `waysplice admin`，用浏览器打开终端打印的回环 URL。面板随二进制提供，可离线运行。若从源码构建，在仓库根目录执行以下命令。
 
 ```sh
 make build
-./build/nebula-tls admin
+./build/waysplice admin
 ```
 
 | 选项 | 默认值 | 用途 |
 | --- | --- | --- |
-| `--dir` | 用户配置目录下的 `nebula-tls/admin` | 一个工作目录管理一个普通根及其下属的多个集群。需要独立根信任时使用不同目录。 |
+| `--dir` | 用户配置目录下的 `waysplice/admin` | 一个工作目录管理一个普通根及其下属的多个集群。需要独立根信任时使用不同目录。 |
 | `--listen` | `127.0.0.1:0` | 回环 IP 和端口，零表示由系统选择空闲端口。需要固定书签时可填 `127.0.0.1:8380`。设为 `off` 时仅启动指定的签发监听。 |
 | `--issuer-listen` | 关闭 | 供节点续约、读取吊销清单的独立 HTTP(S) 监听，例如 `127.0.0.1:8381`。 |
 | `--unlock-file` | 空 | 启动时从 `签发者ID=口令文件路径` 解锁一把加密 CA，可重复。文件只含该口令，可带一个行尾。 |
@@ -21,7 +21,7 @@ make build
 
 工作目录中的 `workspace.db` 保存 CA 私钥、签发历史、吊销名单和部署设置。Unix 上使用权限为 0700 的目录和 0600 的数据库文件，Windows 上为运行账户配置专属目录 ACL。
 
-备份前停止使用该目录的签发进程，复制整个目录，按 CA 私钥保管。恢复后用 `nebula-tls admin --dir /path/to/restored-dir` 打开。加密私钥的口令单独保管。面板与仅提供证书服务的进程都会独占工作目录。现场生成的节点私钥随首次部署包交付，节点的凭据另行备份。
+备份前停止使用该目录的签发进程，复制整个目录，按 CA 私钥保管。恢复后用 `waysplice admin --dir /path/to/restored-dir` 打开。加密私钥的口令单独保管。面板与仅提供证书服务的进程都会独占工作目录。现场生成的节点私钥随首次部署包交付，节点的凭据另行备份。
 
 ## CA 私钥口令
 
@@ -51,8 +51,8 @@ Admin 启动后可以直接查看证书、编辑配置和导出已有部署。�
 umask 077
 mkdir edge
 unzip edge-01.zip -d edge
-nebula-tls serve -check -c edge/node.yml
-nebula-tls serve -c edge/node.yml
+waysplice serve -check -c edge/node.yml
+waysplice serve -c edge/node.yml
 ```
 
 ### 核对指纹
@@ -60,7 +60,7 @@ nebula-tls serve -c edge/node.yml
 **上传签发申请时**，让申请方在目标节点运行以下命令。通过独立的可信渠道核对结果后，将公钥指纹填入表单。私钥留在目标节点。
 
 ```sh
-nebula-tls pki inspect -in node.csr -fingerprint
+waysplice pki inspect -in node.csr -fingerprint
 ```
 
 **导入公共根 CA 时**，从可信来源持有的根证书副本取得证书指纹，将结果填入根证书指纹字段。
@@ -69,17 +69,17 @@ nebula-tls pki inspect -in node.csr -fingerprint
 openssl x509 -in root.pem -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':'
 ```
 
-两处均填写 64 个十六进制字符。节点 ID 与节点公钥指纹相同，可用来对照运行日志、`nebula-tls status` 和本地拒绝规则。`nebula-tls pki inspect -fingerprint` 计算公钥指纹，OpenSSL 的上述命令计算证书指纹。
+两处均填写 64 个十六进制字符。节点 ID 与节点公钥指纹相同，可用来对照运行日志、`waysplice status` 和本地拒绝规则。`waysplice pki inspect -fingerprint` 计算公钥指纹，OpenSSL 的上述命令计算证书指纹。
 
 ## 证书服务
 
 证书服务提供签名吊销清单和同钥续约。在线部署需分别配置监听和对外地址，离线签发可省略这两项。
 
-1. 用 `--issuer-listen` 启动节点访问的监听。以下示例让反代把 `https://pki.example.org/nebula/` 转发到 `http://127.0.0.1:8381/`，去掉 `/nebula/` 前缀。面板在 8380，只在本机使用。
-2. 在面板顶部打开“证书服务”，将“节点访问地址”设为节点可达的 HTTPS 基址，例如 `https://pki.example.org/nebula`。保存后重新导出、安装使用该地址的部署并重启节点。弹窗同时显示本机监听地址和可从节点运行的连通性检查命令。
+1. 用 `--issuer-listen` 启动节点访问的监听。以下示例让反代把 `https://pki.example.org/waysplice/` 转发到 `http://127.0.0.1:8381/`，去掉 `/waysplice/` 前缀。面板在 8380，只在本机使用。
+2. 在面板顶部打开“证书服务”，将“节点访问地址”设为节点可达的 HTTPS 基址，例如 `https://pki.example.org/waysplice`。保存后重新导出、安装使用该地址的部署并重启节点。弹窗同时显示本机监听地址和可从节点运行的连通性检查命令。
 
 ```sh
-nebula-tls admin --dir /var/lib/nebula-tls/issuer \
+waysplice admin --dir /var/lib/waysplice/issuer \
   --listen 127.0.0.1:8380 --issuer-listen 127.0.0.1:8381
 ```
 
@@ -90,8 +90,8 @@ nebula-tls admin --dir /var/lib/nebula-tls/issuer \
 只提供在线服务时，先在工作台设置证书服务地址和续约许可，关闭工作台，再启动同一目录。以下命令使用反代和服务管理器提供的只读口令文件。每个进程启动时读取一次，解锁失败会报告签发者并终止启动。
 
 ```sh
-nebula-tls admin --dir /var/lib/nebula-tls/issuer --listen=off --issuer-listen 127.0.0.1:8381 \
-  --unlock-file cluster=/run/credentials/nebula-tls-issuer/cluster-pass
+waysplice admin --dir /var/lib/waysplice/issuer --listen=off --issuer-listen 127.0.0.1:8381 \
+  --unlock-file cluster=/run/credentials/waysplice-issuer/cluster-pass
 ```
 
 ## 在线续约
@@ -100,7 +100,7 @@ nebula-tls admin --dir /var/lib/nebula-tls/issuer --listen=off --issuer-listen 1
 
 已有节点可在相应证书的概览点击“编辑自动续约”。本地许可或截止日保存后，签发端按新设置处理请求。首次开启续约时，重新导出部署并安装后重启节点。关闭许可后，当前证书仍按原期限及吊销状态验证。加密的本机签发私钥需在本次进程中解锁，可在 CA 概览操作，或在启动时提供口令文件。
 
-集群授权的“部署配置 → 证书服务”列出吊销检查地址及续约许可。节点的实际续约状态、下次尝试和失败原因见 `nebula-tls status` 或宿主的 `Service.Status`。[节点配置](serve-config.md#在线续约) · [失败恢复](serve.md#在线续约恢复)
+集群授权的“部署配置 → 证书服务”列出吊销检查地址及续约许可。节点的实际续约状态、下次尝试和失败原因见 `waysplice status` 或宿主的 `Service.Status`。[节点配置](serve-config.md#在线续约) · [失败恢复](serve.md#在线续约恢复)
 
 ## 管理多个独立网络
 
@@ -142,7 +142,7 @@ nebula-tls admin --dir /var/lib/nebula-tls/issuer --listen=off --issuer-listen 1
 - 在客户端的“通过集群访问的网段”选择目的网段，也可输入 CIDR。网关默认“自动发现”，节点在访问该网段时按有效的签名通告选择网关并建链。
 - 两个站点使用相同网段时，在“固定到节点”下按名称选择目标站点。候选来自工作台中凭据有效、部署配置覆盖整个目的网段的其他节点。要使用工作台尚未登记的网关，选“手动指定 IP”并填写其集群 IPv4 或 IPv6 主地址。
 
-固定规则在 `routes.accept` 中写入 `via`。如果网关只通告一个较大网段，而客户端只想导入其中的一段，可将该子网固定到此网关。网关不可用时，发往该子网的流量会停止，后续访问可在通告恢复后重新建链。工作台显示部署配置，实际网关和已建路径可在客户端用 `nebula-tls status --ip 172.20.12.42` 核对。
+固定规则在 `routes.accept` 中写入 `via`。如果网关只通告一个较大网段，而客户端只想导入其中的一段，可将该子网固定到此网关。网关不可用时，发往该子网的流量会停止，后续访问可在通告恢复后重新建链。工作台显示部署配置，实际网关和已建路径可在客户端用 `waysplice status --ip 172.20.12.42` 核对。
 
 在用户态网络栈下，从“端口映射”选择方向。每条规则独立选择 TCP 或 UDP，分别填写地址和端口。
 
@@ -182,4 +182,4 @@ nebula-tls admin --dir /var/lib/nebula-tls/issuer --listen=off --issuer-listen 1
 
 证书服务会在启动、解锁及每五分钟检查本地名单，并在剩余七天以内用可用密钥续签。要让工作台收到外部 CA 的名单，可配置该 CA 的服务地址，也可在“吊销清单 → 离线交接”手动导入。
 
-发布后，在启用管理接口的验证节点执行 `nebula-tls status`，比对该来源的 `number` 与工作台导出的名单编号。若节点仍在使用上一版，可触发重载并查看拉取结果。[订阅、缓存与在线重载](serve.md#证书吊销)
+发布后，在启用管理接口的验证节点执行 `waysplice status`，比对该来源的 `number` 与工作台导出的名单编号。若节点仍在使用上一版，可触发重载并查看拉取结果。[订阅、缓存与在线重载](serve.md#证书吊销)

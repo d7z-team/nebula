@@ -4,7 +4,7 @@
 
 ## TLS 与成员身份
 
-QUIC、直连 TCP 和中继内层 TLS 使用节点创建时设置的 `TransportOptions.ALPN`。空值使用 `nebula-mesh`，自定义值为 1 至 255 字节，按字节精确匹配。该值出现在客户端的 ClientHello 中。更换标识时，两端节点和分流器须使用同一个新值。[TLS 配置](../handshake.go)
+QUIC、直连 TCP 和中继内层 TLS 使用节点创建时设置的 `TransportOptions.ALPN`。空值使用 `waysplice-mesh`，自定义值为 1 至 255 字节，按字节精确匹配。该值出现在客户端的 ClientHello 中。更换标识时，两端节点和分流器须使用同一个新值。[TLS 配置](../handshake.go)
 
 双方使用 TLS 1.3 双向认证，核验握手签名、PKIX 链及证书用途。密钥交换默认采用 Go 启用的组，可协商混合抗量子组或传统组。需要强制混合密钥交换的节点可限定允许的组。身份与授权的抗量子保障还取决于节点签名密钥及其签发链。节点禁用会话票据，每次新连接都重新认证双方的节点证书。[握手配置](integration.md#跨机器连接) · [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446)
 
@@ -51,7 +51,7 @@ TLS 认证后，双方先用绑定当前会话的标记核对集群 CA 指纹。
 
 宿主在 `Options.Transport` 中按物理地址族提供 `UDP4`、`UDP6`、`TCP4`、`TCP6`。QUIC 握手与打洞共享该地址族的 UDP 套接字，UDP 与 TCP 可绑定相同端口号。QUIC 握手的初始包大小设置为 1200 字节，DATAGRAM 的可用载荷随路径变化。可靠流与数据报之间可能乱序。
 
-双向 TLS 完成后，QUIC 使用发起端的第一条双向流，TCP 和中继直接使用 TLS 字节流。双方以集群 CA 的完整 DER 的 SHA-256 为上下文，用标签 `EXPORTER-nebula-cluster` 导出 64 字节。发起端发送前 32 字节，响应端核对后回复后 32 字节。知道集群 CA 指纹的对端可以计算自己会话的导出值，拨号端仍须按前述入口策略决定是否披露授权。[TLS exporter](https://www.rfc-editor.org/rfc/rfc8446#section-7.5)
+双向 TLS 完成后，QUIC 使用发起端的第一条双向流，TCP 和中继直接使用 TLS 字节流。双方以集群 CA 的完整 DER 的 SHA-256 为上下文，用标签 `EXPORTER-waysplice-cluster` 导出 64 字节。发起端发送前 32 字节，响应端核对后回复后 32 字节。知道集群 CA 指纹的对端可以计算自己会话的导出值，拨号端仍须按前述入口策略决定是否披露授权。[TLS exporter](https://www.rfc-editor.org/rfc/rfc8446#section-7.5)
 
 随后发起端发送一帧授权，响应端验证后回复相同结构。四字节大端正文长度后依次是两字节大端 IP 收包上限（1280～65535）、16 字节非零 `InstanceID` 和逐张拼接的 DER 授权链。接收方按 ASN.1 长度拆出各证书，授权链上限为 24 KiB。TCP 直连和中继电路均在授权交换完成后启动 yamux。[授权帧格式](../handshake.go) · [传输接入](../session.go)
 

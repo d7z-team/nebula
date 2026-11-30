@@ -21,12 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/testutil"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/service"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/testutil"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/service"
+	"gopkg.d7z.net/waysplice/service/localapi"
 
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
@@ -141,7 +141,7 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 	in.Settings.Multicast.Groups = []netip.Addr{netip.MustParseAddr("ff05::80")}
 	in.Routes = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
 	in.Settings.Routes.Advertise = []netip.Prefix{netip.MustParsePrefix("192.0.2.128/25")}
-	in.Settings.Routes.Accept = nebula.ImportedRoutes{{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Via: netip.MustParseAddr("10.13.0.17")}}
+	in.Settings.Routes.Accept = waysplice.ImportedRoutes{{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Via: netip.MustParseAddr("10.13.0.17")}}
 	in.Settings.Forwards.MeshToHost = []deploycfg.Forward{{Protocol: "tcp", Listen: ":8443", Target: "127.0.0.1:443"}}
 	in.Settings.Forwards.HostToMesh = []deploycfg.Forward{{Protocol: "udp", Listen: "127.0.0.1:0", Target: "[fd13::1]:53"}}
 	files := unzip(t, w.call("POST", "members?cluster=cluster", in, 200))

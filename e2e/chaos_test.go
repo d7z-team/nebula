@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/waysplice"
 
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -137,7 +137,7 @@ func TestHealthSwitchesTransportAndRecovers(t *testing.T) {
 	l.net.disturb(slowerTCP)
 	waitPath(t, a, b, "udp")
 	receipt(t, c, d, 2)
-	require.True(t, slices.ContainsFunc(a.node.Paths(), func(p nebula.PathStatus) bool {
+	require.True(t, slices.ContainsFunc(a.node.Paths(), func(p waysplice.PathStatus) bool {
 		return p.Peer == b.node.ID() && p.Transport == "tcp" && p.Failures == 0
 	}), "TCP fallback should still be healthy after UDP becomes preferred")
 }
@@ -198,8 +198,8 @@ func TestChaosNATRebindAndWithdrawal(t *testing.T) {
 	receipt(t, c, d, 1)
 	before := flow{"wan", netip.MustParseAddrPort("192.0.2.1:45002"), netip.MustParseAddrPort("192.0.2.20:4242"), 17}
 	require.Positive(t, l.net.packets(before))
-	require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), nebula.Blocked))
-	require.ErrorIs(t, a.node.ConnectPeer(t.Context(), b.ip), nebula.ErrPathPolicy)
+	require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), waysplice.Blocked))
+	require.ErrorIs(t, a.node.ConnectPeer(t.Context(), b.ip), waysplice.ErrPathPolicy)
 	require.Empty(t, a.node.Paths())
 	dest := tcpip.FullAddress{Addr: gvisorAddr(b.ip), Port: 7011}
 	rx, err := gonet.DialUDP(right, &dest, nil, ipv4.ProtocolNumber)
@@ -216,7 +216,7 @@ func TestChaosNATRebindAndWithdrawal(t *testing.T) {
 	var timeout net.Error
 	require.ErrorAs(t, err, &timeout)
 	require.True(t, timeout.Timeout())
-	require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), nebula.Auto))
+	require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), waysplice.Auto))
 	l.connect(a, b, "udp")
 	_, err = tx.Write([]byte("restored"))
 	require.NoError(t, err)
@@ -293,11 +293,11 @@ func TestChaosCanaryAfterNATRebind(t *testing.T) {
 	old := netip.AddrPortFrom(g.public.Addr(), g.bindings[0].port)
 	l.top.Members[observer.index].Transit = true
 	observerID := l.top.Members[observer.index].ID
-	mobile.options.Transport.AllowAdvertiseEndpoint = func(c nebula.EndpointCandidate) bool {
-		return c.Source == nebula.EndpointFromObservation && c.Observer == observerID
+	mobile.options.Transport.AllowAdvertiseEndpoint = func(c waysplice.EndpointCandidate) bool {
+		return c.Source == waysplice.EndpointFromObservation && c.Observer == observerID
 	}
 	wan := netip.MustParsePrefix("192.0.2.0/24")
-	fixed.options.Transport.AllowOutboundEndpoint = func(ep nebula.Endpoint) bool {
+	fixed.options.Transport.AllowOutboundEndpoint = func(ep waysplice.Endpoint) bool {
 		return wan.Contains(ep.Address.Addr())
 	}
 	l.link(fixed, observer)
@@ -306,11 +306,11 @@ func TestChaosCanaryAfterNATRebind(t *testing.T) {
 	mobile.options.Probe.Interval = time.Minute
 	fixed.options.DialTimeout = 2 * time.Second
 	l.start()
-	l.top.Members[mobile.index].Endpoints = []nebula.Endpoint{{Network: "udp", Address: old}}
+	l.top.Members[mobile.index].Endpoints = []waysplice.Endpoint{{Network: "udp", Address: old}}
 	require.NoError(t, fixed.node.ApplyTopology(t.Context(), l.top))
 	l.connect(mobile, observer, "udp")
 	l.connect(fixed, observer, "udp")
-	require.NoError(t, fixed.node.SetPeerPathPolicy(mobile.node.ID(), nebula.RelayOnly))
+	require.NoError(t, fixed.node.SetPeerPathPolicy(mobile.node.ID(), waysplice.RelayOnly))
 	l.connect(fixed, mobile, "relay")
 	mobileStack := l.business(mobile)
 	c, d := tcpPair(t, l.business(fixed), mobileStack, mobile.ip.String(), ipv4.ProtocolNumber)
@@ -330,7 +330,7 @@ func TestChaosCanaryAfterNATRebind(t *testing.T) {
 		}
 		return disturbance{}
 	})
-	require.NoError(t, fixed.node.SetPeerPathPolicy(mobile.node.ID(), nebula.Auto))
+	require.NoError(t, fixed.node.SetPeerPathPolicy(mobile.node.ID(), waysplice.Auto))
 	var started time.Time
 	select {
 	case started = <-first:
@@ -347,12 +347,12 @@ func TestChaosCanaryAfterNATRebind(t *testing.T) {
 		p, ok := fixed.node.PreferredPath(mobile.node.ID())
 		return ok && p.Transport == "udp" && p.Endpoint == next
 	}, time.Until(started.Add(4500*time.Millisecond)), 15*time.Millisecond)
-	require.True(t, slices.ContainsFunc(observer.node.Paths(), func(p nebula.PathStatus) bool {
+	require.True(t, slices.ContainsFunc(observer.node.Paths(), func(p waysplice.PathStatus) bool {
 		return p.Peer == mobile.node.ID() && p.Endpoint == next
 	}))
 	require.Positive(t, l.net.punches(flow{"wan", from, next, 17}))
-	require.NoError(t, fixed.node.SetPeerPathPolicy(mobile.node.ID(), nebula.DirectOnly))
-	require.NoError(t, mobile.node.SetPeerPathPolicy(fixed.node.ID(), nebula.DirectOnly))
+	require.NoError(t, fixed.node.SetPeerPathPolicy(mobile.node.ID(), waysplice.DirectOnly))
+	require.NoError(t, mobile.node.SetPeerPathPolicy(fixed.node.ID(), waysplice.DirectOnly))
 	receipt(t, c, d, 1)
 }
 
@@ -365,7 +365,7 @@ func TestChaosRelayPartition(t *testing.T) {
 	last := l.host("wan", "192.0.2.5", "", "both", true)
 	l.top.Members[last.index].Transit = true
 	l.link(last, b)
-	relays := map[nebula.PeerID]*host{}
+	relays := map[waysplice.PeerID]*host{}
 	for _, ip := range []string{"192.0.2.3", "192.0.2.4"} {
 		r := l.host("wan", ip, "", "tcp", true)
 		relays[l.top.Members[r.index].ID] = r
@@ -413,7 +413,7 @@ func TestChaosRelayPartition(t *testing.T) {
 	require.Eventually(t, func() bool { return a.node.ConnectPeer(t.Context(), b.ip) == nil }, 12*time.Second, 100*time.Millisecond)
 	path = waitPath(t, a, b, "relay")
 	require.Equal(t, tls.CurveP384, path.TLSGroup)
-	require.Equal(t, []nebula.PeerID{l.top.Members[a.index].ID, l.top.Members[alternate.index].ID, l.top.Members[last.index].ID, l.top.Members[b.index].ID}, path.Circuit)
+	require.Equal(t, []waysplice.PeerID{l.top.Members[a.index].ID, l.top.Members[alternate.index].ID, l.top.Members[last.index].ID, l.top.Members[b.index].ID}, path.Circuit)
 	receipt(t, c, d, 1)
 	l.net.mu.Lock()
 	direct := 0
@@ -449,7 +449,7 @@ func TestChaosHiddenTransit(t *testing.T) {
 	}
 	h.options.Transport.HideEndpoints = true
 	mapped := netip.AddrPortFrom(nat.public.Addr(), nat.bindings[0].port)
-	h.options.Transport.AdvertiseEndpoints = []nebula.Endpoint{{Network: "udp", Address: mapped}}
+	h.options.Transport.AdvertiseEndpoints = []waysplice.Endpoint{{Network: "udp", Address: mapped}}
 	l.start()
 	l.connect(a, left, "udp")
 	l.connect(b, right, "udp")
@@ -460,10 +460,10 @@ func TestChaosHiddenTransit(t *testing.T) {
 	require.Equal(t, mapped, waitPath(t, right, h, "udp").Endpoint)
 	waitPath(t, right, b, "udp")
 
-	circuit := []nebula.PeerID{a.node.ID(), left.node.ID(), h.node.ID(), right.node.ID(), b.node.ID()}
+	circuit := []waysplice.PeerID{a.node.ID(), left.node.ID(), h.node.ID(), right.node.ID(), b.node.ID()}
 	path := l.connect(a, b, "relay")
 	require.Equal(t, circuit, path.Circuit)
-	path.Circuit[1] = nebula.PeerID{}
+	path.Circuit[1] = waysplice.PeerID{}
 	path, ok := a.node.PreferredPath(b.node.ID())
 	require.True(t, ok)
 	require.Equal(t, circuit, path.Circuit)
@@ -472,7 +472,7 @@ func TestChaosHiddenTransit(t *testing.T) {
 	require.Equal(t, back, waitPath(t, b, a, "relay").Circuit)
 
 	var submitted atomic.Bool
-	a.nicOptions.ObserveTransmit = func(r nebula.TransmitResult) {
+	a.nicOptions.ObserveTransmit = func(r waysplice.TransmitResult) {
 		if r.Err == nil && r.Peer == b.node.ID() && r.Transport == "relay" && slices.Equal(r.Circuit, circuit) {
 			submitted.Store(true)
 		}
@@ -547,7 +547,7 @@ func TestMemberWithdrawalIsolation(t *testing.T) {
 	observers := []*host{a, b}
 	var denied atomic.Bool
 	for _, h := range observers {
-		h.options.Auth.CheckChain = func(ctx context.Context, check nebula.ChainCheck) (time.Time, error) {
+		h.options.Auth.CheckChain = func(ctx context.Context, check waysplice.ChainCheck) (time.Time, error) {
 			if denied.Load() && check.Member == withdrawnID {
 				return time.Time{}, errors.New("member withdrawn")
 			}
@@ -590,10 +590,10 @@ func TestMemberWithdrawalIsolation(t *testing.T) {
 		return !active
 	}, 3*time.Second, time.Millisecond)
 	o := a.options
-	o.Transport = nebula.TransportOptions{DialTCP: o.Transport.DialTCP}
-	o.Topology = nebula.Topology{Network: l.top.Network, Members: []nebula.Member{l.top.Members[a.index]}}
-	o.Auth.TrustedEntrypoints = []nebula.PeerID{b.node.ID(), withdrawnID}
-	restarted, err := nebula.New(t.Context(), o)
+	o.Transport = waysplice.TransportOptions{DialTCP: o.Transport.DialTCP}
+	o.Topology = waysplice.Topology{Network: l.top.Network, Members: []waysplice.Member{l.top.Members[a.index]}}
+	o.Auth.TrustedEntrypoints = []waysplice.PeerID{b.node.ID(), withdrawnID}
+	restarted, err := waysplice.New(t.Context(), o)
 	require.NoError(t, err)
 	defer restarted.Close()
 	require.NoError(t, restarted.Start())
@@ -601,7 +601,7 @@ func TestMemberWithdrawalIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, b.node.ID(), id)
 	_, err = restarted.ConnectEndpoint(t.Context(), l.top.Members[x.index].Endpoints[0])
-	require.ErrorIs(t, err, nebula.ErrPathPolicy)
+	require.ErrorIs(t, err, waysplice.ErrPathPolicy)
 }
 
 func TestChaosCloseWithBacklog(t *testing.T) {
@@ -614,9 +614,9 @@ func TestChaosCloseWithBacklog(t *testing.T) {
 	l.start()
 	l.connect(a, b, "udp")
 	var received atomic.Int32
-	_, err := b.node.OpenIPPort(nebula.IPPortOptions{Deliver: func(nebula.PeerID, []byte) { received.Add(1) }})
+	_, err := b.node.OpenIPPort(waysplice.IPPortOptions{Deliver: func(waysplice.PeerID, []byte) { received.Add(1) }})
 	require.NoError(t, err)
-	port, err := a.node.OpenIPPort(nebula.IPPortOptions{Deliver: func(nebula.PeerID, []byte) {}})
+	port, err := a.node.OpenIPPort(waysplice.IPPortOptions{Deliver: func(waysplice.PeerID, []byte) {}})
 	require.NoError(t, err)
 	pkt := make([]byte, 16000)
 	pkt[0], pkt[8], pkt[9] = 0x45, 64, 253
@@ -716,9 +716,9 @@ func TestSeededChaos(t *testing.T) {
 			require.Equal(t, grant.SerialNumber.String(), status.GrantSerial)
 			require.Equal(t, current.Node.Leaf.SerialNumber.String(), status.NodeSerial)
 		case 3:
-			require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), nebula.Blocked))
-			require.ErrorIs(t, a.node.ConnectPeer(t.Context(), b.ip), nebula.ErrPathPolicy)
-			require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), nebula.Auto))
+			require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), waysplice.Blocked))
+			require.ErrorIs(t, a.node.ConnectPeer(t.Context(), b.ip), waysplice.ErrPathPolicy)
+			require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), waysplice.Auto))
 			l.connect(a, b, "udp")
 		}
 		receipt(t, c, d, step)

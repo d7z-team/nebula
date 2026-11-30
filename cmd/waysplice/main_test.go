@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/cmd/internal/serve"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/cmd/internal/serve"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/service/localapi"
 
 	"github.com/stretchr/testify/require"
 )
@@ -52,7 +52,7 @@ func TestServeProcesses(t *testing.T) {
 	opts[2].Transport.TCP4 = hubListener
 	opts[2].Topology.Automatic = true
 	opts[2].Topology.Members = opts[2].Topology.Members[2:]
-	hub, err := nebula.New(ctx, opts[2])
+	hub, err := waysplice.New(ctx, opts[2])
 	require.NoError(t, err)
 	defer hub.Close()
 	require.NoError(t, hub.Start())
@@ -100,7 +100,7 @@ func TestServeProcesses(t *testing.T) {
 			if i == 0 {
 				config += "management: true\n"
 			} else {
-				client.SocketPath = filepath.Join(dir, "run", "nebula.sock")
+				client.SocketPath = filepath.Join(dir, "run", "waysplice.sock")
 				socketArgs = []string{"--socket", client.SocketPath}
 			}
 		}

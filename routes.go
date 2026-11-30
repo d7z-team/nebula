@@ -1,11 +1,11 @@
-package nebula
+package waysplice
 
 import (
 	"fmt"
 	"net/netip"
 	"slices"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // ImportedRoute selects an advertised downstream prefix. Via optionally pins

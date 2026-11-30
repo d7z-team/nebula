@@ -1,4 +1,4 @@
-// Command nebula-tls runs mesh nodes and manages offline credentials.
+// Command waysplice runs mesh nodes and manages offline credentials.
 package main
 
 import (
@@ -11,16 +11,16 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"gopkg.d7z.net/nebula/cmd/internal/admin"
-	pkicmd "gopkg.d7z.net/nebula/cmd/internal/pki"
-	"gopkg.d7z.net/nebula/cmd/internal/serve"
-	"gopkg.d7z.net/nebula/cmd/internal/status"
+	"gopkg.d7z.net/waysplice/cmd/internal/admin"
+	pkicmd "gopkg.d7z.net/waysplice/cmd/internal/pki"
+	"gopkg.d7z.net/waysplice/cmd/internal/serve"
+	"gopkg.d7z.net/waysplice/cmd/internal/status"
 )
 
 var buildVersion string
 
 func main() {
-	const usage = "usage: nebula-tls {serve|status|admin|pki|version} [flags]"
+	const usage = "usage: waysplice {serve|status|admin|pki|version} [flags]"
 	if len(os.Args) == 1 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(1)
@@ -32,7 +32,7 @@ func main() {
 		fmt.Println(usage)
 	case "version":
 		if len(args) != 0 {
-			err = errors.New("usage: nebula-tls version")
+			err = errors.New("usage: waysplice version")
 			break
 		}
 		info, ok := debug.ReadBuildInfo()
@@ -50,7 +50,7 @@ func main() {
 				}
 			}
 		}
-		fmt.Println("nebula-tls", version)
+		fmt.Println("waysplice", version)
 	case "status":
 		err = status.Run(context.Background(), args, os.Stdout, os.Stderr)
 	case "pki":

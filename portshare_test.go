@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"bytes"
@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula/meshwire"
-	"gopkg.d7z.net/nebula/portshare"
+	"gopkg.d7z.net/waysplice/meshwire"
+	"gopkg.d7z.net/waysplice/portshare"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"

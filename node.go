@@ -1,5 +1,5 @@
-// Package nebula carries IP packets between authenticated peers over QUIC or TLS over TCP.
-package nebula
+// Package waysplice carries IP packets between authenticated peers over QUIC or TLS over TCP.
+package waysplice
 
 import (
 	"cmp"
@@ -19,9 +19,9 @@ import (
 	"syscall"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/netlisten"
-	"gopkg.d7z.net/nebula/meshwire"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/internal/netlisten"
+	"gopkg.d7z.net/waysplice/meshwire"
+	"gopkg.d7z.net/waysplice/pki"
 
 	quic "github.com/quic-go/quic-go"
 )

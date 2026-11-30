@@ -23,12 +23,12 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/internal/testutil"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/internal/testutil"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"github.com/stretchr/testify/require"
 )
@@ -102,11 +102,11 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	body.Store(newer)
 	require.NoError(t, update())
 	require.True(t, r.publish())
-	check := nebula.ChainCheck{Chain: site.Chain}
+	check := waysplice.ChainCheck{Chain: site.Chain}
 	_, err = r.check(t.Context(), check)
 	require.ErrorContains(t, err, "revoked certificate")
 	// An identically numbered certificate issued by another CA is independent.
-	_, err = r.check(t.Context(), nebula.ChainCheck{Chain: []*x509.Certificate{site.Chain[0], site.Chain[0]}})
+	_, err = r.check(t.Context(), waysplice.ChainCheck{Chain: []*x509.Certificate{site.Chain[0], site.Chain[0]}})
 	require.NoError(t, err)
 	for _, bad := range [][]byte{initial, signedList(t, root, 3, end), signedList(t, site, 3, end), signedList(t, root, 3, time.Now().Add(-time.Minute)), []byte("incomplete")} {
 		body.Store(bad)
@@ -122,7 +122,7 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	require.True(t, r.publish())
 	nodeCert, err := x509.ParseCertificate(opts[0].Auth.Certificates.Node.Certificate[0])
 	require.NoError(t, err)
-	valid := nebula.ChainCheck{Chain: []*x509.Certificate{nodeCert, root.Chain[0]}}
+	valid := waysplice.ChainCheck{Chain: []*x509.Certificate{nodeCert, root.Chain[0]}}
 	until, err := r.check(t.Context(), valid)
 	require.NoError(t, err)
 	require.Equal(t, later, until)
@@ -151,7 +151,7 @@ func TestCRLRecoveryAcrossRestart(t *testing.T) {
 	require.ErrorContains(t, s.install(expired, false), "update window")
 	_, err = r.check(t.Context(), valid)
 	require.ErrorContains(t, err, "no current CRL")
-	_, err = r.check(t.Context(), nebula.ChainCheck{Chain: []*x509.Certificate{site.Chain[0], site.Chain[0]}})
+	_, err = r.check(t.Context(), waysplice.ChainCheck{Chain: []*x509.Certificate{site.Chain[0], site.Chain[0]}})
 	require.NoError(t, err)
 }
 
@@ -298,7 +298,7 @@ func TestSupplementalCRLRevalidatesSessions(t *testing.T) {
 	c.logger = log.New(io.Discard, "", 0)
 	r, err := c.openRevocations(ctx, false)
 	require.NoError(t, err)
-	_, err = r.check(ctx, nebula.ChainCheck{Chain: append([]*x509.Certificate{leaf}, site.Chain...)})
+	_, err = r.check(ctx, waysplice.ChainCheck{Chain: append([]*x509.Certificate{leaf}, site.Chain...)})
 	require.ErrorContains(t, err, "no current CRL")
 	opts[0].Auth.CheckChain = r.check
 	nodes, err := demo.Listen(ctx, "tcp", opts)
@@ -346,14 +346,14 @@ func TestSupplementalCRLRevalidatesSessions(t *testing.T) {
 		require.NoError(t, e)
 	}
 	manual("revocation:\n  deny_certificates:\n    - grant.pem\n")
-	oldGrant := nebula.ChainCheck{Member: target.ID, Chain: append([]*x509.Certificate{manualGrant}, issuer.Chain...)}
+	oldGrant := waysplice.ChainCheck{Member: target.ID, Chain: append([]*x509.Certificate{manualGrant}, issuer.Chain...)}
 	_, err = r.check(ctx, oldGrant)
 	require.ErrorContains(t, err, "revoked certificate")
 
 	// A renewed certificate with the same public key has a different DER identity.
 	renewed, err := issuer.IssueGrant(targetCSR, enrollment)
 	require.NoError(t, err)
-	check := nebula.ChainCheck{Member: target.ID, Chain: append([]*x509.Certificate{renewed}, issuer.Chain...)}
+	check := waysplice.ChainCheck{Member: target.ID, Chain: append([]*x509.Certificate{renewed}, issuer.Chain...)}
 	_, err = r.check(ctx, check)
 	require.NoError(t, err)
 	manual(fmt.Sprintf("revocation:\n  deny_peers:\n    - %q\n", target.ID.String()))

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula/meshwire"
+	"gopkg.d7z.net/waysplice/meshwire"
 
 	"github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/require"

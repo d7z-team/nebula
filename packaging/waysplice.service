@@ -1,5 +1,5 @@
 [Unit]
-Description=Nebula TLS mesh node
+Description=Waysplice TLS mesh node
 Wants=network-online.target
 After=network-online.target
 
@@ -7,11 +7,11 @@ After=network-online.target
 Type=exec
 User=root
 UMask=0077
-RuntimeDirectory=nebula-tls
+RuntimeDirectory=waysplice
 RuntimeDirectoryMode=0700
-StateDirectory=nebula-tls
+StateDirectory=waysplice
 StateDirectoryMode=0700
-ExecStart=/usr/bin/nebula-tls serve -c /etc/nebula-tls/node.yml
+ExecStart=/usr/bin/waysplice serve -c /etc/waysplice/node.yml
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s

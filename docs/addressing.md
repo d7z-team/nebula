@@ -56,7 +56,7 @@ if err := cluster.ValidateMember(pair); err != nil {
 
 | 目的地址 | 宿主如何写入原始 IP 端口 |
 | --- | --- |
-| 成员主地址 | `port.WriteIP(nebula.PeerID{}, packet)` 根据本机拓扑、有效签名介绍或认证会话确定地址归属。`node.LookupPeer(primary)` 可从这些本地信息中取得完整 ID。 |
+| 成员主地址 | `port.WriteIP(waysplice.PeerID{}, packet)` 根据本机拓扑、有效签名介绍或认证会话确定地址归属。`node.LookupPeer(primary)` 可从这些本地信息中取得完整 ID。 |
 | 广播、组播 | 传入零 ID，由端口按上表确定远端接收者。 |
 | 服务 VIP | `node.AnycastMembers(vip)` 列出拓扑许可的成员和自动模式下有效的签名通告，其中可以包含本机。选定远端后调用 `port.WriteIP(peerID, packet)`。本机服务由宿主栈交付。 |
 | 下游地址 | 传入有相应路由授权的网关 ID。两个网关承载同一前缀时，原始端口的 `Deliver(from, packet)` 提供入站网关的认证 ID，宿主可按该 ID 回包，出站仍须满足命中的固定网关规则。 |
@@ -93,4 +93,4 @@ go run ./examples/anycast
 - 用成员主地址和 `cluster.Subnet(ip).Bits()` 为 NIC 设置掩码，并添加相应的直连路由。IPv4 定向广播依赖 NIC 的实际前缀长度。
 - 将广播、组播及服务地址的路由指向 mesh NIC。独立 VIP 池可单独配置直连路由。广播发送端设置 `SO_BROADCAST`；组播接收端在业务栈加入相应组，并在拓扑声明接收成员。应用选择与该成员匹配的源地址。
 - 在每个服务实例的 NIC 上另行配置 VIP，通常使用 /32 或 /128，并将服务 socket 绑定到 VIP。gVisor 可用 `stack.NeverPrimaryEndpoint` 保留主地址作为普通出站源。已有的本机 VIP 或接口作用域组流量按宿主栈的本地交付规则处理。[网关示例](../examples/gateway/main.go) · [真实 UDP 业务测试](../e2e/addressing_test.go)
-- 自建 gVisor 栈在 NIC 路由中填写网关 IP 时，以该地址查找完整成员身份。使用 `nebulagvisor.NewNetwork` 时，自定义选择器返回成员即选用该成员，返回 `ErrNextHopRequired` 则按静态表最长前缀选择，再回退到自动发现；其他错误交给调用方。访问远端 VIP 时，直连路由配合 `nebulagvisor.Options.ResolveNextHop` 可按业务连接指定实例。使用宿主机路由表、策略路由或 NAT 的接入程序自行配置这些规则。按指定成员估算路由 MTU 可用 `node.RecommendedMTU(peerID, dst.Is6(), int(ep.MTU()))`。gVisor 可基于实际路由 MTU 选择 TCP 段大小。多网关回程可以用 `ObserveReceive` 在协议栈接收前记录实际网关，用 `ResolveNextHop` 为对应业务选择回程。[接入指南](integration.md#ip-收发与网关)
+- 自建 gVisor 栈在 NIC 路由中填写网关 IP 时，以该地址查找完整成员身份。使用 `waysplicegvisor.NewNetwork` 时，自定义选择器返回成员即选用该成员，返回 `ErrNextHopRequired` 则按静态表最长前缀选择，再回退到自动发现；其他错误交给调用方。访问远端 VIP 时，直连路由配合 `waysplicegvisor.Options.ResolveNextHop` 可按业务连接指定实例。使用宿主机路由表、策略路由或 NAT 的接入程序自行配置这些规则。按指定成员估算路由 MTU 可用 `node.RecommendedMTU(peerID, dst.Is6(), int(ep.MTU()))`。gVisor 可基于实际路由 MTU 选择 TCP 段大小。多网关回程可以用 `ObserveReceive` 在协议栈接收前记录实际网关，用 `ResolveNextHop` 为对应业务选择回程。[接入指南](integration.md#ip-收发与网关)

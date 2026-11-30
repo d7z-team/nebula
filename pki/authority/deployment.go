@@ -9,9 +9,9 @@ import (
 	"maps"
 	"slices"
 
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"go.yaml.in/yaml/v3"
 )

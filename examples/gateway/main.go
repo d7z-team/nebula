@@ -11,9 +11,9 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/nebulagvisor"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -47,9 +47,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	options[0].Auth.TrustedEntrypoints = []nebula.PeerID{site.ID, exit.ID}
+	options[0].Auth.TrustedEntrypoints = []waysplice.PeerID{site.ID, exit.ID}
 	for i := range options {
-		options[i].Topology.Members = []nebula.Member{options[i].Topology.Members[i]}
+		options[i].Topology.Members = []waysplice.Member{options[i].Topology.Members[i]}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -81,7 +81,7 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			if !slices.ContainsFunc(matches, func(m nebula.IPMatch) bool {
+			if !slices.ContainsFunc(matches, func(m waysplice.IPMatch) bool {
 				return m.Peer == gw.ID && slices.Contains(gw.RoutedPrefixes, m.Prefix)
 			}) {
 				return fmt.Errorf("missing approved gateway for %s", lan)
@@ -102,8 +102,8 @@ func run() error {
 	var onLink netip.Addr
 	clientStack := stack.New(stackOptions)
 	defer clientStack.Destroy()
-	clientNIC, err := nebulagvisor.NewEndpoint(nodes[0], nebulagvisor.Options{
-		ObserveReceive: func(from nebula.PeerID, packet []byte) { fmt.Printf("IPv%d reply via %s\n", packet[0]>>4, from) },
+	clientNIC, err := waysplicegvisor.NewEndpoint(nodes[0], waysplicegvisor.Options{
+		ObserveReceive: func(from waysplice.PeerID, packet []byte) { fmt.Printf("IPv%d reply via %s\n", packet[0]>>4, from) },
 	})
 	if err != nil {
 		return err
@@ -122,7 +122,7 @@ func run() error {
 		router, host := stack.New(stackOptions), stack.New(stackOptions)
 		defer router.Destroy()
 		defer host.Destroy()
-		mesh, err := nebulagvisor.NewEndpoint(nodes[i+1], nebulagvisor.Options{})
+		mesh, err := waysplicegvisor.NewEndpoint(nodes[i+1], waysplicegvisor.Options{})
 		if err != nil {
 			return err
 		}

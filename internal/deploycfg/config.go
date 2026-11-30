@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/nebulatun"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/waysplicetun"
 )
 
 // PKI selects the node credentials and optional online certificate service.
@@ -41,10 +41,10 @@ type File struct {
 }
 
 type Revocation struct {
-	DenyPeers        []nebula.PeerID `yaml:"deny_peers,omitempty"`
-	DenyCertificates []string        `yaml:"deny_certificates,omitempty"`
-	CacheDir         string          `yaml:"cache_dir,omitempty"`
-	Interval         time.Duration   `yaml:",omitempty"`
+	DenyPeers        []waysplice.PeerID `yaml:"deny_peers,omitempty"`
+	DenyCertificates []string           `yaml:"deny_certificates,omitempty"`
+	CacheDir         string             `yaml:"cache_dir,omitempty"`
+	Interval         time.Duration      `yaml:",omitempty"`
 }
 
 // Deployment contains settings generated for a mesh member.
@@ -73,8 +73,8 @@ type Deployment struct {
 		HostToMesh []Forward `yaml:"host_to_mesh,omitempty"`
 	} `yaml:"forwards,omitempty"`
 	Routes struct {
-		Advertise []netip.Prefix        `yaml:",omitempty"`
-		Accept    nebula.ImportedRoutes `yaml:",omitempty"`
+		Advertise []netip.Prefix           `yaml:",omitempty"`
+		Accept    waysplice.ImportedRoutes `yaml:",omitempty"`
 	} `yaml:"routes,omitempty"`
 }
 
@@ -107,19 +107,19 @@ type PathPolicy struct {
 }
 
 // Parse converts the configured modes and addresses to their canonical forms.
-func (p PathPolicy) Parse() (nebula.PathPolicy, error) {
-	var policy nebula.PathPolicy
+func (p PathPolicy) Parse() (waysplice.PathPolicy, error) {
+	var policy waysplice.PathPolicy
 	switch p.Default {
-	case "", nebula.Auto.String():
-	case nebula.DirectOnly.String():
-		policy.Default = nebula.DirectOnly
+	case "", waysplice.Auto.String():
+	case waysplice.DirectOnly.String():
+		policy.Default = waysplice.DirectOnly
 	default:
 		return policy, errors.New("default must be auto or direct-only")
 	}
 	if len(p.Peers) == 0 {
 		return policy, nil
 	}
-	policy.Peers = make(map[netip.Addr]nebula.PathMode, len(p.Peers))
+	policy.Peers = make(map[netip.Addr]waysplice.PathMode, len(p.Peers))
 	for raw, value := range p.Peers {
 		ip, err := netip.ParseAddr(raw)
 		if err != nil {
@@ -128,14 +128,14 @@ func (p PathPolicy) Parse() (nebula.PathPolicy, error) {
 		if _, exists := policy.Peers[ip]; exists {
 			return policy, fmt.Errorf("peers: duplicate address %s", ip)
 		}
-		var mode nebula.PathMode
+		var mode waysplice.PathMode
 		switch value {
-		case nebula.Auto.String():
-			mode = nebula.Auto
-		case nebula.DirectOnly.String():
-			mode = nebula.DirectOnly
-		case nebula.RelayOnly.String():
-			mode = nebula.RelayOnly
+		case waysplice.Auto.String():
+			mode = waysplice.Auto
+		case waysplice.DirectOnly.String():
+			mode = waysplice.DirectOnly
+		case waysplice.RelayOnly.String():
+			mode = waysplice.RelayOnly
 		default:
 			return policy, fmt.Errorf("peers: %s must use auto, direct-only or relay-only", ip)
 		}
@@ -144,63 +144,63 @@ func (p PathPolicy) Parse() (nebula.PathPolicy, error) {
 	return policy, nil
 }
 
-func (c Deployment) Topology(id pki.Identity) (nebula.Topology, error) {
+func (c Deployment) Topology(id pki.Identity) (waysplice.Topology, error) {
 	if c.MaxCircuits < 0 || c.CircuitsPerNeighbor < 0 {
-		return nebula.Topology{}, errors.New("max_circuits and circuits_per_neighbor must be non-negative")
+		return waysplice.Topology{}, errors.New("max_circuits and circuits_per_neighbor must be non-negative")
 	}
-	local := nebula.Member{
+	local := waysplice.Member{
 		ID: id.ID, IPv4: id.IPv4, IPv6: id.IPv6,
 		Transit: c.Relay, BytesPerSecond: c.BytesPerSecond,
 		RoutedPrefixes: c.Routes.Advertise, AnycastIPs: c.AnycastIPs, MulticastGroups: c.Multicast.Groups,
 	}
 	for _, prefix := range local.RoutedPrefixes {
 		if !id.AllowsRoute(prefix) {
-			return nebula.Topology{}, fmt.Errorf("routes.advertise: %s outside local grant", prefix)
+			return waysplice.Topology{}, fmt.Errorf("routes.advertise: %s outside local grant", prefix)
 		}
 	}
 	for _, vip := range local.AnycastIPs {
 		if !slices.Contains(id.AnycastIPs, vip) {
-			return nebula.Topology{}, fmt.Errorf("anycast_ips: %s outside local grant", vip)
+			return waysplice.Topology{}, fmt.Errorf("anycast_ips: %s outside local grant", vip)
 		}
 	}
 	if !c.Multicast.Enabled && len(c.Multicast.Groups) > 0 {
-		return nebula.Topology{}, errors.New("multicast.groups requires multicast.enabled")
+		return waysplice.Topology{}, errors.New("multicast.groups requires multicast.enabled")
 	}
-	topology := nebula.Topology{
-		Automatic: true, Members: []nebula.Member{local},
+	topology := waysplice.Topology{
+		Automatic: true, Members: []waysplice.Member{local},
 		AcceptRoutes: c.Routes.Accept, EnableBroadcast: c.Broadcast, EnableMulticast: c.Multicast.Enabled,
 	}
 	switch c.Interface.Mode {
 	case "tun":
-		tun := nebulatun.Options{Name: c.Interface.Name, RouteTable: c.Interface.RouteTable}
+		tun := waysplicetun.Options{Name: c.Interface.Name, RouteTable: c.Interface.RouteTable}
 		if err := tun.ValidateRoutes(c.Routes.Accept.Prefixes()); err != nil {
-			return nebula.Topology{}, err
+			return waysplice.Topology{}, err
 		}
 	case DefaultMode, "none", "external":
 		if c.Interface.Name != "" || c.Interface.RouteTable != 0 {
-			return nebula.Topology{}, errors.New("interface.name and route_table require tun")
+			return waysplice.Topology{}, errors.New("interface.name and route_table require tun")
 		}
 	default:
-		return nebula.Topology{}, fmt.Errorf("interface.mode: unknown mode %q", c.Interface.Mode)
+		return waysplice.Topology{}, fmt.Errorf("interface.mode: unknown mode %q", c.Interface.Mode)
 	}
 	if c.Interface.Mode == "none" && (len(c.Routes.Accept)+len(c.Routes.Advertise)+len(c.AnycastIPs) > 0 || c.Interface.MTU != 0) {
-		return nebula.Topology{}, errors.New("routes and MTU require an IP interface")
+		return waysplice.Topology{}, errors.New("routes and MTU require an IP interface")
 	}
-	if mtu := c.Interface.MTU; mtu != 0 && (mtu < nebula.MinMTU || mtu > nebula.MaxIPPacketSize) {
-		return nebula.Topology{}, fmt.Errorf("interface.mtu must be between %d and %d", nebula.MinMTU, nebula.MaxIPPacketSize)
+	if mtu := c.Interface.MTU; mtu != 0 && (mtu < waysplice.MinMTU || mtu > waysplice.MaxIPPacketSize) {
+		return waysplice.Topology{}, fmt.Errorf("interface.mtu must be between %d and %d", waysplice.MinMTU, waysplice.MaxIPPacketSize)
 	}
 	return topology, nil
 }
 
 // StaticEndpoints parses physical entry points in order, coalescing equal addresses.
 // A populated cluster also excludes its reserved mesh addresses.
-func StaticEndpoints(entries []string, cluster pki.Cluster) ([]nebula.Endpoint, error) {
-	var peers []nebula.Endpoint
-	seen := make(map[nebula.Endpoint]bool, len(entries))
+func StaticEndpoints(entries []string, cluster pki.Cluster) ([]waysplice.Endpoint, error) {
+	var peers []waysplice.Endpoint
+	seen := make(map[waysplice.Endpoint]bool, len(entries))
 	for i, raw := range entries {
 		proto, address, _ := strings.Cut(raw, "://")
 		ap, err := netip.ParseAddrPort(address)
-		ep := nebula.Endpoint{Network: proto, Address: ap}
+		ep := waysplice.Endpoint{Network: proto, Address: ap}
 		ip := ap.Addr().WithZone("")
 		if err != nil || !ep.Valid() || cluster.Contains(ip) {
 			return nil, fmt.Errorf("static_peers[%d]: expected physical tcp:// or udp:// endpoint", i)

@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 func ExampleVerifyObjectSignature() {

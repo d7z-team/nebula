@@ -1,4 +1,4 @@
-package nebulatun
+package waysplicetun
 
 import (
 	"cmp"
@@ -7,20 +7,20 @@ import (
 	"net/netip"
 	"os"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/ipdevice"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/ipdevice"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
 // Open creates and configures a Linux TUN device. Start the node before calling Run.
-func Open(n *nebula.Node, o Options) (*Device, error) {
+func Open(n *waysplice.Node, o Options) (*Device, error) {
 	mtu, err := o.validate(n)
 	if err != nil {
 		return nil, err
 	}
-	req, err := unix.NewIfreq(cmp.Or(o.Name, "nebula0"))
+	req, err := unix.NewIfreq(cmp.Or(o.Name, "waysplice0"))
 	if err != nil {
 		return nil, err
 	}
@@ -78,11 +78,11 @@ func Open(n *nebula.Node, o Options) (*Device, error) {
 			return nil, fmt.Errorf("install %s on %s: %w", p, req.Name(), err)
 		}
 	}
-	var resolve func(netip.Addr, []byte) (nebula.PeerID, error)
+	var resolve func(netip.Addr, []byte) (waysplice.PeerID, error)
 	if o.Routes.Len() > 0 {
 		resolve = o.Routes.ResolveNextHop
 	}
-	device, err := ipdevice.Attach(n, f, nebula.IPPortOptions{ResolveNextHop: resolve, ObserveTransmit: o.ObserveTransmit}, nil)
+	device, err := ipdevice.Attach(n, f, waysplice.IPPortOptions{ResolveNextHop: resolve, ObserveTransmit: o.ObserveTransmit}, nil)
 	if err != nil {
 		return nil, err
 	}

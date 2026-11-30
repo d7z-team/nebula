@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/service"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/service"
 )
 
 func main() {
@@ -25,7 +25,7 @@ func main() {
 
 func run(ctx context.Context, path string) (result error) {
 	if path == "" {
-		dir, err := os.MkdirTemp("", "nebula-service-*")
+		dir, err := os.MkdirTemp("", "waysplice-service-*")
 		if err != nil {
 			return err
 		}

@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/nebulagvisor"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -50,29 +50,29 @@ func run() error {
 	service := tcpip.FullAddress{Addr: tcpip.AddrFromSlice(vip.AsSlice()), Port: 8080}
 	local := tcpip.AddrFromSlice(client.IPv4.AsSlice())
 	var bindings sync.Map // Local TCP port -> member, for this one client and service.
-	resolve := func(dst netip.Addr, packet []byte) (nebula.PeerID, error) {
+	resolve := func(dst netip.Addr, packet []byte) (waysplice.PeerID, error) {
 		ip := header.IPv4(packet)
 		if dst != vip || ip.SourceAddress() != local || ip.TransportProtocol() != tcp.ProtocolNumber || ip.More() || ip.FragmentOffset() != 0 {
-			return nebula.PeerID{}, nebula.ErrNextHopRequired
+			return waysplice.PeerID{}, waysplice.ErrNextHopRequired
 		}
 		h := header.TCP(ip.Payload())
 		if len(h) >= header.TCPMinimumSize && h.DestinationPort() == service.Port {
 			if peer, ok := bindings.Load(h.SourcePort()); ok {
-				return peer.(nebula.PeerID), nil
+				return peer.(waysplice.PeerID), nil
 			}
 		}
-		return nebula.PeerID{}, nebula.ErrNextHopRequired
+		return waysplice.PeerID{}, waysplice.ErrNextHopRequired
 	}
 	var clientStack *stack.Stack
 	var services []*gonet.TCPListener
 	for i, n := range nodes {
 		s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol}})
 		defer s.Destroy()
-		var opts nebulagvisor.Options
+		var opts waysplicegvisor.Options
 		if i == 0 {
 			clientStack, opts.ResolveNextHop = s, resolve
 		}
-		ep, err := nebulagvisor.NewEndpoint(n, opts)
+		ep, err := waysplicegvisor.NewEndpoint(n, opts)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func run() error {
 		}
 	}
 	// The application knows the connection tuple before it sends the SYN.
-	dial := func(port uint16, peer nebula.PeerID) (*gonet.TCPConn, error) {
+	dial := func(port uint16, peer waysplice.PeerID) (*gonet.TCPConn, error) {
 		bindings.Store(port, peer)
 		return gonet.DialTCPWithBind(ctx, clientStack, tcpip.FullAddress{Addr: local, Port: port}, service, ipv4.ProtocolNumber)
 	}

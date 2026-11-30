@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/netlisten"
+	"gopkg.d7z.net/waysplice/internal/netlisten"
 )
 
 // Dial opens a new connection to a fixed target. It must honor ctx while dialing.

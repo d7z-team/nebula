@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
 )
 
 func main() {
@@ -21,12 +21,12 @@ func main() {
 
 func run() error {
 	a, r, b := demo.NewHost(1), demo.NewHost(2), demo.NewHost(3)
-	circuit := []nebula.PeerID{a.ID, r.ID, b.ID}
+	circuit := []waysplice.PeerID{a.ID, r.ID, b.ID}
 	r.Restricted = true
 	r.Transit = true
-	a.Links = []nebula.PeerID{circuit[1]}
-	b.Links = []nebula.PeerID{circuit[1]}
-	r.Links = []nebula.PeerID{circuit[0], circuit[2]}
+	a.Links = []waysplice.PeerID{circuit[1]}
+	b.Links = []waysplice.PeerID{circuit[1]}
+	r.Links = []waysplice.PeerID{circuit[0], circuit[2]}
 	options, err := demo.NodeOptions(a, r, b)
 	if err != nil {
 		return err
@@ -35,8 +35,8 @@ func run() error {
 	options[1].InboundCircuitLimits.Default = 8
 	// The relay probes every five seconds and retries offline neighbors every two.
 	options[1].Probe.Interval = 5 * time.Second
-	options[0].PathPolicy = nebula.PathPolicy{Peers: map[netip.Addr]nebula.PathMode{b.IPv4: nebula.RelayOnly}}
-	options[2].PathPolicy = nebula.PathPolicy{Peers: map[netip.Addr]nebula.PathMode{a.IPv4: nebula.RelayOnly}}
+	options[0].PathPolicy = waysplice.PathPolicy{Peers: map[netip.Addr]waysplice.PathMode{b.IPv4: waysplice.RelayOnly}}
+	options[2].PathPolicy = waysplice.PathPolicy{Peers: map[netip.Addr]waysplice.PathMode{a.IPv4: waysplice.RelayOnly}}
 	nodes, err := demo.Listen(context.Background(), "udp", options)
 	if err != nil {
 		return err
@@ -52,14 +52,14 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	// R opens both authorized adjacencies. Either side can then open a circuit stream.
-	for _, neighbor := range []nebula.PeerID{circuit[0], circuit[2]} {
+	for _, neighbor := range []waysplice.PeerID{circuit[0], circuit[2]} {
 		if err := nodes[1].ConnectPeerID(ctx, neighbor); err != nil {
 			return err
 		}
 	}
 	// The hidden relay has no dialable endpoint. Wait for its incoming
 	// connections to be registered at both ends before opening the circuit.
-	for _, edge := range []*nebula.Node{nodes[0], nodes[2]} {
+	for _, edge := range []*waysplice.Node{nodes[0], nodes[2]} {
 		for {
 			if _, ok := edge.PreferredPath(r.ID); ok {
 				break

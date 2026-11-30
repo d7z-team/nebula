@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -51,7 +51,7 @@ func TestGroupDatagrams(t *testing.T) {
 		h.options.Auth.Certificates = l.issueCredentials(h, pki.Issuer{Chain: []*x509.Certificate{site, root}, Signer: key})
 	}
 	l.start()
-	require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), nebula.RelayOnly))
+	require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), waysplice.RelayOnly))
 	l.connect(a, b, "relay")
 	sender, receiver := l.business(a), l.business(b)
 	for i, dst := range []string{"255.255.255.255", "10.13.0.255", "239.1.2.3", "ff02::123", "ff02::1"} {
@@ -96,9 +96,9 @@ func TestAnycastService(t *testing.T) {
 		l.top.Members[h.index].AnycastIPs = vips
 	}
 	var selected atomic.Int32
-	client.nicOptions.ResolveNextHop = func(dst netip.Addr, _ []byte) (nebula.PeerID, error) {
+	client.nicOptions.ResolveNextHop = func(dst netip.Addr, _ []byte) (waysplice.PeerID, error) {
 		if !slices.Contains(vips, dst) {
-			return nebula.PeerID{}, nebula.ErrNextHopRequired
+			return waysplice.PeerID{}, waysplice.ErrNextHopRequired
 		}
 		return servers[selected.Load()].node.ID(), nil
 	}
@@ -156,16 +156,16 @@ func TestAnycastTCPPathChange(t *testing.T) {
 	vip := netip.MustParseAddr("10.13.0.200")
 	l.top.Members[instance.index].AnycastIPs = []netip.Addr{vip}
 	id := l.top.Members[instance.index].ID
-	client.nicOptions.ResolveNextHop = func(netip.Addr, []byte) (nebula.PeerID, error) { return id, nil }
+	client.nicOptions.ResolveNextHop = func(netip.Addr, []byte) (waysplice.PeerID, error) { return id, nil }
 	var direct, relayed atomic.Bool
-	client.nicOptions.ObserveTransmit = func(r nebula.TransmitResult) {
+	client.nicOptions.ObserveTransmit = func(r waysplice.TransmitResult) {
 		if r.Peer != id || r.Destination != vip || r.Err != nil {
 			return
 		}
 		if r.Transport == "udp" && r.Endpoint.IsValid() && len(r.Circuit) == 0 {
 			direct.Store(true)
 		}
-		if r.Transport == "relay" && slices.Equal(r.Circuit, []nebula.PeerID{l.top.Members[client.index].ID, l.top.Members[relay.index].ID, id}) {
+		if r.Transport == "relay" && slices.Equal(r.Circuit, []waysplice.PeerID{l.top.Members[client.index].ID, l.top.Members[relay.index].ID, id}) {
 			relayed.Store(true)
 		}
 	}
@@ -174,7 +174,7 @@ func TestAnycastTCPPathChange(t *testing.T) {
 	c, s := tcpPair(t, l.business(client), l.business(instance), vip.String(), ipv4.ProtocolNumber)
 	roundTrip(t, c, s)
 	require.Eventually(t, direct.Load, time.Second, time.Millisecond)
-	require.NoError(t, client.node.SetPeerPathPolicy(instance.node.ID(), nebula.RelayOnly))
+	require.NoError(t, client.node.SetPeerPathPolicy(instance.node.ID(), waysplice.RelayOnly))
 	l.connect(client, instance, "relay")
 	roundTrip(t, c, s)
 	require.Eventually(t, relayed.Load, time.Second, time.Millisecond)
@@ -189,7 +189,7 @@ func TestRelayTCPWithDuplicateInstance(t *testing.T) {
 	l.link(client, relay)
 	l.link(relay, server)
 	l.top.Members[relay.index].Transit = true
-	duplicate := &host{index: server.index, ip: server.ip, options: nebula.Options{Auth: nebula.AuthOptions{RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]}}}
+	duplicate := &host{index: server.index, ip: server.ip, options: waysplice.Options{Auth: waysplice.AuthOptions{RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]}}}
 	l.addUnderlay(duplicate, "west", "192.0.2.4", "", "udp", false)
 	l.start()
 	l.connect(client, server, "relay")
@@ -200,18 +200,18 @@ func TestRelayTCPWithDuplicateInstance(t *testing.T) {
 	duplicate.options.Topology = l.top
 	duplicate.options.Auth.Certificates = server.options.Auth.Certificates
 	var err error
-	duplicate.node, err = nebula.New(t.Context(), duplicate.options)
+	duplicate.node, err = waysplice.New(t.Context(), duplicate.options)
 	require.NoError(t, err)
 	t.Cleanup(func() { duplicate.node.Close() })
 	var misdelivered atomic.Int32
-	_, err = duplicate.node.OpenIPPort(nebula.IPPortOptions{Deliver: func(nebula.PeerID, []byte) { misdelivered.Add(1) }})
+	_, err = duplicate.node.OpenIPPort(waysplice.IPPortOptions{Deliver: func(waysplice.PeerID, []byte) { misdelivered.Add(1) }})
 	require.NoError(t, err)
 	require.NoError(t, duplicate.node.Start())
-	ep := nebula.Endpoint{Network: "udp", Address: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.4"), meshPort)}
+	ep := waysplice.Endpoint{Network: "udp", Address: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.4"), meshPort)}
 	_, err = client.node.ConnectEndpoint(t.Context(), ep)
-	require.ErrorIs(t, err, nebula.ErrInstanceConflict)
+	require.ErrorIs(t, err, waysplice.ErrInstanceConflict)
 	require.Eventually(t, func() bool {
-		return slices.ContainsFunc(client.node.InspectIP(server.ip), func(o nebula.IPObservation) bool {
+		return slices.ContainsFunc(client.node.InspectIP(server.ip), func(o waysplice.IPObservation) bool {
 			return o.Source == "conflict" && o.Decision == "held out" && o.Instance == duplicate.node.ControlStatus().Instance
 		})
 	}, 4*time.Second, 10*time.Millisecond)

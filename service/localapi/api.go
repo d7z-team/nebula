@@ -5,22 +5,22 @@ import (
 	"net/netip"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // Snapshot contains local node diagnostics.
 type Snapshot struct {
 	Renewals []RenewalStatus `json:"renewals,omitempty"`
 	Revocations
-	Node            nebula.ControlStatus `json:"node"`
-	Addresses       pki.Addresses        `json:"addresses"`
-	DirectPaths     int                  `json:"direct_paths"`
-	DirectNeighbors int                  `json:"direct_neighbors"`
-	RelayPaths      int                  `json:"relay_paths"`
-	Relay           nebula.RelayStatus   `json:"relay"`
-	Forwards        []ForwardStatus      `json:"forwards,omitempty"`
-	Destination     *Destination         `json:"destination,omitempty"`
+	Node            waysplice.ControlStatus `json:"node"`
+	Addresses       pki.Addresses           `json:"addresses"`
+	DirectPaths     int                     `json:"direct_paths"`
+	DirectNeighbors int                     `json:"direct_neighbors"`
+	RelayPaths      int                     `json:"relay_paths"`
+	Relay           waysplice.RelayStatus   `json:"relay"`
+	Forwards        []ForwardStatus         `json:"forwards,omitempty"`
+	Destination     *Destination            `json:"destination,omitempty"`
 }
 
 // ForwardStatus describes one bound listener, including its assigned port.
@@ -34,14 +34,14 @@ type ForwardStatus struct {
 
 // Destination describes local observations for one address.
 type Destination struct {
-	IP           netip.Addr             `json:"ip"`
-	Kind         string                 `json:"kind"`
-	Route        *nebula.ImportedRoute  `json:"route,omitempty"`
-	Gateway      *nebula.PeerID         `json:"gateway,omitempty"`
-	Owner        *nebula.PeerID         `json:"owner,omitempty"`
-	PathPolicy   *PathPolicy            `json:"path_policy,omitempty"`
-	Path         *nebula.PathStatus     `json:"preferred_path,omitempty"`
-	Observations []nebula.IPObservation `json:"observations"`
+	IP           netip.Addr                `json:"ip"`
+	Kind         string                    `json:"kind"`
+	Route        *waysplice.ImportedRoute  `json:"route,omitempty"`
+	Gateway      *waysplice.PeerID         `json:"gateway,omitempty"`
+	Owner        *waysplice.PeerID         `json:"owner,omitempty"`
+	PathPolicy   *PathPolicy               `json:"path_policy,omitempty"`
+	Path         *waysplice.PathStatus     `json:"preferred_path,omitempty"`
+	Observations []waysplice.IPObservation `json:"observations"`
 }
 
 // PathPolicy reports the configured mode and the effective mode for a known peer.

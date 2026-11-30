@@ -15,10 +15,10 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -48,7 +48,7 @@ type config struct {
 	*settings
 	host     Options
 	cluster  pki.Cluster
-	opts     nebula.Options
+	opts     waysplice.Options
 	bindings []deploycfg.Binding
 }
 
@@ -75,12 +75,12 @@ func readCertificate(path string) (*x509.Certificate, error) {
 	return certs[0], nil
 }
 
-func sameCertificateChains(a, b nebula.LocalCertificates) bool {
+func sameCertificateChains(a, b waysplice.LocalCertificates) bool {
 	return slices.EqualFunc(a.Node.Certificate, b.Node.Certificate, bytes.Equal) && slices.EqualFunc(a.Grant, b.Grant, bytes.Equal)
 }
 
-func loadCredentials(c deploycfg.PKI) (nebula.LocalCertificates, []*x509.Certificate, error) {
-	var set nebula.LocalCertificates
+func loadCredentials(c deploycfg.PKI) (waysplice.LocalCertificates, []*x509.Certificate, error) {
+	var set waysplice.LocalCertificates
 	pair, err := tls.LoadX509KeyPair(c.Cert, c.Key)
 	if err != nil {
 		return set, nil, err
@@ -188,7 +188,7 @@ func loadConfig(path string, opts Options) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.opts.MaxCircuits = cmp.Or(c.MaxCircuits, nebula.DefaultMaxCircuits)
+	c.opts.MaxCircuits = cmp.Or(c.MaxCircuits, waysplice.DefaultMaxCircuits)
 	c.opts.InboundCircuitLimits.Default = cmp.Or(c.CircuitsPerNeighbor, c.opts.MaxCircuits/2+c.opts.MaxCircuits%2)
 	c.opts.Topology, err = c.Topology(id)
 	if err != nil {

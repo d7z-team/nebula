@@ -12,8 +12,8 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
 
 	bolt "go.etcd.io/bbolt"
 )

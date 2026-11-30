@@ -21,7 +21,7 @@ defer tcp.Close()
 defer udp.Close()
 
 opts.Transport.TCP4, opts.Transport.UDP4 = tcp.Mesh(), udp.Mesh()
-node, err := nebula.New(ctx, opts)
+node, err := waysplice.New(ctx, opts)
 if err != nil {
     return err
 }
@@ -54,7 +54,7 @@ case <-ctx.Done():
 
 ## 数据归属
 
-宿主自行创建 mesh QUIC transport 时，可直接在监听或拨号前调用配置方法。它设置 `transport.ConnectionIDGenerator` 和 `config.Tracer`，供分流器识别连接 ID 和无状态复位。监听和拨号使用同一份 QUIC 配置，TLS 的 `NextProtos` 只包含分流器使用的有效标识，可用 `meshwire.ResolveALPN` 将空配置解析为默认值。使用 `nebula.Node` 时这些设置由节点完成。
+宿主自行创建 mesh QUIC transport 时，可直接在监听或拨号前调用配置方法。它设置 `transport.ConnectionIDGenerator` 和 `config.Tracer`，供分流器识别连接 ID 和无状态复位。监听和拨号使用同一份 QUIC 配置，TLS 的 `NextProtos` 只包含分流器使用的有效标识，可用 `meshwire.ResolveALPN` 将空配置解析为默认值。使用 `waysplice.Node` 时这些设置由节点完成。
 
 ```go
 socket := udp.Mesh()

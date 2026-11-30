@@ -11,9 +11,9 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/service/localapi"
 )
 
 type managementRequest struct {
@@ -48,7 +48,7 @@ func (s *Service) report(ctx context.Context, reload bool) (localapi.Report, err
 func (s *Service) Reload(ctx context.Context) (localapi.Report, error) { return s.report(ctx, true) }
 
 // Paths lists established paths.
-func (s *Service) Paths(ctx context.Context) ([]nebula.PathStatus, error) {
+func (s *Service) Paths(ctx context.Context) ([]waysplice.PathStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -59,15 +59,15 @@ func (s *Service) Paths(ctx context.Context) ([]nebula.PathStatus, error) {
 }
 
 // SetRelayDraining controls admission of new transit circuits.
-func (s *Service) SetRelayDraining(ctx context.Context, enabled bool) (nebula.RelayStatus, error) {
+func (s *Service) SetRelayDraining(ctx context.Context, enabled bool) (waysplice.RelayStatus, error) {
 	if err := ctx.Err(); err != nil {
-		return nebula.RelayStatus{}, err
+		return waysplice.RelayStatus{}, err
 	}
 	if err := context.Cause(s.ctx); err != nil {
-		return nebula.RelayStatus{}, err
+		return waysplice.RelayStatus{}, err
 	}
 	if err := s.node.SetTransitDraining(enabled); err != nil {
-		return nebula.RelayStatus{}, err
+		return waysplice.RelayStatus{}, err
 	}
 	return s.node.RelayStatus(), nil
 }
@@ -92,7 +92,7 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 	snapshot.Destination = d
 	cluster := node.Cluster()
 	v4, _ := cluster.MemberPrefixes()
-	var peer nebula.PeerID
+	var peer waysplice.PeerID
 	switch {
 	case ip.IsMulticast():
 		d.Kind = "multicast"
@@ -104,7 +104,7 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		d.Kind = "primary"
 		id, configured, effective := node.PeerPathPolicyByIP(ip)
 		peer = id
-		if id != (nebula.PeerID{}) {
+		if id != (waysplice.PeerID{}) {
 			d.Owner = &id
 		}
 		if id != node.ID() {
@@ -118,7 +118,7 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 		if rule.Prefix.IsValid() {
 			d.Route = &rule
 		}
-		if id != (nebula.PeerID{}) {
+		if id != (waysplice.PeerID{}) {
 			peer = id
 			d.Gateway = &id
 			configured, effective := node.PeerPathPolicy(id)
@@ -128,7 +128,7 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 			d.PathPolicy = pathPolicyStatus(id, configured, effective)
 		}
 	}
-	if peer != (nebula.PeerID{}) {
+	if peer != (waysplice.PeerID{}) {
 		if p, ok := node.PreferredPath(peer); ok {
 			d.Path = &p
 		}
@@ -136,9 +136,9 @@ func (s *Service) Status(ctx context.Context, ip netip.Addr) (localapi.Snapshot,
 	return snapshot, nil
 }
 
-func pathPolicyStatus(peer nebula.PeerID, configured, effective nebula.PathMode) *localapi.PathPolicy {
+func pathPolicyStatus(peer waysplice.PeerID, configured, effective waysplice.PathMode) *localapi.PathPolicy {
 	status := &localapi.PathPolicy{Configured: configured.String()}
-	if peer != (nebula.PeerID{}) {
+	if peer != (waysplice.PeerID{}) {
 		status.Effective = effective.String()
 	}
 	return status

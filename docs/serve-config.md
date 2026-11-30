@@ -1,6 +1,6 @@
-# nebula-tls serve 配置参考
+# waysplice serve 配置参考
 
-`nebula-tls serve -c node.yml` 读取一个 YAML 文档，拒绝未知字段。命令默认读取当前目录的 `node.yml`，Linux 安装包的服务读取 `/etc/nebula-tls/node.yml`。配置里的相对路径以 `node.yml` 所在目录为基准。时长写作 `500ms`、`4s`、`5m` 等。`nebula-tls serve -check -c node.yml` 离线校验证书、配置、路由和已有 CRL 缓存。实际启动时才绑定监听、接入网卡和下载远程名单。[最小配置](../examples/config/minimal.yml) · [Linux 服务](serve.md#安装-linux-服务)
+`waysplice serve -c node.yml` 读取一个 YAML 文档，拒绝未知字段。命令默认读取当前目录的 `node.yml`，Linux 安装包的服务读取 `/etc/waysplice/node.yml`。配置里的相对路径以 `node.yml` 所在目录为基准。时长写作 `500ms`、`4s`、`5m` 等。`waysplice serve -check -c node.yml` 离线校验证书、配置、路由和已有 CRL 缓存。实际启动时才绑定监听、接入网卡和下载远程名单。[最小配置](../examples/config/minimal.yml) · [Linux 服务](serve.md#安装-linux-服务)
 
 ## 节点配置
 
@@ -24,16 +24,16 @@
 | `transport.advertise.udp`、`.tcp` | 无显式通告地址 | 发布可达的物理 IP:端口列表，物理地址位于成员网段及 VIP 池之外 |
 | `transport.hide_endpoints` | `false` | 隐藏成员介绍中的本机物理端点；直接相连的邻居仍能看到对端套接字地址 |
 | `transport.socket_mark` | `0` | Linux 外层套接字及宿主侧 CRL、续约请求的 fwmark；配合系统策略路由 |
-| `transport.alpn` | `nebula-mesh` | TLS/QUIC 的 ALPN，1 至 255 字节；互联节点使用相同值 |
+| `transport.alpn` | `waysplice-mesh` | TLS/QUIC 的 ALPN，1 至 255 字节；互联节点使用相同值 |
 | `transport.curve_preferences` | Go TLS 默认 | TLS 密钥交换组名列表，可用名称为 CurveP256、CurveP384、CurveP521、X25519、X25519MLKEM768、SecP256r1MLKEM768、SecP384r1MLKEM1024、MLKEM1024，以 Go 的字符串拼写为准 |
 | `dial_timeout` | `4s` | 连接拨号超时 |
 | `probe.interval`、`probe.failure_threshold` | `2s`、`3` | 路径探测目标间隔、关闭路径所需的连续失败次数 |
 | `interface.mode` | `netstack` | `netstack` 提供用户态双栈及端口映射；`tun` 接入 Linux 主机；`external` 供嵌入应用调用 `service.Start` 并通过 `Options.OpenInterface` 交付设备；`none` 仅运行节点传输和发现等能力 |
-| `interface.name`、`interface.route_table` | `nebula0`、主路由表 | 仅用于 Linux TUN。导入 IPv4 或 IPv6 的默认路由时须指定独立路由表，并为对应地址族配置宿主策略规则 |
+| `interface.name`、`interface.route_table` | `waysplice0`、主路由表 | 仅用于 Linux TUN。导入 IPv4 或 IPv6 的默认路由时须指定独立路由表，并为对应地址族配置宿主策略规则 |
 | `interface.mtu` | `1300` | 网卡 MTU，以字节计，最小 1280，最大为节点收包上限。适用于 tun、netstack 和 external |
 | `routes.advertise` | 空列表 | 本机提供的下游 CIDR，须在本机授权内。站点转发由 Linux TUN 所在的系统网络栈或外部 VPN 宿主负责。[站点网关](serve.md#linux-主机与站点网关) |
 | `routes.accept` | 空列表 | 每项填写集群许可内的目的 `prefix`，可选的 `via` 为其他节点的 IPv4 或 IPv6 集群主地址。相同前缀只填一次，重叠时按最长本地前缀。省略网关则自动选路，指定网关则仅使用它对该目的有效的签名通告。三个 IP 接口模式共用此策略。IPv4 和 IPv6 默认出口分别配置。变更前缀或网关需重启，仅调整顺序无需重启。 |
-| `forwards.mesh_to_host`、`forwards.host_to_mesh` | 空列表 | 仅限 netstack。每项必填 `protocol`（tcp/udp）、`listen`、`target`。宿主监听和目标用明确 IP:端口；集群监听可选单个主地址或已启用的 VIP。`:端口` 同时监听两个主地址，端口为 1–65535。显式 IP 监听可填端口 0 自动分配，实际端口见 `nebula-tls status`。目标端口须非零。IPv6 端口地址形如 `"[fd13::2]:53"` |
+| `forwards.mesh_to_host`、`forwards.host_to_mesh` | 空列表 | 仅限 netstack。每项必填 `protocol`（tcp/udp）、`listen`、`target`。宿主监听和目标用明确 IP:端口；集群监听可选单个主地址或已启用的 VIP。`:端口` 同时监听两个主地址，端口为 1–65535。显式 IP 监听可填端口 0 自动分配，实际端口见 `waysplice status`。目标端口须非零。IPv6 端口地址形如 `"[fd13::2]:53"` |
 
 原路径的本机凭据、手动吊销名单和 `path_policy` 支持在线重载。配置了证书服务或签发者规则时，更换授权签发链需要重启。其他启动配置变更也需重启，重载报告的 `restart_required` 列出检测到的变化。[重载操作与日志](serve.md#在线重载)
 
@@ -65,7 +65,7 @@ path_policy:
 
 ```yaml
 pki:
-  service: https://pki.example.org/nebula
+  service: https://pki.example.org/waysplice
   renew:
     - identity
     - grant

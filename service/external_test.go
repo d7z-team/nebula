@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/service"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/service"
 
 	"github.com/stretchr/testify/require"
 )
@@ -36,7 +36,7 @@ func TestExternalDeviceRecovery(t *testing.T) {
 	remote := nodes[0]
 	defer remote.Close()
 	received := make(chan []byte, 1)
-	port, err := remote.OpenIPPort(nebula.IPPortOptions{Deliver: func(_ nebula.PeerID, p []byte) {
+	port, err := remote.OpenIPPort(waysplice.IPPortOptions{Deliver: func(_ waysplice.PeerID, p []byte) {
 		select {
 		case received <- bytes.Clone(p):
 		case <-ctx.Done():
@@ -86,7 +86,7 @@ func TestExternalDeviceRecovery(t *testing.T) {
 	require.Contains(t, plan.Routes, netip.MustParsePrefix("0.0.0.0/0"))
 	snapshot, err := svc.Status(ctx, netip.MustParseAddr("172.30.0.1"))
 	require.NoError(t, err)
-	require.Equal(t, &nebula.ImportedRoute{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Via: netip.MustParseAddr("fd13::3")}, snapshot.Destination.Route)
+	require.Equal(t, &waysplice.ImportedRoute{Prefix: netip.MustParsePrefix("0.0.0.0/0"), Via: netip.MustParseAddr("fd13::3")}, snapshot.Destination.Route)
 	require.Nil(t, snapshot.Destination.Gateway)
 	require.Equal(t, a.AnycastIPs, plan.AnycastIPs)
 	require.EqualValues(t, 1400, plan.MTU)
@@ -123,7 +123,7 @@ func TestExternalDeviceRecovery(t *testing.T) {
 		device, app = net.Pipe()
 		defer app.Close()
 		broken := host
-		broken.SocketPath = filepath.Join(dir, "run", "nebula.sock")
+		broken.SocketPath = filepath.Join(dir, "run", "waysplice.sock")
 		require.NoError(t, os.Mkdir(filepath.Dir(broken.SocketPath), 0o700))
 		require.NoError(t, os.WriteFile(broken.SocketPath, []byte("occupied"), 0o600))
 		_, err = service.Start(ctx, path, broken)

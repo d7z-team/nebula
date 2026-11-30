@@ -1,4 +1,4 @@
-package nebula_test
+package waysplice_test
 
 import (
 	"context"
@@ -8,9 +8,9 @@ import (
 	"net/netip"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 func ExampleIPPort_WriteIP() {
@@ -35,10 +35,10 @@ func ExampleIPPort_WriteIP() {
 		}
 	}
 
-	result := make(chan nebula.TransmitResult, 1)
-	port, err := nodes[0].OpenIPPort(nebula.IPPortOptions{
-		Deliver:         func(nebula.PeerID, []byte) {},
-		ObserveTransmit: func(r nebula.TransmitResult) { result <- r },
+	result := make(chan waysplice.TransmitResult, 1)
+	port, err := nodes[0].OpenIPPort(waysplice.IPPortOptions{
+		Deliver:         func(waysplice.PeerID, []byte) {},
+		ObserveTransmit: func(r waysplice.TransmitResult) { result <- r },
 	})
 	if err != nil {
 		panic(err)
@@ -48,13 +48,13 @@ func ExampleIPPort_WriteIP() {
 	binary.BigEndian.PutUint16(packet[4:6], uint16(len(packet)-40))
 	copy(packet[8:24], a.IPv6.AsSlice())
 	copy(packet[24:40], b.IPv6.AsSlice())
-	if err := port.WriteIP(nebula.PeerID{}, packet); err != nil {
+	if err := port.WriteIP(waysplice.PeerID{}, packet); err != nil {
 		panic(err)
 	}
 	fmt.Println("queued")
 	select {
 	case r := <-result:
-		fmt.Println("exceeds peer limit:", errors.Is(r.Err, nebula.ErrPacketTooLarge))
+		fmt.Println("exceeds peer limit:", errors.Is(r.Err, waysplice.ErrPacketTooLarge))
 	case <-ctx.Done():
 		panic(ctx.Err())
 	}
@@ -65,9 +65,9 @@ func ExampleIPPort_WriteIP() {
 
 func ExampleTopology_Validate() {
 	// A host can preflight its approved topology before binding any sockets.
-	topology := nebula.Topology{
+	topology := waysplice.Topology{
 		Network: "demo",
-		Members: []nebula.Member{demo.NewHost(1).Member},
+		Members: []waysplice.Member{demo.NewHost(1).Member},
 	}
 	_, issuer, err := demo.NewIssuers()
 	if err != nil {
@@ -95,8 +95,8 @@ func ExampleNode_ResolveIP() {
 	if err != nil {
 		panic(err)
 	}
-	opts[0].Auth.TrustedEntrypoints = []nebula.PeerID{gateway.ID}
-	opts[0].Topology.Members = []nebula.Member{client.Member}
+	opts[0].Auth.TrustedEntrypoints = []waysplice.PeerID{gateway.ID}
+	opts[0].Topology.Members = []waysplice.Member{client.Member}
 	nodes, err := demo.Listen(ctx, "tcp", opts)
 	if err != nil {
 		panic(err)

@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"slices"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/service/localapi"
 )
 
 // The active configuration contains unique values.
@@ -78,7 +78,7 @@ func (c *config) restartFields(next *settings) []string {
 
 // reload applies independent settings. The monitor owns
 // the snapshots and serializes local changes with remote CRL installation.
-func (c *config) reload(ctx context.Context, node *nebula.Node, r *revocations) localapi.Report {
+func (c *config) reload(ctx context.Context, node *waysplice.Node, r *revocations) localapi.Report {
 	var report localapi.Report
 	record := func(name string, changed bool, err error) {
 		switch {

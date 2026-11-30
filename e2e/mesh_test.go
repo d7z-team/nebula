@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/meshwire"
-	"gopkg.d7z.net/nebula/nebulagvisor"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/portshare"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/meshwire"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/portshare"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
 
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -36,7 +36,7 @@ var sharedPorts = flag.Bool("portshare", false, "use shared underlay sockets for
 type lab struct {
 	t      *testing.T
 	net    *network
-	top    nebula.Topology
+	top    waysplice.Topology
 	issuer pki.Issuer
 	root   pki.Issuer
 	hosts  []*host
@@ -46,9 +46,9 @@ type host struct {
 	key        crypto.Signer
 	index      int
 	ip         netip.Addr
-	options    nebula.Options
-	nicOptions nebulagvisor.Options
-	node       *nebula.Node
+	options    waysplice.Options
+	nicOptions waysplicegvisor.Options
+	node       *waysplice.Node
 }
 
 func newLab(t *testing.T) *lab {
@@ -75,13 +75,13 @@ func newLab(t *testing.T) *lab {
 	require.NoError(t, err)
 	return &lab{
 		t: t, net: newNetwork(), root: authority, issuer: pki.Issuer{Chain: []*x509.Certificate{clusterCA}, Signer: key},
-		top: nebula.Topology{
+		top: waysplice.Topology{
 			Network: "lab",
 		},
 	}
 }
 
-func (l *lab) issueCredentials(h *host, issuer pki.Issuer) nebula.LocalCertificates {
+func (l *lab) issueCredentials(h *host, issuer pki.Issuer) waysplice.LocalCertificates {
 	t := l.t
 	t.Helper()
 	key, m := h.key, l.top.Members[h.index]
@@ -100,7 +100,7 @@ func (l *lab) issueCredentials(h *host, issuer pki.Issuer) nebula.LocalCertifica
 	}
 	node, err := l.root.IssueNode(req, approved, leaf.NotBefore, leaf.NotAfter)
 	require.NoError(t, err)
-	return nebula.LocalCertificates{Node: tls.Certificate{Certificate: [][]byte{node.Raw}, PrivateKey: key, Leaf: node}, Grant: chain}
+	return waysplice.LocalCertificates{Node: tls.Certificate{Certificate: [][]byte{node.Raw}, PrivateKey: key, Leaf: node}, Grant: chain}
 }
 
 // Each host owns its underlay stack. All TCP dials, including failed dials,
@@ -113,9 +113,9 @@ func (l *lab) host(segment, physical, via, transport string, publish bool) *host
 	require.NoError(l.t, err)
 	id, err := pki.NewPeerID(key.Public())
 	require.NoError(l.t, err)
-	member := nebula.Member{ID: id, IPv4: ip, IPv6: netip.MustParseAddr(fmt.Sprintf("fd42::%x", number))}
-	h := &host{key: key, index: len(l.hosts), ip: ip, options: nebula.Options{
-		Auth:                nebula.AuthOptions{RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]},
+	member := waysplice.Member{ID: id, IPv4: ip, IPv6: netip.MustParseAddr(fmt.Sprintf("fd42::%x", number))}
+	h := &host{key: key, index: len(l.hosts), ip: ip, options: waysplice.Options{
+		Auth:                waysplice.AuthOptions{RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]},
 		MaintenanceInterval: 140 * time.Millisecond,
 		DialTimeout:         650 * time.Millisecond,
 	}}
@@ -154,7 +154,7 @@ func (l *lab) addUnderlay(h *host, segment, physical, via, transport string, pub
 			h.options.Transport.UDP6 = input
 		}
 		if publish {
-			m.Endpoints = append(m.Endpoints, nebula.Endpoint{Network: "udp", Address: netip.AddrPortFrom(a, meshPort)})
+			m.Endpoints = append(m.Endpoints, waysplice.Endpoint{Network: "udp", Address: netip.AddrPortFrom(a, meshPort)})
 		}
 	}
 	if transport != "udp" {
@@ -174,7 +174,7 @@ func (l *lab) addUnderlay(h *host, segment, physical, via, transport string, pub
 			h.options.Transport.TCP6 = input
 		}
 		if publish {
-			m.Endpoints = append(m.Endpoints, nebula.Endpoint{Network: "tcp", Address: netip.AddrPortFrom(a, meshPort)})
+			m.Endpoints = append(m.Endpoints, waysplice.Endpoint{Network: "tcp", Address: netip.AddrPortFrom(a, meshPort)})
 		}
 	}
 	previousDial := h.options.Transport.DialTCP
@@ -207,7 +207,7 @@ func (l *lab) start() {
 		}
 		o := h.options
 		o.Topology = l.top
-		n, err := nebula.New(context.Background(), o)
+		n, err := waysplice.New(context.Background(), o)
 		require.NoError(l.t, err)
 		h.node = n
 		l.t.Cleanup(func() { n.Close() })
@@ -225,9 +225,9 @@ func (l *lab) start() {
 	})
 }
 
-func waitPath(t *testing.T, a, b *host, kind string) nebula.PathStatus {
+func waitPath(t *testing.T, a, b *host, kind string) waysplice.PathStatus {
 	t.Helper()
-	var path nebula.PathStatus
+	var path waysplice.PathStatus
 	require.Eventually(t, func() bool {
 		var ok bool
 		path, ok = a.node.PreferredPath(b.node.ID())
@@ -237,7 +237,7 @@ func waitPath(t *testing.T, a, b *host, kind string) nebula.PathStatus {
 	return path
 }
 
-func (l *lab) connect(a, b *host, kind string) nebula.PathStatus {
+func (l *lab) connect(a, b *host, kind string) waysplice.PathStatus {
 	l.t.Helper()
 	ctx, cancel := context.WithTimeout(l.t.Context(), 10*time.Second)
 	defer cancel()
@@ -249,7 +249,7 @@ func (l *lab) connect(a, b *host, kind string) nebula.PathStatus {
 func (l *lab) business(h *host) *stack.Stack {
 	l.t.Helper()
 	s := newStack(l.t)
-	ep, err := nebulagvisor.NewEndpoint(h.node, h.nicOptions)
+	ep, err := waysplicegvisor.NewEndpoint(h.node, h.nicOptions)
 	require.NoError(l.t, err)
 	l.t.Cleanup(func() {
 		if l.t.Failed() {
@@ -270,7 +270,7 @@ func (l *lab) business(h *host) *stack.Stack {
 	return s
 }
 
-func forwardingPair(t *testing.T) (client, gateway *nebula.Node) {
+func forwardingPair(t *testing.T) (client, gateway *waysplice.Node) {
 	t.Helper()
 	l := newLab(t)
 	g := l.host("wan", "192.0.2.1", "", "both", true)

@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/service/internal/localsocket"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/service/internal/localsocket"
 )
 
 // Package builds can set defaultSocketPath with a linker flag.
@@ -29,9 +29,9 @@ func DefaultSocket() string {
 	}
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(os.TempDir(), fmt.Sprintf("nebula-%d", os.Geteuid()))
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("waysplice-%d", os.Geteuid()))
 	}
-	return filepath.Join(dir, "nebula.sock")
+	return filepath.Join(dir, "waysplice.sock")
 }
 
 // Client manages a running service on a private Linux Unix socket.
@@ -81,8 +81,8 @@ func (c Client) Status(ctx context.Context, ip netip.Addr) (Snapshot, error) {
 }
 
 // Paths lists established paths.
-func (c Client) Paths(ctx context.Context) ([]nebula.PathStatus, error) {
-	var result []nebula.PathStatus
+func (c Client) Paths(ctx context.Context) ([]waysplice.PathStatus, error) {
+	var result []waysplice.PathStatus
 	err := c.request(ctx, http.MethodGet, "/paths", "", &result)
 	return result, err
 }
@@ -95,8 +95,8 @@ func (c Client) Reload(ctx context.Context) (Report, error) {
 }
 
 // SetRelayDraining controls admission of new transit circuits.
-func (c Client) SetRelayDraining(ctx context.Context, enabled bool) (nebula.RelayStatus, error) {
-	var result nebula.RelayStatus
+func (c Client) SetRelayDraining(ctx context.Context, enabled bool) (waysplice.RelayStatus, error) {
+	var result waysplice.RelayStatus
 	err := c.request(ctx, http.MethodPut, "/relay/drain", `{"enabled":`+strconv.FormatBool(enabled)+"}", &result)
 	return result, err
 }

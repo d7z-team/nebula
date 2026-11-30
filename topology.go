@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // Endpoint identifies a UDP or TCP address on the physical network.

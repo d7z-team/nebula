@@ -10,8 +10,8 @@ import (
 	"log"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
 )
 
 func main() {
@@ -56,7 +56,7 @@ func run(hybrid bool) error {
 	}
 	fmt.Printf("connected to Alice over %s with %s\n", path.Transport, path.TLSGroup)
 	received := make(chan []byte, 1)
-	_, err = alice.OpenIPPort(nebula.IPPortOptions{Deliver: func(_ nebula.PeerID, b []byte) {
+	_, err = alice.OpenIPPort(waysplice.IPPortOptions{Deliver: func(_ waysplice.PeerID, b []byte) {
 		select {
 		case received <- bytes.Clone(b):
 		case <-ctx.Done():
@@ -65,7 +65,7 @@ func run(hybrid bool) error {
 	if err != nil {
 		return err
 	}
-	tx, err := bob.OpenIPPort(nebula.IPPortOptions{Deliver: func(nebula.PeerID, []byte) {}})
+	tx, err := bob.OpenIPPort(waysplice.IPPortOptions{Deliver: func(waysplice.PeerID, []byte) {}})
 	if err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func run(hybrid bool) error {
 	packet[0], packet[6], packet[7] = 0x60, 59, 64
 	copy(packet[8:24], b.IPv6.AsSlice())
 	copy(packet[24:40], a.IPv6.AsSlice())
-	if err := tx.WriteIP(nebula.PeerID{}, packet); err != nil {
+	if err := tx.WriteIP(waysplice.PeerID{}, packet); err != nil {
 		return err
 	}
 	select {

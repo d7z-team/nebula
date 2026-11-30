@@ -18,17 +18,17 @@ declare global {
 }
 
 test('issue, inspect, renew and revoke a member', async ({ page }) => {
-  const binary = resolve(process.env.NEBULA_BIN || '../../../build/nebula-tls')
+  const binary = resolve(process.env.WAYSPLICE_BIN || '../../../build/waysplice')
   await access(binary).catch(() => {
-    throw new Error('Build the Admin UI and binary with make build, or set NEBULA_BIN.')
+    throw new Error('Build the Admin UI and binary with make build, or set WAYSPLICE_BIN.')
   })
-  const dir = await mkdtemp(join(tmpdir(), 'nebula-panel-'))
+  const dir = await mkdtemp(join(tmpdir(), 'waysplice-panel-'))
   async function startPanel() {
     const server = spawn(binary, ['admin', '--dir', join(dir, 'signing')], {
       stdio: ['ignore', 'ignore', 'pipe']
     })
     const exit = once(server, 'exit')
-    const prefix = 'nebula-tls admin: '
+    const prefix = 'waysplice admin: '
     for await (const line of createInterface({ input: server.stderr })) {
       if (line.startsWith(prefix)) return { server, exit, address: line.slice(prefix.length) }
     }
@@ -127,7 +127,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await page.getByRole('switch', { name: '节点身份自动续约' }).click()
     await expect(page.getByRole('button', { name: '签发并预览' })).toBeDisabled()
     await page.getByRole('group', { name: '节点身份', exact: true }).getByRole('button', { name: '设置地址' }).click()
-    await page.getByLabel('节点访问地址').fill('https://issuer.example.org/nebula')
+    await page.getByLabel('节点访问地址').fill('https://issuer.example.org/waysplice')
     await click('保存地址')
     await expect(page.getByPlaceholder('edge-01')).toHaveValue('edge-01')
     await expect(page.getByRole('switch', { name: '节点身份自动续约' })).toBeChecked()
@@ -218,7 +218,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     const zip = await download('导出 ZIP', 'edge-01.zip')
     assert.equal(createHash('sha256').update(zip).digest('hex'), await page.evaluate(() => window.issuedHash))
     const yaml = strFromU8(unzipSync(zip)['node.yml'])
-    assert.match(yaml, /service: https:\/\/issuer\.example\.org\/nebula/)
+    assert.match(yaml, /service: https:\/\/issuer\.example\.org\/waysplice/)
     assert.match(yaml, /renew:\s+- grant\s+- identity/)
     assert.ok(unzipSync(zip)['pki/issuers.yml'])
     assert.match(yaml, /max_circuits: 1024/)
@@ -265,7 +265,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await page.goto(grantPage)
     await page.getByText('部署配置', { exact: true }).click()
     const renewals = page.getByRole('table', { name: '证书服务' })
-    await expect(renewals.getByText('https://issuer.example.org/nebula', { exact: false })).toHaveCount(2)
+    await expect(renewals.getByText('https://issuer.example.org/waysplice', { exact: false })).toHaveCount(2)
     await click('证书服务')
     await page.getByLabel('节点访问地址').fill('')
     await click('保存地址')

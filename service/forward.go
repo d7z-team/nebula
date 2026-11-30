@@ -7,10 +7,10 @@ import (
 	"net/netip"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/nebulagvisor"
-	"gopkg.d7z.net/nebula/portmap"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/portmap"
+	"gopkg.d7z.net/waysplice/service/localapi"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
 )
 
 type boundForward struct {
@@ -19,7 +19,7 @@ type boundForward struct {
 	run      func() error
 }
 
-func openForward(ctx context.Context, b deploycfg.Binding, n *nebulagvisor.Network) (boundForward, error) {
+func openForward(ctx context.Context, b deploycfg.Binding, n *waysplicegvisor.Network) (boundForward, error) {
 	dialContext := n.DialContext
 	direction := "host_to_mesh"
 	if b.Mesh {

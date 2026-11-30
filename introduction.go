@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"time"
 	"weak"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 const (

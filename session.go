@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"github.com/hashicorp/yamux"
 	quic "github.com/quic-go/quic-go"

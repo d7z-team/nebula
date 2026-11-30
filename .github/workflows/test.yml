@@ -71,11 +71,11 @@ jobs:
           go-version: '1.27'
       - name: Exercise the native Linux interface and downstream routing
         run: |
-          go build -o "$RUNNER_TEMP/nebula-tls" ./cmd/nebula-tls
+          go build -o "$RUNNER_TEMP/waysplice" ./cmd/waysplice
           go build -o "$RUNNER_TEMP/tun-demo" ./examples/tun
           sudo modprobe tun
           sudo unshare --net bash -ec 'ip link set lo up; exec "$1"' _ "$RUNNER_TEMP/tun-demo"
-          sudo bash e2e/linux/tun.sh "$RUNNER_TEMP/nebula-tls"
+          sudo bash e2e/linux/tun.sh "$RUNNER_TEMP/waysplice"
       - name: Verify IPv4 TTL and IPv6 hop limit with the deployment patch
         run: |
           go mod vendor

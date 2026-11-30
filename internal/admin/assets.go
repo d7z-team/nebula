@@ -18,7 +18,7 @@ func panelHandler(management http.Handler, listener string) (http.Handler, error
 	assets := http.FileServerFS(files)
 	if _, err := fs.Stat(files, "index.html"); err != nil {
 		assets = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "Admin UI assets are missing. Run make build from the source tree and start build/nebula-tls admin.", http.StatusServiceUnavailable)
+			http.Error(w, "Admin UI assets are missing. Run make build from the source tree and start build/waysplice admin.", http.StatusServiceUnavailable)
 		})
 	}
 	panel := http.NewServeMux()

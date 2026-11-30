@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
 )
 
 func main() {
@@ -30,18 +30,18 @@ func run() error {
 	}
 	for i := range options {
 		options[i].Topology.Automatic = true
-		options[i].Topology.Members = []nebula.Member{options[i].Topology.Members[i]}
+		options[i].Topology.Members = []waysplice.Member{options[i].Topology.Members[i]}
 		// Publish the configured topology endpoint and accept NAT reports from our neighbor.
-		options[i].Transport.AllowAdvertiseEndpoint = func(c nebula.EndpointCandidate) bool {
-			return c.Source == nebula.EndpointFromTopology ||
-				c.Source == nebula.EndpointFromObservation && c.Observer == neighbor.ID
+		options[i].Transport.AllowAdvertiseEndpoint = func(c waysplice.EndpointCandidate) bool {
+			return c.Source == waysplice.EndpointFromTopology ||
+				c.Source == waysplice.EndpointFromObservation && c.Observer == neighbor.ID
 		}
 		// All three demo nodes use loopback for physical connections.
-		options[i].Transport.AllowOutboundEndpoint = func(ep nebula.Endpoint) bool {
+		options[i].Transport.AllowOutboundEndpoint = func(ep waysplice.Endpoint) bool {
 			return ep.Address.Addr().IsLoopback()
 		}
 	}
-	options[1].Topology.AcceptRoutes = nebula.ImportedRoutes{{Prefix: gateway.RoutedPrefixes[0], Via: gateway.IPv4}}
+	options[1].Topology.AcceptRoutes = waysplice.ImportedRoutes{{Prefix: gateway.RoutedPrefixes[0], Via: gateway.IPv4}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	entrance, err := demo.Listen(ctx, "udp", options[:1])
@@ -51,7 +51,7 @@ func run() error {
 	defer entrance[0].Close()
 	ep := options[0].Topology.Members[0].Endpoints[0]
 	for i := 1; i < len(options); i++ {
-		options[i].Auth.TrustedEndpoints = []nebula.Endpoint{ep}
+		options[i].Auth.TrustedEndpoints = []waysplice.Endpoint{ep}
 	}
 	joining, err := demo.Listen(ctx, "udp", options[1:])
 	if err != nil {
@@ -80,7 +80,7 @@ func run() error {
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, nebula.ErrPeerUnavailable) {
+		if !errors.Is(err, waysplice.ErrPeerUnavailable) {
 			return err
 		}
 		// A newly connected member may still be registering at the neighbor.

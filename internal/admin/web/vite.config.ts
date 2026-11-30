@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [
     vue(),
     {
-      name: 'nebula-embedded-assets',
+      name: 'waysplice-embedded-assets',
       generateBundle() {
         this.emitFile({ type: 'asset', fileName: '.gitkeep', source: '' })
         this.emitFile({

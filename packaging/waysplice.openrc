@@ -1,8 +1,8 @@
 #!/sbin/openrc-run
 
-description="Nebula TLS mesh node"
-command=/usr/bin/nebula-tls
-command_args="serve -c /etc/nebula-tls/node.yml"
+description="Waysplice TLS mesh node"
+command=/usr/bin/waysplice
+command_args="serve -c /etc/waysplice/node.yml"
 command_user=root:root
 supervisor=supervise-daemon
 respawn_delay=3
@@ -10,14 +10,14 @@ umask=0077
 extra_started_commands="reload"
 description_reload="Reload path policy, credentials and manual revocations"
 
-export STATE_DIRECTORY=/var/lib/nebula-tls
+export STATE_DIRECTORY=/var/lib/waysplice
 
 depend() {
 	after networking
 }
 
 start_pre() {
-	checkpath --directory --mode 0700 --owner root:root /run/nebula-tls "$STATE_DIRECTORY"
+	checkpath --directory --mode 0700 --owner root:root /run/waysplice "$STATE_DIRECTORY"
 }
 
 reload() {

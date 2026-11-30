@@ -9,7 +9,7 @@ import (
 )
 
 // ALPN is the default TLS application protocol identifier for mesh connections.
-const ALPN = "nebula-mesh"
+const ALPN = "waysplice-mesh"
 
 // ResolveALPN returns ALPN for an empty identifier. A custom identifier may
 // contain up to 255 bytes, as specified by RFC 7301.

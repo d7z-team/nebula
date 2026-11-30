@@ -1,28 +1,28 @@
-# Nebula
+# Waysplice
 
-Nebula is a Go library for connecting applications over a private IPv4/IPv6 network. Each node runs inside your process and has one certified address in each family. Peers communicate over QUIC or TLS 1.3 over TCP. They can use UDP hole punching to connect directly across NATs or reach each other through authorized relays.
+Waysplice is a Go library for connecting applications over a private IPv4/IPv6 network. Each node runs inside your process and has one certified address in each family. Peers communicate over QUIC or TLS 1.3 over TCP. They can use UDP hole punching to connect directly across NATs or reach each other through authorized relays.
 
-Handle IP packets in Go, open TCP and UDP sockets with the user-space stack, or attach a Linux host through a TUN device. The standalone `nebula-tls serve` command runs the same library from a YAML deployment. Use `nebula-tls admin` on a signing workstation to issue credentials and export that deployment.
+Handle IP packets in Go, open TCP and UDP sockets with the user-space stack, or attach a Linux host through a TUN device. The standalone `waysplice serve` command runs the same library from a YAML deployment. Use `waysplice admin` on a signing workstation to issue credentials and export that deployment.
 
 ## Installation
 
 Requires Go 1.27.3 or later.
 
 ```sh
-go get gopkg.d7z.net/nebula
+go get gopkg.d7z.net/waysplice
 ```
 
 Try two nodes on loopback with the self-contained Go example:
 
 ```sh
-go run gopkg.d7z.net/nebula/examples/quickstart@latest
+go run gopkg.d7z.net/waysplice/examples/quickstart@latest
 ```
 
 To run a standalone node, build the command from the repository root and point it at your deployment. The walkthrough shows how to issue credentials and connect two nodes. [Two-process walkthrough](docs/quickstart.md) · [Deployment guide](docs/serve.md)
 
 ```sh
-go build -o nebula-tls ./cmd/nebula-tls
-./nebula-tls serve -c path/to/node.yml
+go build -o waysplice ./cmd/waysplice
+./waysplice serve -c path/to/node.yml
 ```
 
 Linux builds also provide Alpine, Debian, RPM, and Arch Linux packages for amd64 and arm64. Each package includes the default node configuration and the distribution's service file. [Linux installation](docs/serve.md#安装-linux-服务)
@@ -31,7 +31,7 @@ To issue certificates and prepare deployments in the browser, build the panel wi
 
 ```sh
 make build
-./build/nebula-tls admin
+./build/waysplice admin
 ```
 
 ## Usage
@@ -46,18 +46,18 @@ import (
 	"log"
 	"net/netip"
 
-	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/waysplice"
 )
 
-func Receive(ctx context.Context, opts nebula.Options, peer netip.Addr) error {
-	node, err := nebula.New(ctx, opts)
+func Receive(ctx context.Context, opts waysplice.Options, peer netip.Addr) error {
+	node, err := waysplice.New(ctx, opts)
 	if err != nil {
 		return err
 	}
 	defer node.Close()
 
-	_, err = node.OpenIPPort(nebula.IPPortOptions{
-		Deliver: func(from nebula.PeerID, packet []byte) {
+	_, err = node.OpenIPPort(waysplice.IPPortOptions{
+		Deliver: func(from waysplice.PeerID, packet []byte) {
 			log.Printf("received %d bytes from %s", len(packet), from)
 		},
 	})
@@ -75,9 +75,9 @@ func Receive(ctx context.Context, opts nebula.Options, peer netip.Addr) error {
 }
 ```
 
-To send packets as well, keep the port returned by `OpenIPPort` and call `port.WriteIP(nebula.PeerID{}, packet)`. For an unknown primary address, the node queues the first packet while it queries authenticated neighbors. [Two-node send and receive example](examples/quickstart/main.go)
+To send packets as well, keep the port returned by `OpenIPPort` and call `port.WriteIP(waysplice.PeerID{}, packet)`. For an unknown primary address, the node queues the first packet while it queries authenticated neighbors. [Two-node send and receive example](examples/quickstart/main.go)
 
-For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `nebula-tls serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply changes to path policy, credentials, and manual revocations, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `nebula-tls status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
+For a deployment file, call `service.Start(ctx, path, service.Options{})` to run the same node as `waysplice serve` inside your process. Call `Status` to inspect the node and its bound forwarding ports, `Reload` to apply changes to path policy, credentials, and manual revocations, and `Close` to release the node. External VPN devices can provide a packet interface through `Options.OpenInterface`. On Linux, enable the management socket to query the service from another process using `service/localapi` or `waysplice status`. [Embedded service example](examples/service/main.go) · [Integration guide](docs/integration.md)
 
 ## Examples
 
@@ -92,7 +92,7 @@ From the repository root, run an example with a command such as `go run ./exampl
 
 ## Documentation
 
-Run `go doc gopkg.d7z.net/nebula` for the Go API. The project guides are in Chinese.
+Run `go doc gopkg.d7z.net/waysplice` for the Go API. The project guides are in Chinese.
 
 - Run a node: [Quickstart](docs/quickstart.md) · [Deployment](docs/serve.md) · [YAML reference](docs/serve-config.md)
 - Embed a node: [Go integration guide](docs/integration.md) · [Go quickstart](examples/quickstart)
@@ -104,4 +104,4 @@ Development checks and commands for replaying network faults are in the project 
 
 ## License
 
-Nebula originated from Slack's Nebula project and is distributed under the MIT license. [Upstream Nebula](https://github.com/slackhq/nebula) · [MIT license](LICENSE)
+Waysplice originated from Slack's Nebula project and is distributed under the MIT license. [Upstream Nebula](https://github.com/slackhq/nebula) · [MIT license](LICENSE)

@@ -6,12 +6,12 @@ import (
 	"sync"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/service/localapi"
 )
 
-func (c *config) monitor(ctx context.Context, node *nebula.Node, r *revocations, requests <-chan managementRequest) error {
+func (c *config) monitor(ctx context.Context, node *waysplice.Node, r *revocations, requests <-chan managementRequest) error {
 	type crlResult struct {
 		source *crlSource
 		data   []byte
@@ -63,7 +63,7 @@ func (c *config) monitor(ctx context.Context, node *nebula.Node, r *revocations,
 		}
 	}
 	type renewalResult struct {
-		requested nebula.LocalCertificates
+		requested waysplice.LocalCertificates
 		data      []byte
 		err       error
 	}

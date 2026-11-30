@@ -12,12 +12,12 @@ import (
 	"sync"
 	"syscall"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/ipdevice"
-	"gopkg.d7z.net/nebula/nebulagvisor"
-	"gopkg.d7z.net/nebula/nebulatun"
-	"gopkg.d7z.net/nebula/service/internal/localsocket"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/ipdevice"
+	"gopkg.d7z.net/waysplice/service/internal/localsocket"
+	"gopkg.d7z.net/waysplice/service/localapi"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
+	"gopkg.d7z.net/waysplice/waysplicetun"
 )
 
 // Options connects a deployment to its host. The zero value uses the system network.
@@ -49,7 +49,7 @@ type InterfaceConfig struct {
 type Service struct {
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
-	node     *nebula.Node
+	node     *waysplice.Node
 	forwards []localapi.ForwardStatus
 	requests chan managementRequest
 	done     chan struct{}
@@ -70,7 +70,7 @@ func Check(ctx context.Context, path string, opts Options) error {
 	}
 	defer node.Close()
 	if c.Interface.Mode == "tun" {
-		err = (nebulatun.Options{Name: c.Interface.Name, MTU: c.Interface.MTU, RouteTable: c.Interface.RouteTable}).Validate(node)
+		err = (waysplicetun.Options{Name: c.Interface.Name, MTU: c.Interface.MTU, RouteTable: c.Interface.RouteTable}).Validate(node)
 	} else {
 		_, err = node.LinkMTU(c.Interface.MTU)
 	}
@@ -123,7 +123,7 @@ func (s *Service) Close() error {
 	return s.Wait()
 }
 
-func (c *config) prepare(ctx context.Context, check bool) (*nebula.Node, *revocations, error) {
+func (c *config) prepare(ctx context.Context, check bool) (*waysplice.Node, *revocations, error) {
 	if err := context.Cause(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -167,10 +167,10 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 
 	s.node = node
 	var tasks []func() error
-	var network *nebulagvisor.Network
+	var network *waysplicegvisor.Network
 	switch c.Interface.Mode {
 	case "tun":
-		device, err := nebulatun.Open(node, nebulatun.Options{Name: c.Interface.Name, MTU: c.Interface.MTU, RouteTable: c.Interface.RouteTable})
+		device, err := waysplicetun.Open(node, waysplicetun.Options{Name: c.Interface.Name, MTU: c.Interface.MTU, RouteTable: c.Interface.RouteTable})
 		if err != nil {
 			return err
 		}
@@ -186,7 +186,7 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 			IPv4:       netip.PrefixFrom(addresses.IPv4, cluster.Subnet(addresses.IPv4).Bits()),
 			IPv6:       netip.PrefixFrom(addresses.IPv6, cluster.Subnet(addresses.IPv6).Bits()),
 			AnycastIPs: node.LocalAnycastIPs(),
-			Routes:     node.InterfacePrefixes(nebula.RouteTable{}),
+			Routes:     node.InterfacePrefixes(waysplice.RouteTable{}),
 			MTU:        mtu,
 		}
 		file, err := opts.OpenInterface(ctx, plan)
@@ -196,7 +196,7 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 		if file == nil {
 			return errors.New("OpenInterface returned a nil device")
 		}
-		device, err := ipdevice.Attach(node, file, nebula.IPPortOptions{}, s.cancel)
+		device, err := ipdevice.Attach(node, file, waysplice.IPPortOptions{}, s.cancel)
 		if err != nil {
 			file.Close()
 			return err
@@ -204,7 +204,7 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 		defer device.Close()
 		tasks = append(tasks, func() error { return device.Run(ctx) })
 	case "netstack":
-		network, err = nebulagvisor.NewNetwork(node, nebulagvisor.Options{MTU: c.Interface.MTU}, nebula.RouteTable{})
+		network, err = waysplicegvisor.NewNetwork(node, waysplicegvisor.Options{MTU: c.Interface.MTU}, waysplice.RouteTable{})
 		if err != nil {
 			return err
 		}

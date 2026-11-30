@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/service/localapi"
 
 	"github.com/stretchr/testify/require"
 )

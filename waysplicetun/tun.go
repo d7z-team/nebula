@@ -1,5 +1,5 @@
-// Package nebulatun attaches a mesh node to a nonpersistent Linux layer 3 device.
-package nebulatun
+// Package waysplicetun attaches a mesh node to a nonpersistent Linux layer 3 device.
+package waysplicetun
 
 import (
 	"context"
@@ -8,8 +8,8 @@ import (
 	"net/netip"
 	"strings"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/ipdevice"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/ipdevice"
 )
 
 // Options describes a host interface and its downstream gateways.
@@ -18,17 +18,17 @@ type Options struct {
 	MTU  uint32
 	// RouteTable is a Linux routing table number. Zero uses the main table.
 	RouteTable      uint32
-	Routes          nebula.RouteTable
-	ObserveTransmit func(nebula.TransmitResult)
+	Routes          waysplice.RouteTable
+	ObserveTransmit func(waysplice.TransmitResult)
 }
 
 // Validate checks device settings without opening a TUN device.
-func (o Options) Validate(n *nebula.Node) error {
+func (o Options) Validate(n *waysplice.Node) error {
 	_, err := o.validate(n)
 	return err
 }
 
-func (o Options) validate(n *nebula.Node) (uint32, error) {
+func (o Options) validate(n *waysplice.Node) (uint32, error) {
 	mtu, err := n.LinkMTU(o.MTU)
 	if err != nil {
 		return 0, err

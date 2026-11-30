@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -235,7 +235,7 @@ func (ws *Workspace) ManagementHandler() http.Handler {
 			writeAPIError(w, err, http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("X-Nebula-Peer", result.peer)
+		w.Header().Set("X-Waysplice-Peer", result.peer)
 		if len(result.archive) == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return

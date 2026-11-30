@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/waysplice"
 
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -224,14 +224,14 @@ func TestNATPaths(t *testing.T) {
 					h  *host
 					ep string
 				}{{a, "192.0.2.1:45001"}, {b, "192.0.2.2:45002"}} {
-					l.top.Members[entry.h.index].Endpoints = []nebula.Endpoint{{Network: "udp", Address: netip.MustParseAddrPort(entry.ep)}}
+					l.top.Members[entry.h.index].Endpoints = []waysplice.Endpoint{{Network: "udp", Address: netip.MustParseAddrPort(entry.ep)}}
 				}
 			}
 			l.link(a, r)
 			l.link(b, r)
 			l.start()
 			for _, pair := range [][2]*host{{a, b}, {b, a}} {
-				require.NoError(t, pair[0].node.SetPeerPathPolicy(pair[1].node.ID(), nebula.DirectOnly))
+				require.NoError(t, pair[0].node.SetPeerPathPolicy(pair[1].node.ID(), waysplice.DirectOnly))
 			}
 			for _, h := range []*host{a, b} {
 				l.connect(h, r, "udp")
@@ -246,13 +246,13 @@ func TestNATPaths(t *testing.T) {
 				// The first signed introduction may predate the observer's first hello.
 				until := time.Now().Add(10 * time.Second)
 				for l.net.packets(probe) == 0 && time.Now().Before(until) {
-					require.ErrorIs(t, a.node.ConnectPeer(t.Context(), b.ip), nebula.ErrPeerUnavailable)
+					require.ErrorIs(t, a.node.ConnectPeer(t.Context(), b.ip), waysplice.ErrPeerUnavailable)
 				}
 				require.Positive(t, l.net.packets(probe))
-				require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), nebula.Auto))
-				require.NoError(t, b.node.SetPeerPathPolicy(a.node.ID(), nebula.Auto))
+				require.NoError(t, a.node.SetPeerPathPolicy(b.node.ID(), waysplice.Auto))
+				require.NoError(t, b.node.SetPeerPathPolicy(a.node.ID(), waysplice.Auto))
 				p := l.connect(a, b, "relay")
-				require.Equal(t, []nebula.PeerID{l.top.Members[a.index].ID, l.top.Members[r.index].ID, l.top.Members[b.index].ID}, p.Circuit)
+				require.Equal(t, []waysplice.PeerID{l.top.Members[a.index].ID, l.top.Members[r.index].ID, l.top.Members[b.index].ID}, p.Circuit)
 			} else {
 				require.Eventually(t, func() bool { return a.node.ConnectPeer(t.Context(), b.ip) == nil }, 10*time.Second, 50*time.Millisecond)
 				p := waitPath(t, a, b, "udp")
@@ -296,7 +296,7 @@ func TestGatewayLayouts(t *testing.T) {
 				want = "10.1.0.3:4242"
 				if layout == "hairpin" {
 					want = "192.0.2.1:45002"
-					l.top.Members[b.index].Endpoints = []nebula.Endpoint{{Network: "udp", Address: netip.MustParseAddrPort(want)}}
+					l.top.Members[b.index].Endpoints = []waysplice.Endpoint{{Network: "udp", Address: netip.MustParseAddrPort(want)}}
 				}
 			default:
 				g := edge("lan", "10.1.0.1/24", "192.0.2.1/24", "10.1.0.2:4242", 45001, portFilter)

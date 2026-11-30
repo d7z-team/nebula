@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 
 	"github.com/stretchr/testify/require"
 )
@@ -37,8 +37,8 @@ func TestEncryptedCAKey(t *testing.T) {
 				if err != nil {
 					t.Skip("OpenSSL not installed")
 				}
-				t.Setenv("NEBULA_TEST_PASSPHRASE", password)
-				cmd := exec.Command(bin, "pkey", "-passin", "env:NEBULA_TEST_PASSPHRASE", "-pubout", "-outform", "DER")
+				t.Setenv("WAYSPLICE_TEST_PASSPHRASE", password)
+				cmd := exec.Command(bin, "pkey", "-passin", "env:WAYSPLICE_TEST_PASSPHRASE", "-pubout", "-outform", "DER")
 				cmd.Stdin = bytes.NewReader(data)
 				public, err := cmd.Output()
 				require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestEncryptedCAKey(t *testing.T) {
 
 				plain, err := marshalSigningKey(key, "")
 				require.NoError(t, err)
-				cmd = exec.Command(bin, "pkcs8", "-topk8", "-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA256", "-passout", "env:NEBULA_TEST_PASSPHRASE")
+				cmd = exec.Command(bin, "pkcs8", "-topk8", "-v2", "aes-256-cbc", "-v2prf", "hmacWithSHA256", "-passout", "env:WAYSPLICE_TEST_PASSPHRASE")
 				cmd.Stdin = bytes.NewReader(plain)
 				sealed, err := cmd.Output()
 				require.NoError(t, err)

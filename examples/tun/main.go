@@ -11,10 +11,10 @@ import (
 	"net/netip"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/nebulagvisor"
-	"gopkg.d7z.net/nebula/nebulatun"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
+	"gopkg.d7z.net/waysplice/waysplicetun"
 )
 
 func main() {
@@ -33,12 +33,12 @@ func run() (result error) {
 	for _, n := range nodes {
 		defer n.Close()
 	}
-	device, err := nebulatun.Open(nodes[0], nebulatun.Options{Name: "mesh-demo"})
+	device, err := waysplicetun.Open(nodes[0], waysplicetun.Options{Name: "mesh-demo"})
 	if err != nil {
 		return err
 	}
 	defer device.Close()
-	service, err := nebulagvisor.NewNetwork(nodes[1], nebulagvisor.Options{}, nebula.RouteTable{})
+	service, err := waysplicegvisor.NewNetwork(nodes[1], waysplicegvisor.Options{}, waysplice.RouteTable{})
 	if err != nil {
 		return err
 	}

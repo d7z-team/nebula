@@ -1,4 +1,4 @@
-package nebulagvisor
+package waysplicegvisor
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 
-	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/waysplice"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -22,15 +22,15 @@ import (
 type Network struct{ stack *stack.Stack }
 
 // NewNetwork attaches the node's exclusive IP port and assigns its certified addresses.
-// A custom selector returning nebula.ErrNextHopRequired falls back to the static
+// A custom selector returning waysplice.ErrNextHopRequired falls back to the static
 // table and then, in automatic mode, to discovery. Other errors end selection.
-func NewNetwork(n *nebula.Node, opts Options, routes nebula.RouteTable) (*Network, error) {
+func NewNetwork(n *waysplice.Node, opts Options, routes waysplice.RouteTable) (*Network, error) {
 	if routes.Len() > 0 {
 		custom := opts.ResolveNextHop
 		opts.ResolveNextHop = routes.ResolveNextHop
 		if custom != nil {
-			opts.ResolveNextHop = func(ip netip.Addr, packet []byte) (nebula.PeerID, error) {
-				if via, err := custom(ip, packet); !errors.Is(err, nebula.ErrNextHopRequired) {
+			opts.ResolveNextHop = func(ip netip.Addr, packet []byte) (waysplice.PeerID, error) {
+				if via, err := custom(ip, packet); !errors.Is(err, waysplice.ErrNextHopRequired) {
 					return via, err
 				}
 				return routes.ResolveNextHop(ip, packet)

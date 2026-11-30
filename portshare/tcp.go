@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/netlisten"
-	"gopkg.d7z.net/nebula/meshwire"
+	"gopkg.d7z.net/waysplice/internal/netlisten"
+	"gopkg.d7z.net/waysplice/meshwire"
 )
 
 // TCP owns a physical listener and delivers original, unhandshaken connections to two listeners.

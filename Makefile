@@ -29,7 +29,7 @@ web:
 	cd internal/admin/web && npm ci && npm run build
 
 build: web
-	go build -o build/nebula-tls ./cmd/nebula-tls
+	go build -o build/waysplice ./cmd/waysplice
 
 package: export PKG_VERSION = $(VERSION)
 package: export PKG_RELEASE = $(RELEASE)
@@ -42,15 +42,15 @@ package: web
 	host_os=$$(go env GOHOSTOS); \
 	host_arch=$$(go env GOHOSTARCH); \
 	for arch in amd64 arm64; do \
-		binary="$$stage/nebula-tls-$$arch"; \
+		binary="$$stage/waysplice-$$arch"; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath \
-			-ldflags "-s -w -X main.buildVersion=$$PKG_VERSION -X gopkg.d7z.net/nebula/service/localapi.defaultSocketPath=/run/nebula-tls/nebula.sock" \
-			-o "$$binary" ./cmd/nebula-tls; \
+			-ldflags "-s -w -X main.buildVersion=$$PKG_VERSION -X gopkg.d7z.net/waysplice/service/localapi.defaultSocketPath=/run/waysplice/waysplice.sock" \
+			-o "$$binary" ./cmd/waysplice; \
 		for format in apk deb rpm archlinux; do \
 			GOOS=$$host_os GOARCH=$$host_arch PKG_ARCH=$$arch PKG_BINARY="$$binary" go run $(NFPM_PACKAGE) package \
 				--config packaging/nfpm.yaml --packager "$$format" --target "$$stage/packages/"; \
 		done; \
 	done; \
-	(cd "$$stage/packages" && sha256sum nebula-tls* > SHA256SUMS); \
+	(cd "$$stage/packages" && sha256sum waysplice* > SHA256SUMS); \
 	rm -rf build/packages; \
 	mv "$$stage/packages" build/packages

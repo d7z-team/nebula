@@ -24,9 +24,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/service"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/service"
 
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
@@ -35,7 +35,7 @@ import (
 // Drop one successful response between a TLS proxy and its plain HTTP backend.
 // The real service must still renew both leaves, including across a process restart.
 func TestChaosRenewalThroughProxy(t *testing.T) {
-	if path := os.Getenv("NEBULA_TEST_RENEWAL_DEPLOYMENT"); path != "" {
+	if path := os.Getenv("WAYSPLICE_TEST_RENEWAL_DEPLOYMENT"); path != "" {
 		pool := x509.NewCertPool()
 		ca, err := os.ReadFile(filepath.Join(filepath.Dir(path), "https.pem"))
 		require.NoError(t, err)
@@ -175,7 +175,7 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	defer cancel()
 	for run := range 2 {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestChaosRenewalThroughProxy$")
-		cmd.Env = append(os.Environ(), "GODEBUG=x509usefallbackroots=1", "NEBULA_TEST_RENEWAL_DEPLOYMENT="+filepath.Join(dir, "node.yml"))
+		cmd.Env = append(os.Environ(), "GODEBUG=x509usefallbackroots=1", "WAYSPLICE_TEST_RENEWAL_DEPLOYMENT="+filepath.Join(dir, "node.yml"))
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 		if run == 0 {

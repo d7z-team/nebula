@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/deploycfg"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
 )
 
 type endpoints struct{ UDP, TCP []netip.AddrPort }
@@ -28,13 +28,13 @@ func (e *endpoints) equal(other *endpoints) bool {
 	return slices.Equal(e.UDP, other.UDP) && slices.Equal(e.TCP, other.TCP)
 }
 
-func (e endpoints) list() []nebula.Endpoint {
-	var all []nebula.Endpoint
+func (e endpoints) list() []waysplice.Endpoint {
+	var all []waysplice.Endpoint
 	for _, ap := range e.UDP {
-		all = append(all, nebula.Endpoint{Network: "udp", Address: ap})
+		all = append(all, waysplice.Endpoint{Network: "udp", Address: ap})
 	}
 	for _, ap := range e.TCP {
-		all = append(all, nebula.Endpoint{Network: "tcp", Address: ap})
+		all = append(all, waysplice.Endpoint{Network: "tcp", Address: ap})
 	}
 	return all
 }
@@ -100,10 +100,10 @@ func (c *config) hostDialer() *net.Dialer {
 }
 
 // newNode owns the transport sockets until New succeeds.
-func (c *config) newNode(ctx context.Context, check bool) (*nebula.Node, error) {
+func (c *config) newNode(ctx context.Context, check bool) (*waysplice.Node, error) {
 	opts := c.opts
 	if check {
-		return nebula.New(ctx, opts)
+		return waysplice.New(ctx, opts)
 	}
 	var owned []io.Closer
 	defer func() {
@@ -154,7 +154,7 @@ func (c *config) newNode(ctx context.Context, check bool) (*nebula.Node, error) 
 	if c.Transport.Listen == nil && len(owned) == 0 {
 		return nil, errors.New("no supported UDP address family")
 	}
-	node, err := nebula.New(ctx, opts)
+	node, err := waysplice.New(ctx, opts)
 	if err == nil {
 		owned = nil
 	}
@@ -162,17 +162,17 @@ func (c *config) newNode(ctx context.Context, check bool) (*nebula.Node, error) 
 }
 
 type contactNode interface {
-	EndpointDialNeeded(nebula.PeerID, nebula.Endpoint) bool
-	ConnectEndpoint(context.Context, nebula.Endpoint) (nebula.PeerID, error)
+	EndpointDialNeeded(waysplice.PeerID, waysplice.Endpoint) bool
+	ConnectEndpoint(context.Context, waysplice.Endpoint) (waysplice.PeerID, error)
 }
 
 // maintainContact reconnects a configured physical contact after a partition.
-func maintainContact(ctx context.Context, node contactNode, ep nebula.Endpoint, logger *log.Logger) {
-	var peer nebula.PeerID
+func maintainContact(ctx context.Context, node contactNode, ep waysplice.Endpoint, logger *log.Logger) {
+	var peer waysplice.PeerID
 	delay := time.Second
 	for ctx.Err() == nil {
 		wait := time.Second
-		if peer != (nebula.PeerID{}) && !node.EndpointDialNeeded(peer, ep) {
+		if peer != (waysplice.PeerID{}) && !node.EndpointDialNeeded(peer, ep) {
 			delay = time.Second
 		} else {
 			id, err := node.ConnectEndpoint(ctx, ep)

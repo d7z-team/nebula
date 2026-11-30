@@ -9,7 +9,7 @@
 | 站点 CA（可选） | 集群 CA 或其下级 | 收窄成员地址和业务权限的签发范围。 |
 | 集群授权 | 集群 CA 或站点 CA | 包含该节点公钥、集群双栈地址和网络权限，TLS 建立后出示。 |
 
-`PeerID` 是公钥 SubjectPublicKeyInfo 的 DER 编码的 SHA-256 摘要，显示为 64 个小写十六进制字符。运行 `nebula-tls pki inspect -fingerprint -in node.pem` 可查看此值。同钥续签节点证书时，各集群原有的有效授权仍然可用。换钥会产生新的身份，需要为新公钥签发授权，并更新引用旧 ID 的宿主配置。
+`PeerID` 是公钥 SubjectPublicKeyInfo 的 DER 编码的 SHA-256 摘要，显示为 64 个小写十六进制字符。运行 `waysplice pki inspect -fingerprint -in node.pem` 可查看此值。同钥续签节点证书时，各集群原有的有效授权仍然可用。换钥会产生新的身份，需要为新公钥签发授权，并更新引用旧 ID 的宿主配置。
 
 ## 签发证书
 
@@ -17,41 +17,41 @@
 
 ```sh
 lab=$(mktemp -d)
-go build -o "$lab/nebula-tls" ./cmd/nebula-tls
+go build -o "$lab/waysplice" ./cmd/waysplice
 (
   set -eu
   cd "$lab"
-  ./nebula-tls pki keygen -out root.key
-  ./nebula-tls pki root -key root.key -name "Identity Root" -path-len 2 -out root.pem
-  ./nebula-tls pki keygen -out ca.key
-  ./nebula-tls pki request -key ca.key -out ca.csr
-  ./nebula-tls pki issue -role ca -cluster -network demo -name "Demo Cluster" -path-len 1 \
+  ./waysplice pki keygen -out root.key
+  ./waysplice pki root -key root.key -name "Identity Root" -path-len 2 -out root.pem
+  ./waysplice pki keygen -out ca.key
+  ./waysplice pki request -key ca.key -out ca.csr
+  ./waysplice pki issue -role ca -cluster -network demo -name "Demo Cluster" -path-len 1 \
     -permit-ips 10.13.0.0/24,fd13::/64 -ca root.pem -ca-key root.key -in ca.csr \
-    -approved-key "$(./nebula-tls pki inspect -in ca.key -fingerprint)" -out ca.pem
+    -approved-key "$(./waysplice pki inspect -in ca.key -fingerprint)" -out ca.pem
   n=0
   for name in alice bob; do
     n=$((n + 1))
-    ./nebula-tls pki keygen -out "$name.key"
-    ./nebula-tls pki request -key "$name.key" -out "$name.csr"
-    id=$(./nebula-tls pki inspect -in "$name.key" -fingerprint)
-    ./nebula-tls pki issue -role node -ca root.pem -ca-key root.key -in "$name.csr" \
+    ./waysplice pki keygen -out "$name.key"
+    ./waysplice pki request -key "$name.key" -out "$name.csr"
+    id=$(./waysplice pki inspect -in "$name.key" -fingerprint)
+    ./waysplice pki issue -role node -ca root.pem -ca-key root.key -in "$name.csr" \
       -approved-key "$id" -days 7 -out "$name.pem"
-    ./nebula-tls pki issue -role grant -ca ca.pem -ca-key ca.key -in "$name.csr" \
+    ./waysplice pki issue -role grant -ca ca.pem -ca-key ca.key -in "$name.csr" \
       -approved-key "$id" -ipv4 "10.13.0.$n" -ipv6 "fd13::$n" -days 7 -out "$name.leaf"
     cat "$name.leaf" ca.pem > "$name.grant"
-    ./nebula-tls pki verify -root root.pem -peer "$id" -in "$name.pem"
-    ./nebula-tls pki verify -role grant -root root.pem -cluster-ca ca.pem -peer "$id" -in "$name.grant"
+    ./waysplice pki verify -root root.pem -peer "$id" -in "$name.pem"
+    ./waysplice pki verify -role grant -root root.pem -cluster-ca ca.pem -peer "$id" -in "$name.grant"
   done
 )
 ```
 
 `keygen` 默认生成 Ed25519 私钥，`-algorithm` 也可指定 `p256`、`rsa`（3072 位）或 `ml-dsa-44`。`keygen` 写出明文 PKCS#8 PEM，`request` 写出 PKCS#10 CSR。使用 Admin 保存带口令的 CA 私钥时，见[签发工作台](admin.md#ca-私钥口令)。
 
-`root` 和 `issue -role ca` 可用 `-signature-algorithm` 指定 CA 证书的签名算法，省略时由 Go 按签发密钥选择。例如 RSA 签发者可选 `SHA256-RSAPSS`。`nebula-tls pki inspect -in ca.pem` 输出证书本身的公钥类型 `publicKey` 和签发时的签名算法 `signature`。
+`root` 和 `issue -role ca` 可用 `-signature-algorithm` 指定 CA 证书的签名算法，省略时由 Go 按签发密钥选择。例如 RSA 签发者可选 `SHA256-RSAPSS`。`waysplice pki inspect -in ca.pem` 输出证书本身的公钥类型 `publicKey` 和签发时的签名算法 `signature`。
 
 ## 签发范围
 
-| 证书 | 签发配置 | `nebula-tls pki inspect` |
+| 证书 | 签发配置 | `waysplice pki inspect` |
 | --- | --- | --- |
 | 集群 CA | `issue -role ca -cluster -network demo -permit-ips IPv4网段,IPv6网段` 固定两个成员网段。省略 `-routes` 时签入 `0.0.0.0/0` 和 `::/0`，可显式缩小；`-anycast-pools` 委派服务地址池。 | `memberIPv4`、`memberIPv6` |
 | 站点 CA | `issue -role ca -permit-ips IPv4范围,IPv6范围` 指定双栈签发范围，同族可列多段。每段须在上级许可内，并避开上级排除范围。网络名取自签发链。省略 `-routes` 时继承上级的有效路由范围。集群或站点签发时传 `-routes ''` 可将路由委派设为空。任播池默认空。 | `permittedIPs` |

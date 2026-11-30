@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/nebulagvisor"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
 
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -22,7 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-// Observe what actually reaches the downstream wire after the Nebula hop.
+// Observe what actually reaches the downstream wire after the Waysplice hop.
 type observedLAN struct {
 	stack.LinkEndpoint
 	ttl4, ttl6 atomic.Uint32
@@ -45,7 +45,7 @@ func TestNodeGVisorForwardingAndDetach(t *testing.T) {
 	client, gateway := forwardingPair(t)
 	a, g, h := newStack(t), newStack(t), newStack(t)
 	var ingress4, ingress6 atomic.Bool
-	epA, err := nebulagvisor.NewEndpoint(client, nebulagvisor.Options{ObserveReceive: func(from nebula.PeerID, packet []byte) {
+	epA, err := waysplicegvisor.NewEndpoint(client, waysplicegvisor.Options{ObserveReceive: func(from waysplice.PeerID, packet []byte) {
 		if from != gateway.ID() {
 			return
 		}
@@ -61,7 +61,7 @@ func TestNodeGVisorForwardingAndDetach(t *testing.T) {
 		}
 	}})
 	require.NoError(t, err)
-	epG, err := nebulagvisor.NewEndpoint(gateway, nebulagvisor.Options{})
+	epG, err := waysplicegvisor.NewEndpoint(gateway, waysplicegvisor.Options{})
 	require.NoError(t, err)
 	const vpn, lan tcpip.NICID = 7, 3
 	gLAN, hLAN := pipe.New("", "", 1500)
@@ -134,11 +134,11 @@ func TestNodeGVisorForwardingAndDetach(t *testing.T) {
 	require.Nil(t, g.RemoveNIC(vpn))
 	require.False(t, epG.IsAttached())
 	roundTrip(t, c, accepted)
-	retry, err := nebulagvisor.NewEndpoint(gateway, nebulagvisor.Options{})
+	retry, err := waysplicegvisor.NewEndpoint(gateway, waysplicegvisor.Options{})
 	require.NoError(t, err)
 	require.NotNil(t, g.CreateNIC(lan, retry)) // Existing NIC ID.
 	retry.Close()
-	next, err := nebulagvisor.NewEndpoint(gateway, nebulagvisor.Options{})
+	next, err := waysplicegvisor.NewEndpoint(gateway, waysplicegvisor.Options{})
 	require.NoError(t, err)
 	addNIC(t, g, vpn, next, "10.13.0.1")
 	require.NoError(t, gateway.Close())
@@ -147,12 +147,12 @@ func TestNodeGVisorForwardingAndDetach(t *testing.T) {
 
 func TestNodeNativeEndpointDiagnostics(t *testing.T) {
 	a, gateway := forwardingPair(t)
-	_, err := nebulagvisor.NewEndpoint(a, nebulagvisor.Options{MTU: 1279})
+	_, err := waysplicegvisor.NewEndpoint(a, waysplicegvisor.Options{MTU: 1279})
 	require.Error(t, err)
 	var lookups atomic.Int32
-	ep, err := nebulagvisor.NewEndpoint(a, nebulagvisor.Options{ResolveNextHop: func(netip.Addr, []byte) (nebula.PeerID, error) {
+	ep, err := waysplicegvisor.NewEndpoint(a, waysplicegvisor.Options{ResolveNextHop: func(netip.Addr, []byte) (waysplice.PeerID, error) {
 		lookups.Add(1)
-		return nebula.PeerID{}, nebula.ErrNextHopRequired
+		return waysplice.PeerID{}, waysplice.ErrNextHopRequired
 	}})
 	require.NoError(t, err)
 	t.Cleanup(ep.Close)
@@ -177,7 +177,7 @@ func TestNodeNativeEndpointDiagnostics(t *testing.T) {
 	require.Zero(t, n)
 	require.IsType(t, &tcpip.ErrHostUnreachable{}, e)
 
-	require.NoError(t, a.SetPeerPathPolicy(gateway.ID(), nebula.Blocked))
+	require.NoError(t, a.SetPeerPathPolicy(gateway.ID(), waysplice.Blocked))
 	pkt.EgressRoute.NextHop = tcpip.AddrFromSlice(gateway.Addresses().IPv4.AsSlice())
 	n, e = ep.WritePackets(list)
 	require.Zero(t, n)

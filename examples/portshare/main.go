@@ -17,9 +17,9 @@ import (
 	"net/http"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/portshare"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/portshare"
 
 	"github.com/quic-go/quic-go/http3"
 )
@@ -58,7 +58,7 @@ func run(port uint, maxHandshakes int, alpn string) error {
 	defer udp.Close()
 
 	server, client := demo.NewHost(1), demo.NewHost(2)
-	server.Endpoints = []nebula.Endpoint{{Network: "udp", Address: addr}, {Network: "tcp", Address: addr}}
+	server.Endpoints = []waysplice.Endpoint{{Network: "udp", Address: addr}, {Network: "tcp", Address: addr}}
 	options, err := demo.NodeOptions(server, client)
 	if err != nil {
 		return err
@@ -72,10 +72,10 @@ func run(port uint, maxHandshakes int, alpn string) error {
 	defer options[1].Transport.UDP4.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var peer *nebula.Node
+	var peer *waysplice.Node
 	for _, o := range options {
 		o.Transport.ALPN = alpn
-		peer, err = nebula.New(ctx, o)
+		peer, err = waysplice.New(ctx, o)
 		if err != nil {
 			return err
 		}

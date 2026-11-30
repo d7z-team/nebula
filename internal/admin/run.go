@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki/authority"
+	"gopkg.d7z.net/waysplice/pki/authority"
 )
 
 type Options struct {
@@ -40,7 +40,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 		if err != nil {
 			return err
 		}
-		opts.Dir = filepath.Join(base, "nebula-tls", "admin")
+		opts.Dir = filepath.Join(base, "waysplice", "admin")
 	}
 	ws, err := authority.Open(opts.Dir)
 	if err != nil {
@@ -86,12 +86,12 @@ func Run(ctx context.Context, opts Options, out io.Writer) (result error) {
 			scheme = "https"
 		}
 		issuerAddress = scheme + "://" + online.Addr().String()
-		if _, err = fmt.Fprintf(out, "nebula-tls issuer: %s\n", issuerAddress); err != nil {
+		if _, err = fmt.Fprintf(out, "waysplice issuer: %s\n", issuerAddress); err != nil {
 			return err
 		}
 	}
 	if local != nil {
-		if _, err = fmt.Fprintf(out, "nebula-tls admin: http://%s\n", local.Addr()); err != nil {
+		if _, err = fmt.Fprintf(out, "waysplice admin: http://%s\n", local.Addr()); err != nil {
 			return err
 		}
 	}

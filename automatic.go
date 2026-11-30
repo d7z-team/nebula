@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"encoding/binary"
@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // Imported routes and active VIPs are always limited by the publisher's signed

@@ -7,32 +7,32 @@ import (
 	"fmt"
 	"net/netip"
 
-	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/waysplice"
 )
 
 // ExchangeIPv6 sends a request to the selected identity through the client IP
 // port, then sends a reply from the server and checks it at the client.
-func ExchangeIPv6(ctx context.Context, client, server *nebula.Node, target nebula.PeerID) error {
+func ExchangeIPv6(ctx context.Context, client, server *waysplice.Node, target waysplice.PeerID) error {
 	inboxA, inboxB := make(chan []byte, 1), make(chan []byte, 1)
-	receive := func(inbox chan<- []byte) func(nebula.PeerID, []byte) {
-		return func(_ nebula.PeerID, packet []byte) {
+	receive := func(inbox chan<- []byte) func(waysplice.PeerID, []byte) {
+		return func(_ waysplice.PeerID, packet []byte) {
 			select {
 			case inbox <- bytes.Clone(packet):
 			case <-ctx.Done():
 			}
 		}
 	}
-	portA, err := client.OpenIPPort(nebula.IPPortOptions{Deliver: receive(inboxA)})
+	portA, err := client.OpenIPPort(waysplice.IPPortOptions{Deliver: receive(inboxA)})
 	if err != nil {
 		return err
 	}
 	defer portA.Close()
-	portB, err := server.OpenIPPort(nebula.IPPortOptions{Deliver: receive(inboxB)})
+	portB, err := server.OpenIPPort(waysplice.IPPortOptions{Deliver: receive(inboxB)})
 	if err != nil {
 		return err
 	}
 	defer portB.Close()
-	exchange := func(port *nebula.IPPort, inbox <-chan []byte, src, dest netip.Addr, dst nebula.PeerID, body string) error {
+	exchange := func(port *waysplice.IPPort, inbox <-chan []byte, src, dest netip.Addr, dst waysplice.PeerID, body string) error {
 		packet := make([]byte, 40+len(body))
 		packet[0], packet[6], packet[7] = 0x60, 253, 64 // Experimental IPv6 next header.
 		binary.BigEndian.PutUint16(packet[4:6], uint16(len(body)))

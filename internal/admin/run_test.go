@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki/authority"
+	"gopkg.d7z.net/waysplice/pki/authority"
 
 	"github.com/stretchr/testify/require"
 )
@@ -62,20 +62,20 @@ func TestIssuerListenerTLS(t *testing.T) {
 	require.NoError(t, os.WriteFile(opts.TLSCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o600))
 	require.NoError(t, os.WriteFile(opts.TLSKey, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
 	endpoints := startAdmin(t, opts)
-	require.True(t, strings.HasPrefix(endpoints["nebula-tls issuer"], "https://"))
+	require.True(t, strings.HasPrefix(endpoints["waysplice issuer"], "https://"))
 	client := transport.Client()
-	for label, status := range map[string]int{"nebula-tls issuer": http.StatusNotFound, "nebula-tls admin": http.StatusOK} {
+	for label, status := range map[string]int{"waysplice issuer": http.StatusNotFound, "waysplice admin": http.StatusOK} {
 		res, err := client.Get(endpoints[label] + "/api/workspace")
 		require.NoError(t, err)
 		require.NoError(t, res.Body.Close())
 		require.Equal(t, status, res.StatusCode, label)
 	}
-	res, err := client.Get(endpoints["nebula-tls admin"] + "/api/listener")
+	res, err := client.Get(endpoints["waysplice admin"] + "/api/listener")
 	require.NoError(t, err)
 	defer res.Body.Close()
 	var listener string
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&listener))
-	require.Equal(t, endpoints["nebula-tls issuer"], listener)
+	require.Equal(t, endpoints["waysplice issuer"], listener)
 }
 
 func TestIssuerOnlyStartupUnlock(t *testing.T) {
@@ -92,7 +92,7 @@ func TestIssuerOnlyStartupUnlock(t *testing.T) {
 	require.NoError(t, os.WriteFile(opts.UnlockFiles["root"], []byte("test-secret\r\n"), 0o600))
 	endpoints := startAdmin(t, opts)
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Post(endpoints["nebula-tls issuer"]+"/v1/challenge", "application/json", nil)
+	resp, err := client.Post(endpoints["waysplice issuer"]+"/v1/challenge", "application/json", nil)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)

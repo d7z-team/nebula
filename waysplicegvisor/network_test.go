@@ -1,4 +1,4 @@
-package nebulagvisor
+package waysplicegvisor
 
 import (
 	"context"
@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
 
 	"github.com/stretchr/testify/require"
 )
@@ -16,10 +16,10 @@ import (
 func TestDialContextAddressAndCancellation(t *testing.T) {
 	opts, err := demo.NodeOptions(demo.NewHost(1))
 	require.NoError(t, err)
-	node, err := nebula.New(t.Context(), opts[0])
+	node, err := waysplice.New(t.Context(), opts[0])
 	require.NoError(t, err)
 	defer node.Close()
-	n, err := NewNetwork(node, Options{}, nebula.RouteTable{})
+	n, err := NewNetwork(node, Options{}, waysplice.RouteTable{})
 	require.NoError(t, err)
 	defer n.Close()
 	for _, tc := range []struct{ network, address string }{
@@ -57,9 +57,9 @@ func TestGatewayFallbackWithCustomSelection(t *testing.T) {
 		t.Cleanup(func() { n.Close() })
 		require.NoError(t, n.Start())
 	}
-	delivered := make(chan nebula.PeerID, 2)
+	delivered := make(chan waysplice.PeerID, 2)
 	for _, gateway := range nodes[1:] {
-		port, e := gateway.OpenIPPort(nebula.IPPortOptions{Deliver: func(nebula.PeerID, []byte) {
+		port, e := gateway.OpenIPPort(waysplice.IPPortOptions{Deliver: func(waysplice.PeerID, []byte) {
 			select {
 			case delivered <- gateway.ID():
 			case <-ctx.Done():
@@ -69,20 +69,20 @@ func TestGatewayFallbackWithCustomSelection(t *testing.T) {
 		t.Cleanup(func() { port.Close() })
 		require.NoError(t, nodes[0].ConnectPeerID(ctx, gateway.ID()))
 	}
-	static, err := nebula.NewRouteTable(nodes[0].Cluster(), []nebula.Route{{Prefix: subnet, Via: first.ID}})
+	static, err := waysplice.NewRouteTable(nodes[0].Cluster(), []waysplice.Route{{Prefix: subnet, Via: first.ID}})
 	require.NoError(t, err)
 	override := netip.MustParseAddr("192.0.2.2")
-	network, err := NewNetwork(nodes[0], Options{ResolveNextHop: func(ip netip.Addr, _ []byte) (nebula.PeerID, error) {
+	network, err := NewNetwork(nodes[0], Options{ResolveNextHop: func(ip netip.Addr, _ []byte) (waysplice.PeerID, error) {
 		if ip == override {
 			return second.ID, nil
 		}
-		return nebula.PeerID{}, fmt.Errorf("no custom route for %s: %w", ip, nebula.ErrNextHopRequired)
+		return waysplice.PeerID{}, fmt.Errorf("no custom route for %s: %w", ip, waysplice.ErrNextHopRequired)
 	}}, static)
 	require.NoError(t, err)
 	defer network.Close()
 	for _, tc := range []struct {
 		ip   netip.Addr
-		peer nebula.PeerID
+		peer waysplice.PeerID
 	}{{override, second.ID}, {netip.MustParseAddr("192.0.2.1"), first.ID}} {
 		c, e := network.DialUDP(netip.AddrPortFrom(tc.ip, 53))
 		require.NoError(t, e)

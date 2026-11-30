@@ -1,14 +1,14 @@
 //go:build !linux
 
-package nebulatun
+package waysplicetun
 
 import (
 	"errors"
 
-	"gopkg.d7z.net/nebula"
+	"gopkg.d7z.net/waysplice"
 )
 
 // Open reports that a native mesh TUN requires Linux.
-func Open(_ *nebula.Node, _ Options) (*Device, error) {
+func Open(_ *waysplice.Node, _ Options) (*Device, error) {
 	return nil, errors.New("TUN devices require Linux")
 }

@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 type credentialContextKey struct{}
@@ -149,7 +149,7 @@ func (s *session) exchangeGrants(ctx context.Context, c io.ReadWriter, local *cr
 	}
 	s.peer = id
 	s.localGrant, s.localNode, s.localIdentity = local.grantChain, local.Node.Leaf, local.identity
-	tags, err := s.state.ExportKeyingMaterial("EXPORTER-nebula-cluster", s.n.clusterFingerprint[:], 64)
+	tags, err := s.state.ExportKeyingMaterial("EXPORTER-waysplice-cluster", s.n.clusterFingerprint[:], 64)
 	if err != nil {
 		return err
 	}

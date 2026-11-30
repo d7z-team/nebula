@@ -3,12 +3,12 @@
 | 宿主已有的输入 | 接入方式 |
 | --- | --- |
 | 节点部署文件 `node.yml` | `service.Start` 负责加载凭据、静态入口、网络接口、续约与吊销订阅。 |
-| 自行管理的凭据、套接字与拓扑 | `nebula.New` 创建节点，通过 API 更新本机视图和信任策略。[节点 API](#从节点-api-接入) |
+| 自行管理的凭据、套接字与拓扑 | `waysplice.New` 创建节点，通过 API 更新本机视图和信任策略。[节点 API](#从节点-api-接入) |
 | CA 签发工作目录 | 通过 `pki/authority` 在宿主中提供节点续约和签名吊销清单。[嵌入证书服务](#嵌入证书服务) |
 
 ## 从部署文件运行
 
-Go 应用可以直接加载 Admin 导出或手写的 `node.yml`。`service.Start` 与命令 `nebula-tls serve` 使用相同的凭据、发现、路由、转发及签名 CRL 规则。传入控制实例生命周期的 context。本机接口和监听就绪后调用返回，已配置的物理入口在后台连接。离线校验可单独调用 `service.Check(ctx, path, opts)`。运行 `go run ./examples/service` 可启动一个临时节点并查询，带 `-c /path/to/node.yml` 可使用自己的部署。[完整示例](../examples/service/main.go) · [部署配置](serve-config.md)
+Go 应用可以直接加载 Admin 导出或手写的 `node.yml`。`service.Start` 与命令 `waysplice serve` 使用相同的凭据、发现、路由、转发及签名 CRL 规则。传入控制实例生命周期的 context。本机接口和监听就绪后调用返回，已配置的物理入口在后台连接。离线校验可单独调用 `service.Check(ctx, path, opts)`。运行 `go run ./examples/service` 可启动一个临时节点并查询，带 `-c /path/to/node.yml` 可使用自己的部署。[完整示例](../examples/service/main.go) · [部署配置](serve-config.md)
 
 ```go
 svc, err := service.Start(ctx, path, service.Options{Diagnostics: os.Stderr})
@@ -31,7 +31,7 @@ return svc.Wait()
 
 嵌入应用通过 `service.Options.StateDir` 指定每个部署的状态目录。显式的 `revocation.cache_dir` 优先，其次为 `StateDir/crl`，两者都省略时使用配置文件旁的 `state/crl`。相对路径以部署文件所在目录为准。
 
-同进程调用 `Service` 的管理方法。独立的 Linux 客户端导入 `gopkg.d7z.net/nebula/service/localapi`。使用会话默认套接字时可用 `localapi.Client{}`，连接自定义地址或安装包中的服务时填写 `localapi.Client{SocketPath: path}`。客户端与 `Service` 均提供 `Status(ctx, ip)`、`Paths(ctx)`、`Reload(ctx)` 和 `SetRelayDraining(ctx, enabled)`。[套接字路径与权限](serve.md#查询正在运行的节点) · [本机 HTTP 接口](serve.md#unix-http-api)
+同进程调用 `Service` 的管理方法。独立的 Linux 客户端导入 `gopkg.d7z.net/waysplice/service/localapi`。使用会话默认套接字时可用 `localapi.Client{}`，连接自定义地址或安装包中的服务时填写 `localapi.Client{SocketPath: path}`。客户端与 `Service` 均提供 `Status(ctx, ip)`、`Paths(ctx)`、`Reload(ctx)` 和 `SetRelayDraining(ctx, enabled)`。[套接字路径与权限](serve.md#查询正在运行的节点) · [本机 HTTP 接口](serve.md#unix-http-api)
 
 ### 接入宿主 VPN 接口
 
@@ -41,7 +41,7 @@ Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥�
 
 ## 嵌入证书服务
 
-在签发端导入 `gopkg.d7z.net/nebula/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，节点的 `pki.service` 填写带前缀的对外地址。
+在签发端导入 `gopkg.d7z.net/waysplice/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，节点的 `pki.service` 填写带前缀的对外地址。
 
 `ws.ManagementHandler()` 提供签发、撤权和解锁操作，只挂载到宿主控制访问的管理入口。两个处理器共享工作目录及本进程中已解锁的签名器。获取 `CertificateHandler()` 时开始名单维护。关闭时先停止 HTTP 服务，等待在途请求结束，再调用 `ws.Close()`。[可运行的 HTTPS 示例](../examples/authority/main.go) · [命令行部署](admin.md#证书服务) · [证书服务协议](mesh.md#证书服务协议)
 
@@ -62,20 +62,20 @@ connected to Alice over udp with X25519MLKEM768
 IPv6 fd13::2 -> fd13::1 (40 bytes)
 ```
 
-Bob 在自己的 IP 端口上调用 `tx.WriteIP(nebula.PeerID{}, packet)`，由节点根据包的目的地址 `fd13::1` 选择 Alice。Alice 通过 `Deliver` 收到整包并核对字节。[双节点通信](../examples/quickstart/main.go) · [凭据与节点创建](../examples/demo/nodes.go)
+Bob 在自己的 IP 端口上调用 `tx.WriteIP(waysplice.PeerID{}, packet)`，由节点根据包的目的地址 `fd13::1` 选择 Alice。Alice 通过 `Deliver` 收到整包并核对字节。[双节点通信](../examples/quickstart/main.go) · [凭据与节点创建](../examples/demo/nodes.go)
 
 ## 节点生命周期
 
 下面的函数以已有成员的物理 UDP 端点接入网络。`New` 成功时接管套接字和监听器，构造失败时由调用方关闭。取消服务 context 会触发已启动节点的关闭，显式调用 `Close` 会等待后台任务退出。
 
 ```go
-func serve(serviceCtx context.Context, opts nebula.Options, ep nebula.Endpoint) error {
+func serve(serviceCtx context.Context, opts waysplice.Options, ep waysplice.Endpoint) error {
     socket, err := net.ListenPacket("udp4", "0.0.0.0:4242")
     if err != nil {
         return err
     }
     opts.Transport.UDP4 = socket
-    node, err := nebula.New(serviceCtx, opts)
+    node, err := waysplice.New(serviceCtx, opts)
     if err != nil {
         socket.Close()
         return err
@@ -122,13 +122,13 @@ func serve(serviceCtx context.Context, opts nebula.Options, ep nebula.Endpoint) 
 例如网关绑定了管理网监听器，同时为其他成员提供固定的公网入口。将入口加入 `AdvertiseEndpoints`，只授权显式通告来源即可。
 
 ```go
-opts.Transport.AdvertiseEndpoints = []nebula.Endpoint{publicEndpoint}
-opts.Transport.AllowAdvertiseEndpoint = func(c nebula.EndpointCandidate) bool {
-    return c.Source == nebula.EndpointFromConfig
+opts.Transport.AdvertiseEndpoints = []waysplice.Endpoint{publicEndpoint}
+opts.Transport.AllowAdvertiseEndpoint = func(c waysplice.EndpointCandidate) bool {
+    return c.Source == waysplice.EndpointFromConfig
 }
 ```
 
-若还接受可信邻居报告的 NAT 映射，可额外允许 `c.Source == nebula.EndpointFromObservation && c.Observer == trustedPeer`。所有收到签名介绍的成员都能读取其中的端点。`AllowAdvertiseEndpoint` 和 `AllowOutboundEndpoint` 都可能被并发调用，回调应及时返回。[端点过滤示例](../examples/discovery/main.go) · [端点来源和顺序](mesh.md#发现选路与中继)
+若还接受可信邻居报告的 NAT 映射，可额外允许 `c.Source == waysplice.EndpointFromObservation && c.Observer == trustedPeer`。所有收到签名介绍的成员都能读取其中的端点。`AllowAdvertiseEndpoint` 和 `AllowOutboundEndpoint` 都可能被并发调用，回调应及时返回。[端点过滤示例](../examples/discovery/main.go) · [端点来源和顺序](mesh.md#发现选路与中继)
 
 ## 热加载与宿主授权
 
@@ -141,8 +141,8 @@ Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `I
 私钥泄露时，按 `check.Member` 拒绝该公钥，可同时覆盖同钥续证、入站及出站握手，以及本机接收的签名介绍。宿主负责保存并分发决定，在创建节点前载入，运行中更新后调用 `Revalidate`。[本机生效范围](integration.md#选择本机安全策略)
 
 ```go
-var denied sync.Map // nebula.PeerID keys
-opts.Auth.CheckChain = func(ctx context.Context, check nebula.ChainCheck) (time.Time, error) {
+var denied sync.Map // waysplice.PeerID keys
+opts.Auth.CheckChain = func(ctx context.Context, check waysplice.ChainCheck) (time.Time, error) {
     if _, found := denied.Load(check.Member); found {
         return time.Time{}, errors.New("member key withdrawn")
     }
@@ -158,7 +158,7 @@ if err := node.Revalidate(ctx); err != nil {
 
 ## 跨机器连接
 
-通信双方在 `nebula.New` 前设置相同的 `opts.Transport.ALPN`，默认值为 `nebula-mesh`。共享端口的分流器使用同一个值。通过 TCP 字节透传入口拨号时，TLS 握手由两端节点完成。[共享端口配置](portshare.md#接入与关闭)
+通信双方在 `waysplice.New` 前设置相同的 `opts.Transport.ALPN`，默认值为 `waysplice-mesh`。共享端口的分流器使用同一个值。通过 TCP 字节透传入口拨号时，TLS 握手由两端节点完成。[共享端口配置](portshare.md#接入与关闭)
 
 `opts.Transport.CurvePreferences` 为空时使用 Go 的默认 TLS 密钥交换组。若本节点要求混合密钥交换，可在 `New` 前限定允许的组。
 
@@ -214,7 +214,7 @@ for _, m := range matches {
 
 两者都按前缀长度降序、再按成员身份排序。一次查询受邻接和时间预算限制，某网关本轮缺席时，其有效缓存仍可供 `ResolveIP` 使用。同一地址的并发网络查询共享请求，各调用方可以独立取消等待。[可运行示例](../examples/discovery/main.go)
 
-`IPMatch.Addresses` 给出签名授权中的两个主地址。显式拓扑下，宿主可据此核准网关、通过 `ApplyTopology` 安装路由权限，然后用 `ConnectPeerID(ctx, peer)` 建链。自动拓扑下，发送下游包时传入 `port.WriteIP(nebula.PeerID{}, packet)`，节点会应用本机的导入规则、固定网关与流绑定。[网关实例](../examples/gateway/main.go) · [组地址与任播交付](addressing.md)
+`IPMatch.Addresses` 给出签名授权中的两个主地址。显式拓扑下，宿主可据此核准网关、通过 `ApplyTopology` 安装路由权限，然后用 `ConnectPeerID(ctx, peer)` 建链。自动拓扑下，发送下游包时传入 `port.WriteIP(waysplice.PeerID{}, packet)`，节点会应用本机的导入规则、固定网关与流绑定。[网关实例](../examples/gateway/main.go) · [组地址与任播交付](addressing.md)
 
 两个成员共用外层 NAT，而其中一个成员还在内层网关之后时，中间网段上的成员可能无法经公网地址回连。如果宿主知道内层网关面向中间网段的映射，例如 UDP `100.64.0.2:45001`，可以将它加入内层成员的 `Options.Transport.AdvertiseEndpoints`。采用默认通告策略时，中间网段的成员便可从签名介绍取得该地址并尝试直连。[NAT 场景重放](testing.md#运行测试) · [发现与选路机制](mesh.md#发现选路与中继)
 
@@ -246,8 +246,8 @@ for _, m := range matches {
 `SetPeerPathPolicy(peerID, mode)` 以公钥身份附加限制，也可在发现前预设。`Auto` 清除附加限制，`DirectOnly` 只许直连，`RelayOnly` 只许中继，`Blocked` 同时阻止建链和接收该成员的签名介绍。用 `PeerPathPolicy` 或 `PeerPathPolicyByIP` 查询配置和叠加拓扑后的生效模式。[邻接与中继许可](mesh.md#发现选路与中继)
 
 ```go
-if err := node.ApplyPathPolicy(nebula.PathPolicy{
-    Peers: map[netip.Addr]nebula.PathMode{peerIP: nebula.RelayOnly},
+if err := node.ApplyPathPolicy(waysplice.PathPolicy{
+    Peers: map[netip.Addr]waysplice.PathMode{peerIP: waysplice.RelayOnly},
 }); err != nil {
     return err
 }
@@ -287,14 +287,14 @@ if path, ok := node.PreferredPath(peerID); ok {
 
 ```go
 opts.MaxCircuits = 1024
-opts.InboundCircuitLimits = nebula.InboundCircuitLimits{
+opts.InboundCircuitLimits = waysplice.InboundCircuitLimits{
     Default: 16,
-    ByPeer:  map[nebula.PeerID]int{backboneID: 0},
+    ByPeer:  map[waysplice.PeerID]int{backboneID: 0},
 }
-opts.RelayWeights = map[nebula.PeerID]uint16{backboneID: 8}
+opts.RelayWeights = map[waysplice.PeerID]uint16{backboneID: 8}
 ```
 
-原始 Go 节点的每邻居零额度仅受总量约束。`service.Start` 和 `nebula-tls serve` 默认给每个入站邻居总量一半的名额，可通过 YAML 调整。[服务配置](serve-config.md#节点配置)
+原始 Go 节点的每邻居零额度仅受总量约束。`service.Start` 和 `waysplice serve` 默认给每个入站邻居总量一半的名额，可通过 YAML 调整。[服务配置](serve-config.md#节点配置)
 
 每个入站电路从开始建链起占用直接邻居的额度，包括在本机终止的电路。示例将普通邻居限制在 16 条，指定骨干的零值覆盖允许它使用本机总容量。本机始发电路只计入总量。`RelayStatus().InboundCircuits` 给出各邻居的当前占用，`RejectedCapacity`、`RejectedPeerLimit`、`RejectedDraining` 分别累计本机因总量、邻居额度和排空而拒绝的次数。
 
@@ -314,20 +314,20 @@ H 收到会合请求时只回复签名介绍。H 主动拨号、打洞和探测�
 
 ## IP 收发与网关
 
-每个节点可附加一个 IP 端口。`OpenIPPort(nebula.IPPortOptions{Deliver: receive})` 将完整 IP 包和经过认证的端到端发送方 ID 交给 `receive(from, packet)`。端口回调可并发，在节点和端口锁外运行。在回调外关闭节点。`WriteIP(nebula.PeerID{}, packet)` 能解析主地址和组地址；自动模式也可凭目的 IP 访问远端 VIP 或已导入的下游网段。宿主可传入选定成员的 ID，或用 `ResolveNextHop` 为当前包选择实例或网关。[下一跳与回程](addressing.md#下一跳与回程)
+每个节点可附加一个 IP 端口。`OpenIPPort(waysplice.IPPortOptions{Deliver: receive})` 将完整 IP 包和经过认证的端到端发送方 ID 交给 `receive(from, packet)`。端口回调可并发，在节点和端口锁外运行。在回调外关闭节点。`WriteIP(waysplice.PeerID{}, packet)` 能解析主地址和组地址；自动模式也可凭目的 IP 访问远端 VIP 或已导入的下游网段。宿主可传入选定成员的 ID，或用 `ResolveNextHop` 为当前包选择实例或网关。[下一跳与回程](addressing.md#下一跳与回程)
 
 ```go
 gateway, ok := node.LookupPeer(gatewayPrimary)
 if !ok {
-    return nebula.ErrPeerUnavailable
+    return waysplice.ErrPeerUnavailable
 }
 err := port.WriteIP(gateway, packet)
 switch {
-case errors.Is(err, nebula.ErrQueueFull):
+case errors.Is(err, waysplice.ErrQueueFull):
     log.Printf("send queue full: %+v", port.Stats())
-case errors.Is(err, nebula.ErrPathPolicy), errors.Is(err, nebula.ErrAddressUnauthorized):
+case errors.Is(err, waysplice.ErrPathPolicy), errors.Is(err, waysplice.ErrAddressUnauthorized):
     log.Printf("check path and address authorization via %v", gateway)
-case errors.Is(err, nebula.ErrPeerUnavailable):
+case errors.Is(err, waysplice.ErrPeerUnavailable):
     log.Printf("check membership of %s", gateway)
 }
 return err
@@ -344,7 +344,7 @@ return err
 
 网关示例在外层使用 TLS/TCP。客户端用 `RefreshIP` 发现网关、用 `ApplyTopology` 批准下游前缀，在 gVisor 中为站点前缀和默认出口安装路由。两个下游的 IPv4 和 IPv6 UDP 回显可核对实际出口。[双栈网关源码](../examples/gateway/main.go)
 
-通过 `nebulagvisor.NewEndpoint` 独占节点 IP 端口，再用 `CreateNIC` 加入用户态网络栈。注册失败调用 `Endpoint.Close`，成功后用 `RemoveNIC` 拆卸。`Options.MaxIPSize` 默认 65535 字节，可设为 1280～65535。双栈 NIC 的默认 MTU 取 1300 字节与该上限的较小值。用 `node.RecommendedMTU(gateway, destination.Is6(), int(ep.MTU()))` 按路径估算路由 MTU。建链前取节点和 NIC 上限的较小值，建链后再考虑对端收包上限和 QUIC 数据报预算。[适配器](../nebulagvisor/endpoint.go) · [路径 MTU](mesh.md#路由-mtu)
+通过 `waysplicegvisor.NewEndpoint` 独占节点 IP 端口，再用 `CreateNIC` 加入用户态网络栈。注册失败调用 `Endpoint.Close`，成功后用 `RemoveNIC` 拆卸。`Options.MaxIPSize` 默认 65535 字节，可设为 1280～65535。双栈 NIC 的默认 MTU 取 1300 字节与该上限的较小值。用 `node.RecommendedMTU(gateway, destination.Is6(), int(ep.MTU()))` 按路径估算路由 MTU。建链前取节点和 NIC 上限的较小值，建链后再考虑对端收包上限和 QUIC 数据报预算。[适配器](../waysplicegvisor/endpoint.go) · [路径 MTU](mesh.md#路由-mtu)
 
 访问下游失败时，沿报文方向检查以下设置。
 
@@ -355,21 +355,21 @@ return err
 
 接管 Linux 宿主默认路由时，将外层 TCP/UDP 端点留在可达的物理路由上，避免隧道递归。公网出口应具备返回客户端地址的上游路由，或由宿主按需配置 SNAT。
 
-网关回包进入 gVisor 栈之前，`nebulagvisor.Options.ObserveReceive(from, packet)` 会提供端到端认证的发送方和完整只读 IP 包。宿主可在这里记录业务流对应的入站网关，再在 `ResolveNextHop` 中使用该绑定。回调可能并发，需在返回后使用包内容时应先复制。[网关示例](../examples/gateway/main.go)
+网关回包进入 gVisor 栈之前，`waysplicegvisor.Options.ObserveReceive(from, packet)` 会提供端到端认证的发送方和完整只读 IP 包。宿主可在这里记录业务流对应的入站网关，再在 `ResolveNextHop` 中使用该绑定。回调可能并发，需在返回后使用包内容时应先复制。[网关示例](../examples/gateway/main.go)
 
 `Options.InboundPolicy` 在会话、拓扑和证书地址授权通过后执行。比如接收端仅允许某个网关转发来自获准 LAN 的流量时，可以在构造节点前设置以下附加过滤。回调使用的策略数据应支持并发读取。
 
 ```go
-opts.InboundPolicy = func(peer nebula.PeerID, src, dst netip.Addr) bool {
+opts.InboundPolicy = func(peer waysplice.PeerID, src, dst netip.Addr) bool {
     return peer == gatewayID && allowedLAN.Contains(src) && dst == serviceIP
 }
 ```
 
 `Topology.Network` 默认为固定集群 CA 中的网络名；独立加载拓扑时可显式填写，加载时检查名称一致。
 
-用 `nebula.NewRouteTable(node.Cluster(), routes)` 构造静态网关选择，传给 `nebulatun.Open` 或 `nebulagvisor.NewNetwork`。TUN 在节点启动后调用 `device.Run(ctx)`，取消或关闭设备会唤醒读循环。用户态栈提供 `ListenTCP`、`ListenUDP`、`DialTCP` 和 `DialUDP`，可与宿主的 `net.Listener` 或 `net.PacketConn` 通过 `portmap.ServeTCP`、`portmap.ServeUDP` 双向组合。每个节点同时挂接一个 IP 端口。需要按流选择任播实例时，可向用户态栈的 `Options.ResolveNextHop` 提供应用自己的选择器。返回 `ErrNextHopRequired` 会继续查静态表，未命中时交给自动发现。[TUN](../nebulatun/tun.go) · [用户态网卡](../nebulagvisor/network.go) · [转发 API](../portmap/portmap.go)
+用 `waysplice.NewRouteTable(node.Cluster(), routes)` 构造静态网关选择，传给 `waysplicetun.Open` 或 `waysplicegvisor.NewNetwork`。TUN 在节点启动后调用 `device.Run(ctx)`，取消或关闭设备会唤醒读循环。用户态栈提供 `ListenTCP`、`ListenUDP`、`DialTCP` 和 `DialUDP`，可与宿主的 `net.Listener` 或 `net.PacketConn` 通过 `portmap.ServeTCP`、`portmap.ServeUDP` 双向组合。每个节点同时挂接一个 IP 端口。需要按流选择任播实例时，可向用户态栈的 `Options.ResolveNextHop` 提供应用自己的选择器。返回 `ErrNextHopRequired` 会继续查静态表，未命中时交给自动发现。[TUN](../waysplicetun/tun.go) · [用户态网卡](../waysplicegvisor/network.go) · [转发 API](../portmap/portmap.go)
 
-已有 `*nebulagvisor.Network` 时，可将 `DialContext` 直接交给标准库的 HTTP 客户端。地址使用具体的 mesh IP 和端口，IPv6 使用方括号。支持 `tcp`、`udp` 及其 `4`、`6` 地址族形式。传入的 context 约束建连过程，连接建立后的读写超时由调用方设置。[用户态拨号示例](../examples/netstack/main.go)
+已有 `*waysplicegvisor.Network` 时，可将 `DialContext` 直接交给标准库的 HTTP 客户端。地址使用具体的 mesh IP 和端口，IPv6 使用方括号。支持 `tcp`、`udp` 及其 `4`、`6` 地址族形式。传入的 context 约束建连过程，连接建立后的读写超时由调用方设置。[用户态拨号示例](../examples/netstack/main.go)
 
 ```go
 transport := &http.Transport{DialContext: network.DialContext}

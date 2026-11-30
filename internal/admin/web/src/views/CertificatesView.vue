@@ -408,7 +408,7 @@ async function saveLeaf(data: MemberInput, cluster: string) {
     scope = formKind.value
   const result = await act(async () => {
     const response = await request(inCluster(fresh ? 'members' : 'members/' + id.value + '/' + scope, cluster), data)
-    const peer = response.headers.get('X-Nebula-Peer')!
+    const peer = response.headers.get('X-Waysplice-Peer')!
     const archive =
       response.status === 204 ? null : await readBundle(response, data.Name || member.value?.Name || 'deployment')
     return { peer, archive }

@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // LocalCertificates contains a root-issued TLS identity and its cluster grant.

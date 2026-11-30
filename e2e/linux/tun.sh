@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run with sudo and an absolute path to a freshly built nebula-tls binary.
+# Run with sudo and an absolute path to a freshly built waysplice binary.
 set -euo pipefail
-binary=$(realpath "${1:?usage: tun.sh /path/to/nebula-tls}")
+binary=$(realpath "${1:?usage: tun.sh /path/to/waysplice}")
 if [[ ${2:-} != isolated ]]; then
   exec unshare --mount --net --propagation private bash "$0" "$binary" isolated
 fi
@@ -10,7 +10,7 @@ if [[ ! -c /dev/net/tun ]]; then
   echo "/dev/net/tun is required" >&2
   exit 1
 fi
-export XDG_RUNTIME_DIR=/run/nebula
+export XDG_RUNTIME_DIR=/run/waysplice
 lab=$(mktemp -d)
 cd "$lab"
 cleanup() {
@@ -162,7 +162,7 @@ wait_log session '^connected$'
 for dst in 172.30.0.2 2001:db8:42::2 198.51.100.2 2001:db8:99::2; do ping_from a "$dst"; done
 for ns in lan wan; do for dst in 10.13.0.1 fd13::1; do ping_from "$ns" "$dst"; done; done
 ip -n a route get 192.0.2.3 mark 42 | grep -q 'dev eth0'
-ip -n a route get 198.51.100.2 | grep -q 'dev nebula0'
+ip -n a route get 198.51.100.2 | grep -q 'dev waysplice0'
 # A malformed replacement leaves the active credentials usable.
 echo invalid > a/pki/grant.pem
 kill -HUP "$apid"
@@ -178,7 +178,7 @@ wait "$serverpid"
 # Tear down and rebuild underlay sessions with the full-tunnel rules already installed.
 kill -TERM "$apid"
 wait "$apid"
-if ip -n a link show nebula0 2>/dev/null; then exit 1; fi
+if ip -n a link show waysplice0 2>/dev/null; then exit 1; fi
 # Pull signed lists over the marked host connection while the default route uses TUN.
 mkdir -p v1/crls
 : > index

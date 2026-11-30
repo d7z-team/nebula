@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/pki"
 
 	bolt "go.etcd.io/bbolt"
 )

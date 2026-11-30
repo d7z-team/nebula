@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // InstanceID identifies one Node lifetime. The zero value means unknown.

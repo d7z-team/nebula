@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice/service/localapi"
 )
 
 func format(s localapi.Snapshot) string {
@@ -100,7 +100,7 @@ func format(s localapi.Snapshot) string {
 
 // Run queries the live process over its management socket.
 func Run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
-	f := flag.NewFlagSet("nebula-tls status", flag.ContinueOnError)
+	f := flag.NewFlagSet("waysplice status", flag.ContinueOnError)
 	f.SetOutput(diagnostics)
 	socket := f.String("socket", localapi.DefaultSocket(), "local management socket")
 	ip := f.String("ip", "", "inspect a destination IP")

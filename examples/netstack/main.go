@@ -11,10 +11,10 @@ import (
 	"net/netip"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
-	"gopkg.d7z.net/nebula/nebulagvisor"
-	"gopkg.d7z.net/nebula/portmap"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
+	"gopkg.d7z.net/waysplice/portmap"
+	"gopkg.d7z.net/waysplice/waysplicegvisor"
 )
 
 func main() {
@@ -30,10 +30,10 @@ func run() (result error) {
 	if err != nil {
 		return err
 	}
-	var nets []*nebulagvisor.Network
+	var nets []*waysplicegvisor.Network
 	for _, n := range nodes {
 		defer n.Close()
-		network, err := nebulagvisor.NewNetwork(n, nebulagvisor.Options{}, nebula.RouteTable{})
+		network, err := waysplicegvisor.NewNetwork(n, waysplicegvisor.Options{}, waysplice.RouteTable{})
 		if err != nil {
 			return err
 		}

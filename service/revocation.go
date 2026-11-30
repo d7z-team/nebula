@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/service/localapi"
 )
 
 // PKIX scopes a CRL to its issuer name and signing key, including CA renewals.
@@ -30,7 +30,7 @@ func issuerOf(c *x509.Certificate) issuerID {
 }
 
 type denyList struct {
-	peers        map[nebula.PeerID]bool
+	peers        map[waysplice.PeerID]bool
 	certificates map[string]bool
 	issuers      map[issuerID]*issuerPolicy
 }
@@ -49,7 +49,7 @@ type revocations struct {
 	active       atomic.Pointer[denyList]
 }
 
-func (r *revocations) check(ctx context.Context, check nebula.ChainCheck) (time.Time, error) {
+func (r *revocations) check(ctx context.Context, check waysplice.ChainCheck) (time.Time, error) {
 	list := r.active.Load()
 	if list.peers[check.Member] {
 		return time.Time{}, fmt.Errorf("revoked peer %s", check.Member)
@@ -85,9 +85,9 @@ func (r *revocations) check(ctx context.Context, check nebula.ChainCheck) (time.
 }
 
 func (r *revocations) loadManual(c *settings) error {
-	list := denyList{peers: make(map[nebula.PeerID]bool), certificates: make(map[string]bool)}
+	list := denyList{peers: make(map[waysplice.PeerID]bool), certificates: make(map[string]bool)}
 	for _, peer := range c.Revocation.DenyPeers {
-		if peer == (nebula.PeerID{}) {
+		if peer == (waysplice.PeerID{}) {
 			return errors.New("revocation.deny_peers: empty PeerID")
 		}
 		list.peers[peer] = true
@@ -330,7 +330,7 @@ func stageSnapshot(path string, data []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(dir, ".nebula-*")
+	f, err := os.CreateTemp(dir, ".waysplice-*")
 	if err != nil {
 		return "", err
 	}

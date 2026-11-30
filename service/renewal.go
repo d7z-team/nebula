@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/service/localapi"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/service/localapi"
 )
 
 var errNoExtension = errors.New("issuer returned the current certificate; check the renewal approval and CA expiry")
@@ -31,7 +31,7 @@ type renewalJob struct {
 	leaf       *x509.Certificate
 }
 
-func (j *renewalJob) schedule(set nebula.LocalCertificates) {
+func (j *renewalJob) schedule(set waysplice.LocalCertificates) {
 	raw := set.Node.Certificate[0]
 	if j.Role == pkihttp.Grant {
 		raw = set.Grant[0]
@@ -44,7 +44,7 @@ func (j *renewalJob) schedule(set nebula.LocalCertificates) {
 	j.State = "scheduled"
 }
 
-func (j *renewalJob) fetch(ctx context.Context, client *http.Client, set nebula.LocalCertificates) ([]byte, error) {
+func (j *renewalJob) fetch(ctx context.Context, client *http.Client, set waysplice.LocalCertificates) ([]byte, error) {
 	base := strings.TrimRight(j.base, "/")
 	data, err := pkihttp.Post(ctx, client, base+"/v1/challenge", nil)
 	if err != nil {
@@ -72,7 +72,7 @@ func (j *renewalJob) fetch(ctx context.Context, client *http.Client, set nebula.
 }
 
 // install runs on the monitor along with manual reloads and revocation changes.
-func (j *renewalJob) install(ctx context.Context, node *nebula.Node, active *nebula.LocalCertificates, data []byte) error {
+func (j *renewalJob) install(ctx context.Context, node *waysplice.Node, active *waysplice.LocalCertificates, data []byte) error {
 	chain, err := pki.ParseCertificatesPEM(data)
 	if err != nil {
 		return err
@@ -140,7 +140,7 @@ func (j *renewalJob) install(ctx context.Context, node *nebula.Node, active *neb
 	return nil
 }
 
-func (j *renewalJob) finish(ctx context.Context, c *config, node *nebula.Node, requested nebula.LocalCertificates, data []byte, err error) error {
+func (j *renewalJob) finish(ctx context.Context, c *config, node *waysplice.Node, requested waysplice.LocalCertificates, data []byte, err error) error {
 	active := &c.opts.Auth.Certificates
 	if !sameCertificateChains(*active, requested) {
 		j.schedule(*active)

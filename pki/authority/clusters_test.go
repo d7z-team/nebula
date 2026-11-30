@@ -10,10 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"gopkg.d7z.net/nebula/internal/deploycfg"
-	"gopkg.d7z.net/nebula/internal/pkihttp"
-	"gopkg.d7z.net/nebula/pki"
-	"gopkg.d7z.net/nebula/service"
+	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
+	"gopkg.d7z.net/waysplice/pki"
+	"gopkg.d7z.net/waysplice/service"
 
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"

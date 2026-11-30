@@ -1,4 +1,4 @@
-package nebula
+package waysplice
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // PathMode limits which paths the local node may use for a peer. Auto permits

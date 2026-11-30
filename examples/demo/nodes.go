@@ -12,13 +12,13 @@ import (
 	"net/netip"
 	"slices"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/pki"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 // Host holds the topology member and the route authority granted by the demo CA.
 type Host struct {
-	nebula.Member
+	waysplice.Member
 	key               ed25519.PrivateKey
 	CertificateRoutes []netip.Prefix
 }
@@ -33,7 +33,7 @@ func NewHost(number byte) Host {
 	if err != nil {
 		panic(err)
 	}
-	return Host{key: key, Member: nebula.Member{
+	return Host{key: key, Member: waysplice.Member{
 		ID:   id,
 		IPv4: netip.AddrFrom4([4]byte{10, 13, 0, number}),
 		IPv6: netip.MustParseAddr(fmt.Sprintf("fd13::%x", number)),
@@ -42,7 +42,7 @@ func NewHost(number byte) Host {
 
 // NodeOptions issues short-lived credentials and gives each host its own copy
 // of the demo topology.
-func NodeOptions(hosts ...Host) ([]nebula.Options, error) {
+func NodeOptions(hosts ...Host) ([]waysplice.Options, error) {
 	root, issuer, err := NewIssuers()
 	if err != nil {
 		return nil, fmt.Errorf("create demo CA: %w", err)
@@ -51,8 +51,8 @@ func NodeOptions(hosts ...Host) ([]nebula.Options, error) {
 }
 
 // NodeOptionsWithIssuers uses the supplied demo authorities for issuance and renewal.
-func NodeOptionsWithIssuers(root, issuer pki.Issuer, hosts ...Host) ([]nebula.Options, error) {
-	options := make([]nebula.Options, len(hosts))
+func NodeOptionsWithIssuers(root, issuer pki.Issuer, hosts ...Host) ([]waysplice.Options, error) {
+	options := make([]waysplice.Options, len(hosts))
 	for i, host := range hosts {
 		key := host.key
 		enrollment, err := Enrollment(key.Public(), host.IPv4, host.IPv6, host.CertificateRoutes)
@@ -73,11 +73,11 @@ func NodeOptionsWithIssuers(root, issuer pki.Issuer, hosts ...Host) ([]nebula.Op
 			return nil, err
 		}
 		o := &options[i]
-		o.Auth = nebula.AuthOptions{
+		o.Auth = waysplice.AuthOptions{
 			RootCA: root.Chain[0], ClusterCA: issuer.Chain[0],
-			Certificates: nebula.LocalCertificates{Node: tls.Certificate{Certificate: [][]byte{node.Raw}, PrivateKey: key}, Grant: [][]byte{cert.Raw, issuer.Chain[0].Raw}},
+			Certificates: waysplice.LocalCertificates{Node: tls.Certificate{Certificate: [][]byte{node.Raw}, PrivateKey: key}, Grant: [][]byte{cert.Raw, issuer.Chain[0].Raw}},
 		}
-		o.Topology = nebula.Topology{Members: make([]nebula.Member, len(hosts))}
+		o.Topology = waysplice.Topology{Members: make([]waysplice.Member, len(hosts))}
 		for j, h := range hosts {
 			o.Topology.Members[j] = h.Clone()
 		}
@@ -86,7 +86,7 @@ func NodeOptionsWithIssuers(root, issuer pki.Issuer, hosts ...Host) ([]nebula.Op
 }
 
 // NewNodes binds ephemeral ports first so every node can use the complete topology.
-func NewNodes(ctx context.Context, transport string, hosts ...Host) ([]*nebula.Node, error) {
+func NewNodes(ctx context.Context, transport string, hosts ...Host) ([]*waysplice.Node, error) {
 	options, err := NodeOptions(hosts...)
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func NewNodes(ctx context.Context, transport string, hosts ...Host) ([]*nebula.N
 // Listen binds loopback sockets and constructs the nodes prepared by NodeOptions.
 // On success it records the sockets in options. For each host with HideEndpoints
 // unset, it adds its bound address to each topology that lists the host.
-func Listen(ctx context.Context, transport string, options []nebula.Options) (nodes []*nebula.Node, err error) {
+func Listen(ctx context.Context, transport string, options []waysplice.Options) (nodes []*waysplice.Node, err error) {
 	var owners []io.Closer
 	defer func() {
 		if err != nil {
@@ -107,7 +107,7 @@ func Listen(ctx context.Context, transport string, options []nebula.Options) (no
 		}
 	}()
 	prepared := slices.Clone(options)
-	endpoints := make(map[nebula.PeerID]nebula.Endpoint, len(options))
+	endpoints := make(map[waysplice.PeerID]waysplice.Endpoint, len(options))
 	for i := range prepared {
 		o := &prepared[i]
 		chain, err := pki.ParseChain(o.Auth.Certificates.Grant)
@@ -142,23 +142,23 @@ func Listen(ctx context.Context, transport string, options []nebula.Options) (no
 		default:
 			return nil, fmt.Errorf("unknown transport %q", transport)
 		}
-		ep := nebula.Endpoint{}
+		ep := waysplice.Endpoint{}
 		if !o.Transport.HideEndpoints {
-			ep = nebula.Endpoint{Network: transport, Address: address}
+			ep = waysplice.Endpoint{Network: transport, Address: address}
 		}
 		endpoints[identity.ID] = ep
 	}
-	nodes = make([]*nebula.Node, len(options))
+	nodes = make([]*waysplice.Node, len(options))
 	for i := range prepared {
 		o := &prepared[i]
 		o.Topology.Members = slices.Clone(o.Topology.Members)
 		for j := range o.Topology.Members {
 			m := &o.Topology.Members[j]
 			if ep := endpoints[m.ID]; ep.Valid() && !slices.Contains(m.Endpoints, ep) {
-				m.Endpoints = append([]nebula.Endpoint{ep}, m.Endpoints...)
+				m.Endpoints = append([]waysplice.Endpoint{ep}, m.Endpoints...)
 			}
 		}
-		node, err := nebula.New(ctx, *o)
+		node, err := waysplice.New(ctx, *o)
 		if err != nil {
 			return nil, fmt.Errorf("create demo node %d: %w", i, err)
 		}

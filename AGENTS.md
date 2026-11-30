@@ -1,10 +1,10 @@
 # 仓库约定
 
-Nebula 是嵌入 Go 应用的三层网络库。节点负责认证、发现、选路与数据传输。宿主应用提供拓扑和信任策略，通过库的 API 与钩子应用变更。[接入指南](docs/integration.md)
+Waysplice 是嵌入 Go 应用的三层网络库。节点负责认证、发现、选路与数据传输。宿主应用提供拓扑和信任策略，通过库的 API 与钩子应用变更。[接入指南](docs/integration.md)
 
 ## 开发约定
 
-- 节点行为和 IP 收发在根包 `nebula`。与宿主服务共用监听端口时，`portshare` 负责分流，`meshwire` 定义共享套接字接口。gVisor、Linux TUN 和端口映射分别在 `nebulagvisor`、`nebulatun` 和 `portmap`。
+- 节点行为和 IP 收发在根包 `waysplice`。与宿主服务共用监听端口时，`portshare` 负责分流，`meshwire` 定义共享套接字接口。gVisor、Linux TUN 和端口映射分别在 `waysplicegvisor`、`waysplicetun` 和 `portmap`。
 - TLS 使用节点证书认证身份，握手后另行验证集群授权。修改握手或授权交换时核对协议说明。[协议说明](docs/mesh.md)
 - `service` 管理节点部署与生命周期，`service/localapi` 提供本机管理接口的客户端和类型。`pki/authority` 管理签发工作目录和证书服务，`internal/admin` 承载本机面板。命令参数和进程信号在 `cmd/` 处理。[维护入口](docs/testing.md#本机管理与面板)
 - Go 注释（含 Go doc）和 `README.md` 使用英文，其余项目文档使用中文。

@@ -308,7 +308,11 @@ defineExpose({ values, invalid })
           :feedback="errors.device"
           :validation-status="errors.device ? 'error' : undefined"
         >
-          <NInput v-model:value="form.device" placeholder="nebula0" :input-props="{ 'aria-label': 'TUN 接口名称' }" />
+          <NInput
+            v-model:value="form.device"
+            placeholder="waysplice0"
+            :input-props="{ 'aria-label': 'TUN 接口名称' }"
+          />
         </NFormItem>
         <NFormItem
           v-if="tun"

@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 
-	"gopkg.d7z.net/nebula/pki/authority"
+	"gopkg.d7z.net/waysplice/pki/authority"
 )
 
 func main() {
@@ -20,7 +20,7 @@ func main() {
 }
 
 func run() (result error) {
-	dir, err := os.MkdirTemp("", "nebula-authority-*")
+	dir, err := os.MkdirTemp("", "waysplice-authority-*")
 	if err != nil {
 		return err
 	}

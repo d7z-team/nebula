@@ -1,11 +1,11 @@
-name: nebula-tls
+name: waysplice
 arch: ${PKG_ARCH}
 platform: linux
 version: ${PKG_VERSION}
 release: ${PKG_RELEASE}
 maintainer: d7z-team <2+dragon@noreply.code.d7z.net>
 description: Private IPv4 and IPv6 mesh networking with TLS and QUIC.
-homepage: https://code.d7z.net/d7z-team/nebula
+homepage: https://code.d7z.net/d7z-team/waysplice
 license: MIT
 depends:
   - ca-certificates
@@ -16,32 +16,32 @@ overrides:
       - openrc
 contents:
   - src: ${PKG_BINARY}
-    dst: /usr/bin/nebula-tls
+    dst: /usr/bin/waysplice
     expand: true
     file_info:
       mode: 0755
   - src: packaging/node.yml
-    dst: /etc/nebula-tls/node.yml
+    dst: /etc/waysplice/node.yml
     type: config|noreplace
     file_info:
       mode: 0600
-  - src: packaging/nebula-tls.service
-    dst: /usr/lib/systemd/system/nebula-tls.service
+  - src: packaging/waysplice.service
+    dst: /usr/lib/systemd/system/waysplice.service
     packager: deb
-  - src: packaging/nebula-tls.service
-    dst: /usr/lib/systemd/system/nebula-tls.service
+  - src: packaging/waysplice.service
+    dst: /usr/lib/systemd/system/waysplice.service
     packager: rpm
-  - src: packaging/nebula-tls.service
-    dst: /usr/lib/systemd/system/nebula-tls.service
+  - src: packaging/waysplice.service
+    dst: /usr/lib/systemd/system/waysplice.service
     packager: archlinux
-  - src: packaging/nebula-tls.openrc
-    dst: /etc/init.d/nebula-tls
+  - src: packaging/waysplice.openrc
+    dst: /etc/init.d/waysplice
     packager: apk
     file_info:
       mode: 0755
   - src: LICENSE
-    dst: /usr/share/licenses/nebula-tls/LICENSE
+    dst: /usr/share/licenses/waysplice/LICENSE
   - src: internal/admin/web/dist/licenses.txt
-    dst: /usr/share/licenses/nebula-tls/licenses.txt
+    dst: /usr/share/licenses/waysplice/licenses.txt
   - src: internal/admin/web/dist/monaco-notices.txt
-    dst: /usr/share/licenses/nebula-tls/monaco-notices.txt
+    dst: /usr/share/licenses/waysplice/monaco-notices.txt

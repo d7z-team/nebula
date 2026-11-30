@@ -9,8 +9,8 @@ import (
 	"net/netip"
 	"time"
 
-	"gopkg.d7z.net/nebula"
-	"gopkg.d7z.net/nebula/examples/demo"
+	"gopkg.d7z.net/waysplice"
+	"gopkg.d7z.net/waysplice/examples/demo"
 )
 
 func main() {
@@ -43,9 +43,9 @@ func run() error {
 	}
 	type receipt struct{ member, destination netip.Addr }
 	received := make(chan receipt, 8)
-	var tx *nebula.IPPort
+	var tx *waysplice.IPPort
 	for i, n := range nodes {
-		port, err := n.OpenIPPort(nebula.IPPortOptions{Deliver: func(_ nebula.PeerID, b []byte) {
+		port, err := n.OpenIPPort(waysplice.IPPortOptions{Deliver: func(_ waysplice.PeerID, b []byte) {
 			dst := netip.AddrFrom4([4]byte(b[16:20]))
 			select {
 			case received <- receipt{n.Addresses().IPv4, dst}:
@@ -84,7 +84,7 @@ func run() error {
 			sum = sum&0xffff + sum>>16
 		}
 		binary.BigEndian.PutUint16(packet[10:12], ^uint16(sum))
-		var via nebula.PeerID
+		var via waysplice.PeerID
 		if message.dst == vip {
 			via = nodes[1].ID()
 		}
