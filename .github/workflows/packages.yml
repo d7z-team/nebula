@@ -22,7 +22,7 @@ jobs:
         with:
           go-version: '1.27.4'
           check-latest: true
-      - name: Build packages
+      - name: Build packages and offline source archive
         shell: bash
         run: |
           version=0.0.0
@@ -33,7 +33,26 @@ jobs:
             release=1
           fi
           make package VERSION="$version" RELEASE="$release"
+
+          staging=$(mktemp -d "$RUNNER_TEMP/nebula-source.XXXXXXXX")
+          source_dir="nebula-tls-$version"
+          archive="${source_dir}-source.tar.gz"
+          git archive --prefix="$source_dir/" HEAD | tar -xf - -C "$staging"
+          cp -a internal/admin/web/dist/. "$staging/$source_dir/internal/admin/web/dist/"
+          (cd "$staging/$source_dir" && go mod vendor)
+          tar -czf "build/packages/$archive" -C "$staging" "$source_dir"
+
+          mkdir "$staging/check" "$staging/modcache"
+          tar -xzf "build/packages/$archive" -C "$staging/check"
+          (
+            cd "$staging/check/$source_dir"
+            test -s internal/admin/web/dist/index.html
+            CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOMODCACHE="$staging/modcache" \
+              go build -mod=vendor -trimpath -o "$staging/nebula-tls" ./cmd/nebula-tls
+          )
+
           cd build/packages
+          sha256sum "$archive" >> SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
