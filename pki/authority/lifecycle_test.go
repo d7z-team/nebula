@@ -178,7 +178,7 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	}))
 	rootURL := "https://identity.example/renewal"
 	const grantURL = "https://cluster.example/renewal"
-	local.call("PUT", "workspace/service", map[string]string{"URL": grantURL}, 204)
+	local.call("PUT", "workspace/service", map[string]any{"URL": grantURL, "AllowUnknownRevocation": true}, 204)
 	local.call("PUT", "issuers/root/service", map[string]string{"URL": rootURL}, 204)
 	policy := &renewalPermission{Enabled: true}
 	local.call("POST", "members", memberInput{Name: "edge", IdentityOnly: true, NodePEM: string(original["pki/node.pem"]), IdentityRenewal: policy}, 204)
@@ -186,29 +186,24 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	path := "members/" + existing.Peer
 	until := time.Now().Add(time.Hour)
 	local.call("PUT", path+"/renewal/identity", renewalPermission{Enabled: true, Until: &until}, 400)
-	local.call("POST", path+"/grant?cluster=cluster", memberInput{CSR: csrText, Fingerprint: existing.Peer, GrantRenewal: policy}, 204)
+	grantChain, err := pki.ParseCertificatesPEM(original["pki/grant.pem"])
+	require.NoError(t, err)
+	grantInput := memberInput{CSR: csrText, Fingerprint: existing.Peer, GrantRenewal: policy}
+	grantInput.GrantPEM = string(certificatePEM(grantChain[0].Raw)) + string(original["pki/root.pem"])
+	local.call("POST", path+"/grant?cluster=cluster", grantInput, 400)
+	grantInput.GrantPEM = string(original["pki/grant.pem"])
+	local.call("POST", path+"/grant?cluster=cluster", grantInput, 204)
 	first := unzip(t, local.call("GET", path+"/bundle?cluster=cluster", nil, 200))
 	var config deploycfg.File
 	require.NoError(t, yaml.Unmarshal(first["node.yml"], &config))
-	require.Equal(t, grantURL, config.PKI.Service)
-	require.ElementsMatch(t, []string{"identity", "grant"}, config.PKI.Renew)
-	var rules map[string]deploycfg.IssuerRule
-	require.NoError(t, yaml.Unmarshal(first[config.PKI.IssuersFile], &rules))
-	for _, ca := range local.view().Issuers {
-		rule := rules[ca.Fingerprint]
-		if ca.ID == "root" {
-			require.Equal(t, &rootURL, rule.Service)
-		} else {
-			require.Nil(t, rule.Service)
-		}
-	}
+	require.Equal(t, map[string]string{"grant": grantURL, "identity": rootURL}, config.PKI.Renew)
 	local.call("PUT", "workspace/service", map[string]string{"URL": ""}, 204)
 	details := local.details(existing.Peer)
 	require.True(t, details.GrantRenewal.Enabled)
-	require.Contains(t, details.Services, sourceView{ID: "root", OnPath: true, Service: rootURL})
+	require.NotEmpty(t, details.ExportIssue)
 	local.call("POST", path+"/grant?cluster=cluster", memberInput{}, 204)
 	local.call("GET", path+"/bundle?cluster=cluster", nil, 400)
-	local.call("PUT", "workspace/service", map[string]string{"URL": grantURL}, 204)
+	local.call("PUT", "workspace/service", map[string]any{"URL": grantURL, "AllowUnknownRevocation": true}, 204)
 	second := unzip(t, local.call("GET", path+"/bundle?cluster=cluster", nil, 200))
 	require.Equal(t, first["pki/node.pem"], second["pki/node.pem"])
 	require.NotEqual(t, first["pki/grant.pem"], second["pki/grant.pem"])
@@ -252,7 +247,7 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	}
 	source(old.URL)
 	done := make(chan struct{})
-	go func() { defer close(done); local.refreshCRLs(old.Client()) }()
+	go func() { defer close(done); local.refreshCRLs(old.Client(), make(map[string]pkihttp.CRLCache)) }()
 	<-started
 	source(current.URL)
 	close(release)
@@ -338,6 +333,22 @@ func TestRetireDelegationBranch(t *testing.T) {
 			require.True(t, m.Memberships[0].Grant.Archived)
 		} else {
 			require.Empty(t, w.details(m.Peer).ExportIssue)
+		}
+	}
+	w.call("POST", "issuers", authorityInput{ID: "devices", Parent: "root", IdentityCA: true}, 201)
+	w.call("POST", "members?cluster=cluster", memberInput{Name: "sensor", IdentityIssuer: "devices", Generate: true}, 200)
+	retire := decision{target: target{Kind: "ca", ID: "devices"}}
+	preview := w.decision(retire, 200)
+	require.Len(t, preview.Versions["cluster"], 1)
+	retire.Token = preview.Token
+	require.True(t, w.decision(retire, 200).Completed)
+	for _, m := range w.view().Members {
+		if m.IdentityIssuer == "devices" {
+			require.True(t, m.Identity.Archived)
+			require.True(t, m.Memberships[0].Grant.Archived)
+			require.Equal(t, "revoked", m.Memberships[0].Grant.State)
+		} else {
+			require.False(t, m.Identity.Archived)
 		}
 	}
 }
@@ -440,30 +451,9 @@ func TestReadmissionPreservesIdentityAndWithdrawnGrant(t *testing.T) {
 	w.call("POST", path+"/readmit?cluster=cluster", memberInput{}, 400)
 }
 
-func TestDeploymentIssuerInheritance(t *testing.T) {
-	w := testWorkspace(t)
-	w.seed()
-	w.call("POST", "issuers", authorityInput{ID: "west", Parent: "cluster", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65")}}, 201)
-	w.call("POST", "members?cluster=cluster", memberInput{Name: "edge", Generate: true}, 200)
-	path := "members/" + w.view().Members[0].Peer + "/bundle?cluster=cluster"
-	w.call("PUT", "cluster/cluster/defaults", map[string]any{"AdditionalIssuers": []string{"west"}}, 204)
-	local, external := "https://local.example/pki", "https://external.example/pki"
-	w.call("PUT", "workspace/service", map[string]string{"URL": local}, 204)
-	require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(signers)).Delete([]byte("west")) }))
-	// An external branch below a local authority starts offline.
-	require.Contains(t, string(w.call("GET", path, nil, 400)), "no CRL service for issuer west")
-	require.NoError(t, w.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte(signers)).Delete([]byte("cluster")) }))
-	w.call("PUT", "issuers/cluster/service", map[string]string{"URL": external}, 204)
-	files := unzip(t, w.call("GET", path, nil, 200))
-	west, err := pki.ParseCertificatesPEM(files["pki/ca-west.pem"])
-	require.NoError(t, err)
-	var rules map[string]deploycfg.IssuerRule
-	require.NoError(t, yaml.Unmarshal(files["pki/issuers.yml"], &rules))
-	require.Equal(t, deploycfg.IssuerRule{Service: &external, Certificate: "pki/ca-west.pem", MinNumber: "1"}, rules[pkihttp.Fingerprint(west[0].Raw)])
-}
-
 func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	w := testWorkspace(t)
+	w.call("PUT", "workspace/service", map[string]string{"URL": "https://pki.example"}, 204)
 	w.seed()
 	const shared = "tcp://[2001:db8::1]:443"
 	local := []string{"tcp://[2001:0db8::1]:443", "udp://[2001:db8::1]:443"}
@@ -472,11 +462,10 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	path := "members/" + peer
 	const extra = "udp://192.0.2.2:4242"
 	w.call("PUT", "cluster/cluster/defaults", map[string]any{"StaticPeers": []string{shared, extra}}, 204)
-	w.call("PUT", "workspace/service", map[string]string{"URL": "https://pki.example"}, 204)
 	detail := w.details(peer)
 	require.Equal(t, local, detail.Settings.StaticPeers)
-	require.Len(t, detail.Services, 2)
-	require.Equal(t, "cluster", detail.Services[0].ID)
+	require.Len(t, detail.CRLDistributionPoints, 2)
+	require.Contains(t, detail.CRLDistributionPoints[0].URL, "https://pki.example/v1/crls/")
 	export := func() deploycfg.File {
 		t.Helper()
 		files := unzip(t, w.call("GET", path+"/bundle?cluster=cluster", nil, 200))
@@ -486,7 +475,7 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	}
 	cfg := export()
 	require.Equal(t, []string{shared, local[1], extra}, cfg.StaticPeers)
-	require.Equal(t, "https://pki.example", cfg.PKI.Service)
+	require.True(t, *cfg.Revocation.Required)
 	require.Empty(t, cfg.PKI.Renew)
 	for _, ca := range w.view().Issuers {
 		require.Contains(t, ca.Deployments, target{Kind: "grant", ID: peer, Cluster: "cluster"})
@@ -497,13 +486,6 @@ func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	detail.Settings.StaticPeers = []string{}
 	w.call("PUT", path+"/deployment?cluster=cluster", map[string]any{"Settings": detail.Settings}, 204)
 	require.Equal(t, []string{"tcp://192.0.2.3:443"}, export().StaticPeers)
-	w.call("PUT", "workspace/service", map[string]any{"Offline": true}, 204)
-	cfg = export()
-	require.Equal(t, "offline", cfg.Revocation.Mode)
-	require.Empty(t, cfg.PKI.IssuersFile)
-	for _, ca := range w.view().Issuers {
-		require.Empty(t, ca.Deployments)
-	}
 }
 
 func TestExpiredIdentityRequiresReverification(t *testing.T) {

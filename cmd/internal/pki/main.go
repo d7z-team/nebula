@@ -83,6 +83,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("waysplice pki "+op, flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	var key, caFile, caKey, src, dst, alg, name, role, approved, rootFile, pin string
+	var crlURL string
 	var peer pki.PeerID
 	var v4, v6 netip.Addr
 	var scope pki.Scope
@@ -106,6 +107,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	case "issue":
 		fs.StringVar(&role, "role", "node", "node, grant or ca")
 		fs.StringVar(&caFile, "ca", "", "issuing CA PEM chain")
+		fs.StringVar(&crlURL, "crl-url", "", "issuer HTTPS CRL distribution point")
 		fs.StringVar(&caKey, "ca-key", "", "issuing CA key")
 		fs.StringVar(&name, "name", "", "approved subject common name")
 		fs.StringVar(&approved, "approved-key", "", "approved SHA-256 SPKI in hex")
@@ -199,8 +201,8 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		if e != nil {
 			return e
 		}
-		if scope.Cluster && role != "ca" || scope.Network != "" && !scope.Cluster {
-			return errors.New("-cluster and -network apply to a new cluster CA")
+		if scope.Cluster != (scope.Network != "") || scope.Cluster && role != "ca" {
+			return errors.New("use -cluster and -network together with -role ca")
 		}
 		if (role == "ca" || role == "grant") && !scope.Cluster {
 			for _, cert := range chain {
@@ -213,18 +215,18 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 					break
 				}
 			}
-			if scope.Network == "" {
+			if scope.Network == "" && role == "grant" {
 				return errors.New("expected a cluster CA in the issuer chain")
 			}
 		}
-		if role != "node" || len(scope.RoutedPrefixes)+len(scope.AnycastPools)+len(scope.AnycastIPs) != 0 {
+		if scope.Network != "" || len(scope.RoutedPrefixes)+len(scope.AnycastPools)+len(scope.AnycastIPs) != 0 {
 			profile.Scope = &scope
 		}
 		k, e := readKey(caKey)
 		if e != nil {
 			return e
 		}
-		ca := pki.Issuer{Chain: chain, Signer: k}
+		ca := pki.Issuer{Chain: chain, Signer: k, CRLURL: crlURL}
 		if profile.NotAfter.After(chain[0].NotAfter) {
 			profile.NotAfter = chain[0].NotAfter
 		}
@@ -255,11 +257,8 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		}
 		switch role {
 		case "node":
-			if len(chain) != 1 {
-				return errors.New("one node leaf required")
-			}
 			for _, u := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
-				id, err := pki.VerifyNode(chain[0], cs[0], u, now)
+				id, _, err := pki.VerifyNode(chain, cs[0], u, now)
 				if err != nil {
 					return err
 				}
@@ -368,6 +367,9 @@ func inspect(b []byte, fingerprint bool) ([]byte, error) {
 	if c, e := x509.ParseCertificate(b); e == nil {
 		spki = c.RawSubjectPublicKeyInfo
 		detail = fmt.Sprintf("certificate subject=%s issuer=%s serial=%s expires=%s publicKey=%s signature=%s", c.Subject, c.Issuer, c.SerialNumber, c.NotAfter, c.PublicKeyAlgorithm, c.SignatureAlgorithm)
+		if len(c.CRLDistributionPoints) > 0 {
+			detail += fmt.Sprintf(" crlDistributionPoints=%v", c.CRLDistributionPoints)
+		}
 		if c.IsCA {
 			scope, present, err := pki.CertificateScope(c)
 			if err != nil {

@@ -8,7 +8,7 @@ QUIC、直连 TCP 和中继内层 TLS 使用节点创建时设置的 `TransportO
 
 双方使用 TLS 1.3 双向认证，核验握手签名、PKIX 链及证书用途。密钥交换默认采用 Go 启用的组，可协商混合抗量子组或传统组。需要强制混合密钥交换的节点可限定允许的组。身份与授权的抗量子保障还取决于节点签名密钥及其签发链。节点禁用会话票据，每次新连接都重新认证双方的节点证书。[握手配置](integration.md#跨机器连接) · [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446)
 
-TLS 只传普通根直接签发的节点证书。节点以公钥指纹 `PeerID` 标识。主动建立 TLS 的对端可以取得节点公钥、证书、签发者及协议标识，同一公钥可跨会话关联。身份叶的固定名称 `mesh node` 和专用证书用途也可被参与 TLS 的对端识别。内部地址、网络名、VIP 和路由在独立的集群授权和签发链中。[证书配置](#证书配置)
+TLS 传送节点叶及其普通身份中间证书，接收方以本地普通根验证。节点以公钥指纹 `PeerID` 标识。主动建立 TLS 的对端可以取得节点公钥、证书、签发者及协议标识，同一公钥可跨会话关联。身份叶的固定名称 `mesh node` 和专用证书用途也可被参与 TLS 的对端识别。内部地址、网络名、VIP 和路由在独立的集群授权和签发链中。[证书配置](#证书配置)
 
 TLS 认证后，双方先用绑定当前会话的标记核对集群 CA 指纹。拨号端只向本机拓扑、可信入口列表或有效签名介绍认可的公钥发送授权，也可在显式拨号至 `Auth.TrustedEndpoints` 的这次连接上发送授权。响应端验证来方的授权链、TLS 公钥绑定及本机策略后，再回复自己的授权。因此入口可以接纳此前未知的成员，拨号端也会在注册会话前验证入口的成员资格。只吊销集群授权时，仍持有效根身份、知道集群指纹且仍被列为主动披露入口的对端，仍可能收到拨号方的授权。退役入口时同步更新拨号方的入口配置；泄钥时分发公钥拒绝规则。会话注册后，节点才处理该路径上的 IP 交付和中继请求。[授权交换](../handshake.go) · [会话注册](../session.go)
 
@@ -20,12 +20,12 @@ TLS 认证后，双方先用绑定当前会话的标记核对集群 CA 指纹。
 
 ### 证书服务协议
 
-节点以 HTTPS 访问签发端，TLS 可终止在反向代理。以下路径追加到节点配置的基址。证书服务用签名请求核验续约方的节点私钥，节点独立验签并核对收到的证书或吊销名单。[签发端部署](admin.md#证书服务) · [节点配置](serve-config.md#证书服务)
+节点以 HTTPS 访问签发端，TLS 可终止在反向代理。续约路径追加到该角色的配置基址；CRL 从已验证证书上的完整 HTTPS URI 获取。证书服务用签名请求核验续约方的节点私钥，节点独立验签并核对收到的证书或吊销名单。[签发端部署](admin.md#证书服务) · [节点配置](serve-config.md#证书服务)
 
 | 请求 | 成功响应 |
 | --- | --- |
 | `POST /v1/challenge` | JSON 字符串。挑战有效两分钟，可使用一次。 |
-| `POST /v1/renew/identity` | 节点身份证书 PEM。 |
+| `POST /v1/renew/identity` | 节点身份叶及其普通中间 CA 的 PEM 链，叶在前，根单独安装。 |
 | `POST /v1/renew/grant` | 授权叶及其逐级到集群 CA 的 PEM 链。 |
 | `GET /v1/crls/{fingerprint}` | 本工作目录持有私钥的 CA 的签名完整 CRL（DER，上限 16 MiB）。指纹为 CA 证书 DER 的小写十六进制 SHA-256。未知或外部 CA 返回 404。 |
 
@@ -140,7 +140,7 @@ NAT 会合请求须到达目标节点。发起节点为自己的介绍签名，�
 
 ## 证书配置
 
-对接外部 PKI 时，在 `Auth.RootCA` 配置普通自签根，成员网段及 mesh 权限由集群 CA 声明。可用 `pki.ValidateRoot` 检查根的配置。根直接签发节点叶，主体仅含 `CN=mesh node`，密钥用途为 digitalSignature，扩展密钥用途为 clientAuth、serverAuth 和私有节点 EKU（mesh 扩展 OID 后接 `.1`）。`VerifyNode` 接受的 X.509 扩展为密钥用途、扩展密钥用途、基本约束、主体密钥标识和颁发者密钥标识。TLS 证书链只装入这张叶。[节点证书验证](../pki/pki.go)
+对接外部 PKI 时，在 `Auth.RootCA` 配置普通自签根，成员网段及 mesh 权限由集群 CA 声明。可用 `pki.ValidateRoot` 检查根的配置。普通根或其普通身份中间 CA 签发节点叶，主体仅含 `CN=mesh node`，密钥用途为 digitalSignature，扩展密钥用途为 clientAuth、serverAuth 和私有节点 EKU（mesh 扩展 OID 后接 `.1`）。`VerifyNode` 接受的 X.509 扩展为密钥用途、扩展密钥用途、基本约束、主体密钥标识、颁发者密钥标识和可选的 CRL 分发点（OID `2.5.29.31`）。TLS 链依次装入身份叶和普通中间 CA。[节点证书验证](../pki/pki.go)
 
 集群授权叶证书必须有两个 `iPAddress` SAN，分别用 4 字节编码 IPv4、16 字节编码原生 IPv6。证书中两项的顺序任意。mesh 扩展的 OID 为 `1.2.840.113556.1.8000.2554.26659.52563.57837.16539.38613.9490006.11144251`，关键性标志为 false。其 DER 值为以下 ASN.1 结构。
 
@@ -159,6 +159,6 @@ Prefix ::= SEQUENCE { address OCTET STRING, bits INTEGER }
 
 ## 签名对象
 
-节点介绍使用 CMS（Cryptographic Message Syntax）的封装型 SignedData。签名覆盖网络名、用途、签名叶指纹、完整 DER 证书集合的摘要和业务正文。CMS 附原节点叶、授权叶和授权签发链。验证转发的介绍时，先用 `VerifyObjectSignature` 校验域、签名和证书集合，再将返回的证书交给 `VerifyObjectSigner`。后者验证身份和授权路径并核对同一公钥。节点再按宿主信任策略、介绍的有效期和证书授权检查其中的地址与前缀。[独立验签示例](../pki/example_test.go) · [RFC 5652](https://www.rfc-editor.org/rfc/rfc5652)
+节点介绍使用 CMS（Cryptographic Message Syntax）的封装型 SignedData。签名覆盖网络名、用途、签名叶指纹、完整 DER 证书集合的摘要和业务正文。CMS 附两张叶及各自的中间证书。验证转发的介绍时，先用 `VerifyObjectSignature` 校验域、签名和证书集合，再将返回的证书交给 `VerifyObjectSigner`。后者验证身份和授权路径并核对同一公钥。节点再按宿主信任策略、介绍的有效期和证书授权检查其中的地址与前缀。[独立验签示例](../pki/example_test.go) · [RFC 5652](https://www.rfc-editor.org/rfc/rfc5652)
 
-本机凭据预算为 24 KiB，计入节点叶和授权链的 DER，以及授权叶的 `RawIssuer`。完整 CMS 签名介绍另有 44 KiB 上限。`pki.CheckObjectSize` 按签名算法的最大签名长度预检，超限返回 `pki.ErrDocumentTooLarge`。节点在创建、热加载凭据或调整本机通告内容时，用此上限检查固定端点和授权前缀。[CMS 尺寸预检](../pki/cms.go) · [本机介绍](../introduction.go)
+本机凭据预算为 24 KiB，计入身份链和授权链的 DER，以及授权叶的 `RawIssuer`。完整 CMS 签名介绍另有 44 KiB 上限。`pki.CheckObjectSize` 按签名算法的最大签名长度预检，超限返回 `pki.ErrDocumentTooLarge`。节点在创建、热加载凭据或调整本机通告内容时，用此上限检查固定端点和授权前缀。[CMS 尺寸预检](../pki/cms.go) · [本机介绍](../introduction.go)

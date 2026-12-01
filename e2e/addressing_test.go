@@ -189,7 +189,7 @@ func TestRelayTCPWithDuplicateInstance(t *testing.T) {
 	l.link(client, relay)
 	l.link(relay, server)
 	l.top.Members[relay.index].Transit = true
-	duplicate := &host{index: server.index, ip: server.ip, options: waysplice.Options{Auth: waysplice.AuthOptions{RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]}}}
+	duplicate := &host{index: server.index, ip: server.ip, options: waysplice.Options{Auth: waysplice.AuthOptions{AllowUnknownRevocation: true, RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]}}}
 	l.addUnderlay(duplicate, "west", "192.0.2.4", "", "udp", false)
 	l.start()
 	l.connect(client, server, "relay")

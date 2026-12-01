@@ -169,37 +169,52 @@ func ValidateRoot(root *x509.Certificate) error {
 	return nil
 }
 
-// VerifyNode verifies a node leaf issued directly by the configured root.
-func VerifyNode(leaf, root *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) (PeerID, error) {
+func ordinaryCA(ca *x509.Certificate) bool {
+	_, scoped, err := CertificateScope(ca)
+	return ca.IsCA && err == nil && !scoped && len(ca.PermittedIPRanges)+len(ca.ExcludedIPRanges) == 0
+}
+
+// VerifyNode returns identity paths to the pinned root through ordinary CAs.
+func VerifyNode(chain []*x509.Certificate, root *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) (PeerID, [][]*x509.Certificate, error) {
+	if len(chain) == 0 {
+		return PeerID{}, nil, errors.New("empty identity chain")
+	}
+	leaf := chain[0]
 	if err := ValidateRoot(root); err != nil {
-		return PeerID{}, err
+		return PeerID{}, nil, err
 	}
 	if leaf == nil || leaf.IsCA || leaf.KeyUsage != x509.KeyUsageDigitalSignature ||
 		leaf.Subject.CommonName != nodeCommonName || len(leaf.Subject.Names) != 1 ||
 		len(leaf.UnknownExtKeyUsage) != 1 || !leaf.UnknownExtKeyUsage[0].Equal(nodeUsage) ||
 		len(leaf.ExtKeyUsage) != 2 || !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) || !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) ||
 		(usage != x509.ExtKeyUsageClientAuth && usage != x509.ExtKeyUsageServerAuth) {
-		return PeerID{}, errors.New("invalid node certificate profile")
+		return PeerID{}, nil, errors.New("invalid node certificate profile")
 	}
-	// Keep the wire leaf free of SANs, issuer URLs and deployment-specific extensions.
+	// Keep the wire leaf free of SANs and mesh authorization extensions.
 	for _, e := range leaf.Extensions {
 		oid := e.Id
 		if len(oid) == 4 && oid[0] == 2 && oid[1] == 5 && oid[2] == 29 {
 			switch oid[3] {
-			case 14, 15, 19, 35, 37:
+			case 14, 15, 19, 31, 35, 37:
 				continue
 			}
 		}
-		return PeerID{}, errors.New("unexpected node certificate extension")
+		return PeerID{}, nil, errors.New("unexpected node certificate extension")
 	}
-	// Verify builds the direct path using this root alone and no intermediates.
-	if leaf.Equal(root) {
-		return PeerID{}, errors.New("node certificate is not root-issued")
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(root)
+	for _, ca := range chain[1:] {
+		if ca == nil || !ca.IsCA {
+			return PeerID{}, nil, errors.New("invalid identity intermediate")
+		}
+		if ordinaryCA(ca) {
+			intermediates.AddCert(ca)
+		}
 	}
-	pool := x509.NewCertPool()
-	pool.AddCert(root)
-	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
-		return PeerID{}, err
+	paths, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{usage}})
+	if err != nil {
+		return PeerID{}, nil, err
 	}
-	return NewPeerID(leaf.PublicKey)
+	id, err := NewPeerID(leaf.PublicKey)
+	return id, paths, err
 }

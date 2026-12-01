@@ -107,8 +107,9 @@ func (ws *Workspace) maintainCRLs() {
 	defer client.CloseIdleConnections()
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
+	cache := make(map[string]pkihttp.CRLCache)
 	for ws.ctx.Err() == nil {
-		ws.refreshCRLs(client)
+		ws.refreshCRLs(client, cache)
 		select {
 		case <-ws.ctx.Done():
 			return
@@ -125,9 +126,13 @@ func (ws *Workspace) requestCRLRefresh() {
 	}
 }
 
-func (ws *Workspace) refreshCRLs(client *http.Client) {
+func (ws *Workspace) refreshCRLs(client *http.Client, cache map[string]pkihttp.CRLCache) {
 	var ids []string
-	external := make(map[string]string)
+	type source struct {
+		url  string
+		next time.Time
+	}
+	external := make(map[string]source)
 	err := ws.db.View(func(tx *bolt.Tx) error {
 		store := ws.issuers(tx)
 		return tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
@@ -139,8 +144,8 @@ func (ws *Workspace) refreshCRLs(client *http.Client) {
 				return nil
 			}
 			if tx.Bucket([]byte(signers)).Get(k) == nil {
-				if a.serviceURL != "" {
-					external[string(k)] = pkihttp.CRLURL(a.serviceURL, pkihttp.Fingerprint(a.Cert))
+				if a.crlURL != "" {
+					external[string(k)] = source{a.crlURL, a.list.NextUpdate}
 				}
 				return nil
 			}
@@ -173,24 +178,31 @@ func (ws *Workspace) refreshCRLs(client *http.Client) {
 		}
 	}
 
-	for id, url := range external {
+	for id := range cache {
+		if _, ok := external[id]; !ok {
+			delete(cache, id)
+		}
+	}
+	for id, src := range external {
 		if ws.ctx.Err() != nil {
 			return
 		}
-		data, err := pkihttp.FetchCRL(ws.ctx, client, url)
-		if err == nil {
+		data, next, err := pkihttp.DownloadCRL(ws.ctx, client, src.url, cache[id], src.next)
+		if err == nil && data != nil {
 			err = ws.db.Update(func(tx *bolt.Tx) error {
 				a, err := ws.issuers(tx).get(id)
 				if err != nil {
 					return err
 				}
-				if pkihttp.CRLURL(a.serviceURL, pkihttp.Fingerprint(a.Cert)) != url || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
+				if a.crlURL != src.url || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
 					return nil
 				}
 				return a.acceptCRL(tx, id, data)
 			})
 		}
-		if err != nil && ws.ctx.Err() == nil {
+		if err == nil {
+			cache[id] = next
+		} else if ws.ctx.Err() == nil {
 			slog.Warn("sync external CRL", "issuer", id, "error", err)
 		}
 	}

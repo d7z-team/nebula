@@ -27,7 +27,7 @@ forwards:
       target: "127.0.0.1:18080"
 YAML
 cat > bob/node.yml <<'YAML'
-revocation: {mode: offline}
+revocation: {required: false}
 static_peers:
   - udp://127.0.0.1:4242
 transport:

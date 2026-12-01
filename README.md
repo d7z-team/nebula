@@ -87,8 +87,8 @@ From the repository root, run an example with a command such as `go run ./exampl
 - Attach a gVisor stack, route a subnet through a gateway, or drain an anycast service while existing TCP connections finish. [Gateway](examples/gateway) · [Addressing](examples/addressing) · [Anycast](examples/anycast)
 - Forward a host UDP socket to a mesh service or use a Linux TUN device for host applications. [User-space forwarding](examples/netstack) · [Linux TUN](examples/tun)
 - Serve HTTPS, HTTP/3, and mesh traffic on the same port. [Port sharing](examples/portshare)
-- Serve signed CRLs and renew node credentials from one HTTPS endpoint. [Certificate service](examples/authority) · [Deployment and reverse proxy](docs/admin.md#证书服务)
-- Issue credentials or run peers in separate processes using PEM files. [PKI](examples/pki) · [Two-process walkthrough](docs/quickstart.md)
+- Mount the signing workspace over HTTPS and request a renewal challenge. [Certificate service](examples/authority) · [Deployment and reverse proxy](docs/admin.md#证书服务)
+- Issue a node identity through an intermediate CA, verify a grant, or run two peers using PEM files. [PKI](examples/pki) · [Two-process walkthrough](docs/quickstart.md)
 
 ## Documentation
 

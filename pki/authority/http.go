@@ -12,7 +12,6 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -326,22 +325,19 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 	})
 	mux.HandleFunc("PUT /api/workspace/service", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			URL     string
-			Offline bool
+			URL                    string
+			AllowUnknownRevocation bool
 		}
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
 			if err := pkihttp.ValidateServiceURL(in.URL); err != nil {
 				return err
 			}
-			if in.Offline && in.URL != "" {
-				return errors.New("offline deployments require an empty service URL")
-			}
 			b := tx.Bucket([]byte(settings))
-			if in.Offline {
-				if err := b.Put([]byte("offline"), []byte{1}); err != nil {
+			if in.AllowUnknownRevocation {
+				if err := b.Put([]byte("optionalCRL"), []byte{1}); err != nil {
 					return err
 				}
-			} else if err := b.Delete([]byte("offline")); err != nil {
+			} else if err := b.Delete([]byte("optionalCRL")); err != nil {
 				return err
 			}
 			tx.OnCommit(ws.requestCRLRefresh)
@@ -389,7 +385,7 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 		})
 	})
 	mux.HandleFunc("PUT /api/cluster/{cluster}/defaults", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ StaticPeers, AdditionalIssuers []string }
+		var in struct{ StaticPeers []string }
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
 			store := issuerStore{tx: tx}
 			id := r.PathValue("cluster")
@@ -409,20 +405,6 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 			if e != nil {
 				return e
 			}
-			for _, siteID := range in.AdditionalIssuers {
-				clusterID, err := store.clusterOf(siteID)
-				if err != nil {
-					return err
-				}
-				if clusterID != id || siteID == id {
-					return errors.New("select an active site CA in this cluster")
-				}
-				if _, err := store.path(siteID, nil); err != nil {
-					return err
-				}
-			}
-			slices.Sort(in.AdditionalIssuers)
-			a.AdditionalIssuers = slices.Compact(in.AdditionalIssuers)
 			a.DefaultStaticPeers = peers
 			return put(tx, authorities, id, a.authority)
 		})
@@ -532,7 +514,17 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 						_, err := issuers(tx).publishCRL(v.Issuer, nil, v.Serial)
 						return err
 					}
-					der = v.DER
+					der = certificatePEM(v.DER)
+					if role == "identity" {
+						for id := v.Issuer; id != "root"; {
+							ca, err := issuers(tx).get(id)
+							if err != nil {
+								return err
+							}
+							der = append(der, certificatePEM(ca.Cert)...)
+							id = ca.Parent
+						}
+					}
 					return nil
 				}
 			}
@@ -546,7 +538,7 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 			w.WriteHeader(204)
 			return
 		}
-		download(w, "certificate.pem", "application/x-pem-file", certificatePEM(der))
+		download(w, "certificate.pem", "application/x-pem-file", der)
 	}
 	mux.HandleFunc("GET /api/history/{kind}/{id}/{serial}", historyFile)
 	mux.HandleFunc("POST /api/history/{kind}/{id}/{serial}", historyFile)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"gopkg.d7z.net/waysplice"
 	"gopkg.d7z.net/waysplice/pki"
@@ -17,20 +16,11 @@ import (
 
 // PKI selects the node credentials and optional online certificate service.
 type PKI struct {
-	RootCA      string   `yaml:"root_ca,omitempty"`
-	Cert        string   `yaml:",omitempty"`
-	Key         string   `yaml:",omitempty"`
-	Grant       string   `yaml:",omitempty"`
-	Service     string   `yaml:",omitempty"`
-	Renew       []string `yaml:",omitempty"`
-	IssuersFile string   `yaml:"issuers_file,omitempty"`
-}
-
-// IssuerRule is generated for a specific DER fingerprint in a deployment.
-type IssuerRule struct {
-	Service     *string `yaml:",omitempty"`
-	Certificate string  `yaml:",omitempty"`
-	MinNumber   string  `yaml:"min_number,omitempty"`
+	RootCA string            `yaml:"root_ca,omitempty"`
+	Cert   string            `yaml:",omitempty"`
+	Key    string            `yaml:",omitempty"`
+	Grant  string            `yaml:",omitempty"`
+	Renew  map[string]string `yaml:",omitempty"`
 }
 
 // File contains the settings emitted by the signing workspace.
@@ -38,19 +28,19 @@ type File struct {
 	PKI        PKI `yaml:",omitempty"`
 	Deployment `yaml:",inline"`
 	Revocation Revocation `yaml:",omitempty"`
+	Trust      Trust      `yaml:",omitempty"`
 }
 
-const (
-	CRLRequired = "required"
-	CRLOffline  = "offline"
-)
-
 type Revocation struct {
-	Mode             string             `yaml:",omitempty"`
+	Required *bool `yaml:",omitempty"`
+}
+
+// IsRequired applies the default strict verification policy.
+func (r Revocation) IsRequired() bool { return r.Required == nil || *r.Required }
+
+type Trust struct {
 	DenyPeers        []waysplice.PeerID `yaml:"deny_peers,omitempty"`
 	DenyCertificates []string           `yaml:"deny_certificates,omitempty"`
-	CacheDir         string             `yaml:"cache_dir,omitempty"`
-	Interval         time.Duration      `yaml:",omitempty"`
 }
 
 // Deployment contains settings generated for a mesh member.

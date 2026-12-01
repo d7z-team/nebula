@@ -22,9 +22,6 @@ import (
 
 // Options connects a deployment to its host. The zero value uses the system network.
 type Options struct {
-	// StateDir supplies the default CRL cache parent. Relative paths use the
-	// deployment directory. An explicit revocation.cache_dir takes precedence.
-	StateDir    string
 	SocketPath  string
 	Diagnostics io.Writer
 	// OpenInterface creates the device for external mode. Each Read or Write transfers
@@ -123,7 +120,7 @@ func (s *Service) Close() error {
 	return s.Wait()
 }
 
-func (c *config) prepare(ctx context.Context, check bool) (*waysplice.Node, *revocations, error) {
+func (c *config) prepare(ctx context.Context, check bool) (*waysplice.Node, *trustPolicy, error) {
 	if err := context.Cause(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -143,8 +140,8 @@ func (c *config) prepare(ctx context.Context, check bool) (*waysplice.Node, *rev
 	if opts.SocketPath != "" && !filepath.IsAbs(opts.SocketPath) {
 		return nil, nil, errors.New("management socket requires an absolute path")
 	}
-	revoked, err := c.openRevocations(ctx, check)
-	if err != nil {
+	revoked := new(trustPolicy)
+	if _, err := revoked.load(c.settings); err != nil {
 		return nil, nil, err
 	}
 	c.opts.Auth.CheckChain = revoked.check

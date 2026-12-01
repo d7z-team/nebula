@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"time"
 )
 
@@ -18,6 +19,8 @@ import (
 type Issuer struct {
 	Chain  []*x509.Certificate
 	Signer crypto.Signer
+	// CRLURL is the optional HTTPS distribution point written into issued certificates.
+	CRLURL string
 }
 
 // CAProfile specifies an issuing authority's validity, name and delegation limits.
@@ -45,9 +48,18 @@ type Enrollment struct {
 	NotBefore, NotAfter time.Time
 }
 
+// ValidCRLURL reports whether a certificate distribution point is an absolute HTTPS URI.
+func ValidCRLURL(point string) bool {
+	u, err := url.Parse(point)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
+}
+
 func (ca Issuer) authority(at time.Time) (*x509.Certificate, error) {
 	if len(ca.Chain) == 0 || ca.Chain[0] == nil || !MatchesKey(ca.Signer, ca.Chain[0]) {
 		return nil, errors.New("issuer key mismatch")
+	}
+	if ca.CRLURL != "" && !ValidCRLURL(ca.CRLURL) {
+		return nil, errors.New("invalid HTTPS CRL distribution point")
 	}
 	return validatePath(ca.Chain, at)
 }
@@ -95,11 +107,19 @@ func ValidateIssuerChain(chain []*x509.Certificate, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	if cluster != chain[len(chain)-2] {
-		return errors.New("expected cluster CA directly below root")
-	}
-	if _, err = ReadClusterCA(cluster); err != nil {
-		return err
+	if cluster == nil {
+		for _, c := range chain {
+			if !ordinaryCA(c) {
+				return errors.New("invalid identity issuer path")
+			}
+		}
+	} else {
+		if cluster != chain[len(chain)-2] {
+			return errors.New("expected cluster CA directly below root")
+		}
+		if _, err = ReadClusterCA(cluster); err != nil {
+			return err
+		}
 	}
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
 	roots.AddCert(root)
@@ -110,7 +130,7 @@ func ValidateIssuerChain(chain []*x509.Certificate, at time.Time) error {
 	return err
 }
 
-func signCertificate(template, issuer *x509.Certificate, subjectKey crypto.PublicKey, signer crypto.Signer) (*x509.Certificate, error) {
+func (ca Issuer) signCertificate(template, issuer *x509.Certificate, subjectKey crypto.PublicKey) (*x509.Certificate, error) {
 	// DER encodes certificate validity to whole seconds. Validate the interval
 	// that relying parties will actually see.
 	template.NotBefore = template.NotBefore.Truncate(time.Second)
@@ -118,7 +138,10 @@ func signCertificate(template, issuer *x509.Certificate, subjectKey crypto.Publi
 	if !template.NotAfter.After(template.NotBefore) || template.NotBefore.Before(issuer.NotBefore) || template.NotAfter.After(issuer.NotAfter) {
 		return nil, errors.New("invalid certificate interval")
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, issuer, subjectKey, signer)
+	if ca.CRLURL != "" {
+		template.CRLDistributionPoints = []string{ca.CRLURL}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, subjectKey, ca.Signer)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +205,7 @@ func CreateRoot(key crypto.Signer, p CAProfile) (*x509.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return signCertificate(c, c, key.Public(), key)
+	return (Issuer{Signer: key}).signCertificate(c, c, key.Public())
 }
 
 // CreateCSR signs a PKCS#10 request with the applicant's key.
@@ -256,7 +279,7 @@ func (ca Issuer) IssueCA(csr *x509.CertificateRequest, p CAProfile, approvedKeyH
 	if err != nil {
 		return nil, err
 	}
-	if cluster == nil && (p.Scope == nil || !p.Scope.Cluster) {
+	if cluster == nil && (p.Scope != nil && !p.Scope.Cluster || p.Scope == nil && len(p.PermittedIPs) > 0) {
 		return nil, errors.New("site CA requires a cluster issuer")
 	}
 	if cluster != nil {
@@ -271,7 +294,7 @@ func (ca Issuer) IssueCA(csr *x509.CertificateRequest, p CAProfile, approvedKeyH
 	if err := checkDelegatedRanges(c, ca.Chain, cluster != nil); err != nil {
 		return nil, err
 	}
-	return signCertificate(c, parent, csr.PublicKey, ca.Signer)
+	return ca.signCertificate(c, parent, csr.PublicKey)
 }
 
 // IssueGrant checks the CSR signature and approved public key hash, then issues
@@ -307,7 +330,7 @@ func (ca Issuer) IssueGrant(csr *x509.CertificateRequest, e Enrollment) (*x509.C
 			return nil, err
 		}
 	}
-	leaf, err := signCertificate(t, parent, csr.PublicKey, ca.Signer)
+	leaf, err := ca.signCertificate(t, parent, csr.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -330,12 +353,18 @@ func (ca Issuer) IssueGrant(csr *x509.CertificateRequest, e Enrollment) (*x509.C
 	return leaf, nil
 }
 
-// IssueNode issues an address-free node identity directly from an ordinary root.
+// IssueNode issues an address-free node identity from an ordinary identity authority.
 func (ca Issuer) IssueNode(csr *x509.CertificateRequest, approved [32]byte, start, end time.Time) (*x509.Certificate, error) {
-	root, err := ca.authority(time.Now())
+	parent, err := ca.authority(time.Now())
 	if err != nil {
 		return nil, err
 	}
+	for _, c := range ca.Chain {
+		if !ordinaryCA(c) {
+			return nil, errors.New("ordinary identity issuer required")
+		}
+	}
+	root := ca.Chain[len(ca.Chain)-1]
 	if err := ValidateRoot(root); err != nil {
 		return nil, err
 	}
@@ -348,12 +377,13 @@ func (ca Issuer) IssueNode(csr *x509.CertificateRequest, approved [32]byte, star
 		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		UnknownExtKeyUsage: []asn1.ObjectIdentifier{nodeUsage},
 	}
-	node, err := signCertificate(template, root, csr.PublicKey, ca.Signer)
+	node, err := ca.signCertificate(template, parent, csr.PublicKey)
 	if err != nil {
 		return nil, err
 	}
+	chain := append([]*x509.Certificate{node}, ca.Chain[:len(ca.Chain)-1]...)
 	for _, usage := range template.ExtKeyUsage {
-		if _, err := VerifyNode(node, root, usage, node.NotBefore); err != nil {
+		if _, _, err := VerifyNode(chain, root, usage, node.NotBefore); err != nil {
 			return nil, err
 		}
 	}

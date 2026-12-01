@@ -27,6 +27,8 @@ func TestOfflinePKI(t *testing.T) {
 	command("keygen", "-out", "issuer.key")
 	command("request", "-key", "issuer.key", "-out", "issuer.csr")
 	issuerHash := strings.TrimSpace(command("inspect", "-in", "issuer.csr", "-fingerprint"))
+	err = Run([]string{"issue", "-role", "ca", "-cluster", "-name", "Lab CA", "-in", "issuer.csr", "-approved-key", issuerHash, "-ca", "ca.pem", "-ca-key", "ca.key"}, nil, io.Discard, io.Discard)
+	require.ErrorContains(t, err, "-network")
 	issuer := command("issue", "-role", "ca", "-signature-algorithm", "SHA256-RSAPSS", "-name", "Lab CA", "-in", "issuer.csr", "-approved-key", issuerHash,
 		"-ca", "ca.pem", "-ca-key", "ca.key", "-network", "lab", "-path-len", "1", "-routes", "192.0.2.0/24", "-cluster", "-anycast-pools", "10.0.0.128/26", "-permit-ips", "10.0.0.0/24,fd42::/64")
 	require.NoError(t, os.WriteFile("issuer.pem", []byte(issuer), 0o600))
@@ -53,7 +55,16 @@ func TestOfflinePKI(t *testing.T) {
 		}, nil, io.Discard, io.Discard)
 		require.ErrorContains(t, err, "fingerprint")
 	}
-	command("issue", "-role", "node", "-in", "node.csr", "-approved-key", hash, "-ca", "ca.pem", "-ca-key", "ca.key", "-out", "node.pem")
+	command("keygen", "-out", "identity.key")
+	command("request", "-key", "identity.key", "-out", "identity.csr")
+	identityHash := strings.TrimSpace(command("inspect", "-in", "identity.csr", "-fingerprint"))
+	intermediate := command("issue", "-role", "ca", "-name", "Identity CA", "-in", "identity.csr", "-approved-key", identityHash, "-ca", "ca.pem", "-ca-key", "ca.key", "-crl-url", "https://pki.example/root.crl")
+	root, err := os.ReadFile("ca.pem")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile("identity-chain.pem", append([]byte(intermediate), root...), 0o600))
+	node := command("issue", "-role", "node", "-in", "node.csr", "-approved-key", hash, "-ca", "identity-chain.pem", "-ca-key", "identity.key", "-crl-url", "https://pki.example/identity.crl")
+	require.NoError(t, os.WriteFile("node.pem", []byte(node+intermediate), 0o600))
+	require.Contains(t, command("inspect", "-in", "node.pem"), "crlDistributionPoints=[https://pki.example/identity.crl]")
 	command("verify", "-peer", hash, "-root", "ca.pem", "-in", "node.pem")
 	leaf := command("issue", "-role", "grant", "-in", "node.csr", "-name", "node", "-approved-key", hash, "-ca", "site-chain.pem", "-ca-key", "site.key",
 		"-anycast-ips", "10.0.0.130,10.0.0.131", "-routes", "192.0.2.0/25", "-ipv4", "10.0.0.1", "-ipv6", "fd42::1")

@@ -28,7 +28,7 @@ func Run(ctx context.Context, args []string, diagnostics io.Writer) error {
 	if f.NArg() != 0 {
 		return errors.New("unexpected arguments to serve")
 	}
-	opts := service.Options{StateDir: os.Getenv("STATE_DIRECTORY"), SocketPath: *socket, Diagnostics: diagnostics}
+	opts := service.Options{SocketPath: *socket, Diagnostics: diagnostics}
 	if *check {
 		return service.Check(ctx, *path, opts)
 	}

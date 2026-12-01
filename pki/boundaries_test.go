@@ -113,8 +113,8 @@ func TestIssuanceBoundaries(t *testing.T) {
 		name string
 		ca   Issuer
 	}{
-		{"wrong-key", Issuer{[]*x509.Certificate{inter, root}, key}},
-		{"non-CA", Issuer{[]*x509.Certificate{leaf}, leafKey}},
+		{"wrong-key", Issuer{Chain: []*x509.Certificate{inter, root}, Signer: key}},
+		{"non-CA", Issuer{Chain: []*x509.Certificate{leaf}, Signer: leafKey}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { _, err := tc.ca.IssueGrant(req, enroll); require.Error(t, err) })
 	}
@@ -124,7 +124,7 @@ func TestIssuanceBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	bad, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
-	_, err = (Issuer{[]*x509.Certificate{bad, root}, interKey}).IssueGrant(req, enroll)
+	_, err = (Issuer{Chain: []*x509.Certificate{bad, root}, Signer: interKey}).IssueGrant(req, enroll)
 	require.Error(t, err)
 	broken := *req
 	broken.Signature = bytes.Clone(req.Signature)
@@ -379,7 +379,7 @@ func TestNodeAndGrantProof(t *testing.T) {
 	require.NoError(t, err)
 	leaf, err := x509.ParseCertificate(forged)
 	require.NoError(t, err)
-	_, err = VerifyNode(leaf, root, x509.ExtKeyUsageServerAuth, now)
+	_, _, err = VerifyNode([]*x509.Certificate{leaf}, root, x509.ExtKeyUsageServerAuth, now)
 	require.Error(t, err)
 	wire, err := SignObject("private", "introduction", []byte("ready"), tls.Certificate{Certificate: [][]byte{grant.Raw, ca.Raw, node.Raw}, PrivateKey: nodeKey})
 	require.NoError(t, err)

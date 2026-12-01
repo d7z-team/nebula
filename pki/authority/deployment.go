@@ -18,11 +18,11 @@ import (
 )
 
 type deployment struct {
-	mode     string
-	pki      deploycfg.PKI
-	settings deploycfg.Deployment
-	grant    verifiedGrant
-	issuers  []deploymentIssuer
+	required  bool
+	nodeChain []*x509.Certificate
+	pki       deploycfg.PKI
+	settings  deploycfg.Deployment
+	grant     verifiedGrant
 }
 
 func (m *memberRecord) setDeployment(cfg deploycfg.Deployment) {
@@ -44,33 +44,45 @@ func staticPeerURLs(cluster pki.Cluster, peers []string) ([]string, error) {
 
 func (m memberRecord) deploymentPlan(store *issuerStore) (deployment, error) {
 	plan := deployment{settings: m.Config}
-	var err error
 	cfg := store.tx.Bucket([]byte(settings))
-	if cfg.Get([]byte("offline")) != nil {
-		plan.mode = deploycfg.CRLOffline
-	} else {
-		plan.mode = deploycfg.CRLRequired
-		plan.pki.Service = string(cfg.Get([]byte("serviceURL")))
-		plan.issuers, err = m.deploymentIssuers(store)
+	plan.required = cfg.Get([]byte("optionalCRL")) == nil
+	peer, nodeChain, err := store.verifyIdentity(m.IdentityIssuer, m.Node, false)
+	if err != nil {
+		return plan, err
+	}
+	plan.nodeChain = nodeChain
+	plan.grant, err = m.verifyMembershipGrant(store, peer)
+	if err != nil {
+		return plan, err
+	}
+	if plan.required {
+		for _, path := range [][]*x509.Certificate{plan.nodeChain, plan.grant.chain} {
+			for _, c := range path[:len(path)-1] {
+				if len(pkihttp.DistributionPoints(c)) == 0 {
+					return plan, fmt.Errorf("%s: missing HTTPS CRL distribution point", c.Subject)
+				}
+			}
+		}
+	}
+	plan.pki.Renew = make(map[string]string)
+	for _, renewal := range []struct {
+		role, issuer string
+		enabled      bool
+	}{
+		{pkihttp.Identity, m.IdentityIssuer, m.IdentityRenewal.Enabled},
+		{pkihttp.Grant, m.Issuer, m.GrantRenewal.Enabled},
+	} {
+		if !renewal.enabled {
+			continue
+		}
+		ca, err := store.get(renewal.issuer)
 		if err != nil {
 			return plan, err
 		}
-	}
-	for _, src := range plan.issuers {
-		if src.serviceURL == "" {
-			return plan, fmt.Errorf("no CRL service for issuer %s", src.id)
+		if ca.serviceURL == "" {
+			return plan, fmt.Errorf("no renewal service for %s", renewal.issuer)
 		}
-		if src.id == "root" && m.IdentityRenewal.Enabled {
-			plan.pki.Renew = append(plan.pki.Renew, pkihttp.Identity)
-		}
-		if src.id == m.Issuer && m.GrantRenewal.Enabled {
-			plan.pki.Renew = append(plan.pki.Renew, pkihttp.Grant)
-		}
-	}
-	slices.Sort(plan.pki.Renew)
-	plan.grant, err = m.activeGrant(store)
-	if err != nil {
-		return plan, err
+		plan.pki.Renew[renewal.role] = ca.serviceURL
 	}
 	cluster := plan.grant.cluster
 	defaults, err := store.get(m.cluster)
@@ -85,36 +97,6 @@ func (m memberRecord) deploymentPlan(store *issuerStore) (deployment, error) {
 		return plan, err
 	}
 	return plan, nil
-}
-
-type deploymentIssuer struct {
-	*parsedAuthority
-	id     string
-	onPath bool
-}
-
-func (m memberRecord) deploymentIssuers(store *issuerStore) ([]deploymentIssuer, error) {
-	var issuers []deploymentIssuer
-	seen := make(map[string]bool)
-	cluster, err := store.get(m.cluster)
-	if err != nil {
-		return nil, err
-	}
-	for i, start := range slices.Concat([]string{m.Issuer}, cluster.AdditionalIssuers) {
-		for id := start; id != "" && !seen[id]; {
-			a, err := store.get(id)
-			if err != nil {
-				return nil, err
-			}
-			if i > 0 && a.Archived {
-				break
-			}
-			issuers = append(issuers, deploymentIssuer{parsedAuthority: a, id: id, onPath: i == 0})
-			seen[id] = true
-			id = a.Parent
-		}
-	}
-	return issuers, nil
 }
 
 func certificatePEM(der []byte) []byte {
@@ -137,35 +119,14 @@ func bundle(store *issuerStore, m memberRecord, key []byte) ([]byte, error) {
 	}
 	chain := plan.grant.chain
 	files := map[string][]byte{
-		"pki/node.pem":  certificatePEM(m.Node),
+		"pki/node.pem":  issuedChainPEM(plan.nodeChain),
 		"pki/grant.pem": issuedChainPEM(chain),
 		"pki/root.pem":  certificatePEM(chain[len(chain)-1].Raw),
 	}
 	if len(key) > 0 {
 		files["pki/node.key"] = key
 	}
-	cfg := deploycfg.File{Deployment: plan.settings, PKI: plan.pki, Revocation: deploycfg.Revocation{Mode: plan.mode}}
-	rules := make(map[string]deploycfg.IssuerRule)
-	for _, src := range plan.issuers {
-		var rule deploycfg.IssuerRule
-		if src.serviceURL != cfg.PKI.Service {
-			rule.Service = &src.serviceURL
-		}
-		rule.MinNumber = src.list.Number.String()
-		if !src.onPath {
-			rule.Certificate = "pki/ca-" + src.id + ".pem"
-			files[rule.Certificate] = certificatePEM(src.Cert)
-		}
-		rules[pkihttp.Fingerprint(src.Cert)] = rule
-	}
-	if len(rules) > 0 {
-		cfg.PKI.IssuersFile = "pki/issuers.yml"
-		data, err := yaml.Marshal(rules)
-		if err != nil {
-			return nil, err
-		}
-		files[cfg.PKI.IssuersFile] = data
-	}
+	cfg := deploycfg.File{Deployment: plan.settings, PKI: plan.pki, Revocation: deploycfg.Revocation{Required: &plan.required}}
 	if cfg.Interface.Mode == deploycfg.DefaultMode {
 		cfg.Interface.Mode = ""
 	}

@@ -4,7 +4,6 @@ import { NButton, NForm } from 'naive-ui'
 import { request, type Issuer, type Member, type RenewalPermission } from '../api'
 import { act, busy, inventory, sync } from '../workspace'
 import { date, renewalIssue } from '../forms'
-import RecordTable from './RecordTable.vue'
 import RenewalField from './RenewalField.vue'
 const props = defineProps<{
   member: Member
@@ -25,7 +24,7 @@ const renewalRows = computed(() => {
     {
       role: 'identity',
       label: '节点身份',
-      issuer: inventory.value.Issuers.find((i) => i.ID === 'root'),
+      issuer: inventory.value.Issuers.find((i) => i.ID === m.IdentityIssuer),
       leaf: m.Identity,
       policy: m.IdentityRenewal
     },
@@ -65,7 +64,6 @@ async function editPolicy() {
     message = row.issuer.CanIssue
       ? '自动续约已关闭。证书有效至 ' + date(row.leaf?.Expires) + '。'
       : '下次部署将停止向外部服务申请续约。安装新配置后重启。'
-  else if (inventory.value.Offline) message = '续约设置已保存。要让节点自动续约，请切换为在线部署并重新导出。'
   else if (!row.issuer.ServiceURL) message = '已保存续约设置。配置证书服务地址后，重新导出部署包。'
   else if (row.policy.Enabled && row.issuer.CanIssue) message = '续约许可已在签发端生效。'
   else message = '请重新导出部署包，安装配置后重启节点。'
@@ -73,24 +71,28 @@ async function editPolicy() {
 }
 </script>
 <template>
-  <section v-if="area === 'deployment'" class="record-section">
-    <h3>证书服务</h3>
-    <p v-if="inventory.Offline">离线部署，仅使用节点本地拒绝规则。</p>
-    <RecordTable v-else label="证书服务" :columns="['签发者', '吊销检查地址', '自动续约']">
-      <tr v-for="s in member.Services" :key="s.ID">
-        <td>
-          <NButton text type="primary" class="record-link" @click="$emit('issuer', s.ID)">{{ s.ID }}</NButton>
-          <small v-if="!s.OnPath" class="cell-line">补充站点</small>
-        </td>
-        <td>{{ s.Service || '缺少服务地址' }}</td>
-        <td>
-          <template v-for="r in renewalRows.filter((row) => row.issuer?.ID === s.ID)" :key="r.role">
-            {{ r.label }} · {{ r.policy.Enabled && !s.Service ? '缺少地址' : permissionLabel(r.policy, r.issuer) }}
-          </template>
-          <span v-if="!renewalRows.some((r) => r.issuer?.ID === s.ID)">—</span>
-        </td>
-      </tr>
-    </RecordTable>
+  <section v-if="area === 'deployment'" class="record-section certificate-services" aria-label="证书服务">
+    <h3>吊销检查 · {{ inventory.AllowUnknownRevocation ? '允许状态未知' : '强制' }}</h3>
+    <dl v-if="member.CRLDistributionPoints?.length">
+      <template v-for="point in member.CRLDistributionPoints" :key="point.Issuer + '/' + point.URL">
+        <dt>
+          <NButton text type="primary" class="record-link" @click="$emit('issuer', point.Issuer)">
+            {{ point.Issuer }}
+          </NButton>
+        </dt>
+        <dd>{{ point.URL || '未签入分发点' }}</dd>
+      </template>
+    </dl>
+    <h3>自动续约</h3>
+    <dl>
+      <template v-for="row in renewalRows" :key="row.role">
+        <dt>{{ row.label }}</dt>
+        <dd>
+          {{ permissionLabel(row.policy, row.issuer) }}
+          <span v-if="row.policy.Enabled" class="cell-line">{{ row.issuer?.ServiceURL || '缺少地址' }}</span>
+        </dd>
+      </template>
+    </dl>
   </section>
   <NForm v-else-if="area === 'editor' && leafRenewal?.issuer" class="editor-form" @submit.prevent="editPolicy">
     <div class="editor-fields form">
@@ -132,3 +134,18 @@ async function editPolicy() {
     </dd>
   </template>
 </template>
+
+<style scoped>
+.certificate-services {
+  container-type: inline-size;
+}
+@container (max-width: 22rem) {
+  .certificate-services dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .certificate-services dd + dt {
+    margin-top: 6px;
+  }
+}
+</style>

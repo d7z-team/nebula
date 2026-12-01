@@ -62,6 +62,7 @@ func TestAuthorizedPKIXPaths(t *testing.T) {
 	view, err := f.cfg.compile(f.cluster, f.cfg.Members[0].ID)
 	require.NoError(t, err)
 	n := &Node{id: f.cfg.Members[0].ID, roots: roots}
+	n.o.Auth.AllowUnknownRevocation = true
 	cutoff := now.Add(time.Minute)
 	accepted := root
 	n.o.Auth.CheckChain = func(_ context.Context, c ChainCheck) (time.Time, error) {

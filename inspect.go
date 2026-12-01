@@ -43,7 +43,7 @@ type claimObservation struct {
 }
 
 func (w instanceClaim) observation(peer PeerID, source, decision string) IPObservation {
-	node, grant := sha256.Sum256(w.node.Raw), sha256.Sum256(w.chain[0].Raw)
+	node, grant := sha256.Sum256(w.node[0].Raw), sha256.Sum256(w.chain[0].Raw)
 	return IPObservation{Addresses: w.addresses, Peer: peer, Instance: w.instance, NodeSHA256: hex.EncodeToString(node[:]), GrantSHA256: hex.EncodeToString(grant[:]), Usage: w.usage, Source: source, Decision: decision}
 }
 

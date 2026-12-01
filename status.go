@@ -107,7 +107,7 @@ func (s *session) pathStatusLocked(active bool) PathStatus {
 	st := PathStatus{
 		Peer: s.peer, Instance: s.instance, Transport: s.kind, Endpoint: s.remoteEndpoint(), RemoteIPLimit: s.remoteIPLimit, Circuit: slices.Clone(s.path),
 		AuthorizedUntil: s.until, ALPN: s.state.NegotiatedProtocol, TLSGroup: s.state.CurveID, TLSVersion: s.state.Version,
-		NodeSerial: s.state.PeerCertificates[0].SerialNumber.String(), LocalNodeSerial: s.localNode.SerialNumber.String(), LocalGrantSerial: s.localGrant[0].SerialNumber.String(), GrantSerial: leaf.SerialNumber.String(), GrantExpires: leaf.NotAfter, Active: active,
+		NodeSerial: s.state.PeerCertificates[0].SerialNumber.String(), LocalNodeSerial: s.localNode[0].SerialNumber.String(), LocalGrantSerial: s.localGrant[0].SerialNumber.String(), GrantSerial: leaf.SerialNumber.String(), GrantExpires: leaf.NotAfter, Active: active,
 		DatagramSize: s.budget.Load(), StreamFallbacks: s.overflow.Load(),
 	}
 	s.healthMu.Lock()

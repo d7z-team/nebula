@@ -2,7 +2,7 @@ import { ref, shallowRef } from 'vue'
 import { operationError, json, request, type Inventory } from './api'
 
 export const inventory = shallowRef<Inventory>({
-  Offline: false,
+  AllowUnknownRevocation: false,
   ServiceURL: '',
   Issuers: [],
   Members: [],

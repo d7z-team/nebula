@@ -327,7 +327,7 @@ func VerifyObjectSignature(der []byte, network, kind string) ([]byte, []*x509.Ce
 // VerifyObjectSigner verifies the node identity and grant attached to a signed mesh object.
 // Pass certificates returned by VerifyObjectSignature. Apply host policy to both paths
 // and check the returned identity against the publisher authorized for the operation.
-func VerifyObjectSigner(certs []*x509.Certificate, root *x509.Certificate, cluster Cluster, now time.Time) (Identity, []*x509.Certificate, [][]*x509.Certificate, error) {
+func VerifyObjectSigner(certs []*x509.Certificate, root *x509.Certificate, cluster Cluster, now time.Time) (Identity, [][]*x509.Certificate, [][]*x509.Certificate, error) {
 	if len(certs) < 2 {
 		return Identity{}, nil, nil, errors.New("missing signed membership evidence")
 	}
@@ -345,7 +345,7 @@ func VerifyObjectSigner(certs []*x509.Certificate, root *x509.Certificate, clust
 			return Identity{}, nil, nil, errors.New("ambiguous node identity")
 		}
 	}
-	peer, err := VerifyNode(node, root, x509.ExtKeyUsageClientAuth, now)
+	peer, nodePaths, err := VerifyNode(append([]*x509.Certificate{node}, grant[1:]...), root, x509.ExtKeyUsageClientAuth, now)
 	if err != nil {
 		return Identity{}, nil, nil, err
 	}
@@ -355,5 +355,5 @@ func VerifyObjectSigner(certs []*x509.Certificate, root *x509.Certificate, clust
 	if err != nil {
 		return Identity{}, nil, nil, err
 	}
-	return id, []*x509.Certificate{node, root}, paths, nil
+	return id, nodePaths, paths, nil
 }

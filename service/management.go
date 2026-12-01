@@ -43,7 +43,7 @@ func (s *Service) report(ctx context.Context, reload bool) (localapi.Report, err
 	}
 }
 
-// Reload rereads path policy, credentials and manual revocations and schedules CRL polls.
+// Reload rereads path policy, credentials and manual revocations and revalidates active certificate chains.
 // Inspect Failed and Restart in the report for per-setting outcomes.
 func (s *Service) Reload(ctx context.Context) (localapi.Report, error) { return s.report(ctx, true) }
 

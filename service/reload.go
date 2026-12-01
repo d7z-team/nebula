@@ -1,12 +1,9 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 
 	"gopkg.d7z.net/waysplice"
@@ -39,9 +36,7 @@ func (c *config) restartFields(next *settings) []string {
 			fields = append(fields, name)
 		}
 	}
-	changed("pki.service", c.PKI.Service != next.PKI.Service)
-	changed("pki.renew", !slices.Equal(c.PKI.Renew, next.PKI.Renew))
-	changed("pki.issuers_file", c.PKI.IssuersFile != next.PKI.IssuersFile || !reflect.DeepEqual(c.issuerRules, next.issuerRules))
+	changed("pki.renew", !maps.Equal(c.PKI.Renew, next.PKI.Renew))
 	changed("management", c.host.SocketPath == "" && c.Management != next.Management)
 	changed("pki.root_ca", c.PKI.RootCA != next.PKI.RootCA)
 	changed("pki.cert", c.PKI.Cert != next.PKI.Cert)
@@ -71,15 +66,12 @@ func (c *config) restartFields(next *settings) []string {
 	changed("probe.interval", c.Probe.Interval != next.Probe.Interval)
 	changed("probe.failure_threshold", c.Probe.FailureThreshold != next.Probe.FailureThreshold)
 	changed("dial_timeout", c.DialTimeout != next.DialTimeout)
-	changed("revocation.mode", c.Revocation.Mode != next.Revocation.Mode)
-	changed("revocation.cache_dir", c.Revocation.CacheDir != next.Revocation.CacheDir)
-	changed("revocation.interval", c.Revocation.Interval != next.Revocation.Interval)
+	changed("revocation.required", c.Revocation.IsRequired() != next.Revocation.IsRequired())
 	return fields
 }
 
-// reload applies independent settings. The monitor owns
-// the snapshots and serializes local changes with remote CRL installation.
-func (c *config) reload(ctx context.Context, node *waysplice.Node, r *revocations) localapi.Report {
+// The monitor serializes local policy, credential and renewal changes.
+func (c *config) reload(ctx context.Context, node *waysplice.Node, r *trustPolicy) localapi.Report {
 	var report localapi.Report
 	record := func(name string, changed bool, err error) {
 		switch {
@@ -92,13 +84,11 @@ func (c *config) reload(ctx context.Context, node *waysplice.Node, r *revocation
 		}
 	}
 
-	next, err := readSettings(c.path, c.host.StateDir)
+	var trustChanged bool
+	next, err := readSettings(c.path)
 	if err != nil {
 		record("config", false, err)
 	} else {
-		if err := next.loadIssuerRules(); err != nil {
-			record("pki.issuers_file", false, err)
-		}
 		report.Restart = c.restartFields(next)
 		endpoints, parseErr := deploycfg.StaticEndpoints(next.StaticPeers, c.cluster)
 		if parseErr != nil {
@@ -116,20 +106,15 @@ func (c *config) reload(ctx context.Context, node *waysplice.Node, r *revocation
 			}
 		}
 		record("path_policy", changed, err)
-		before := r.manual
-		err = r.loadManual(next)
-		record("revocation.manual", !maps.Equal(before.peers, r.manual.peers) || !maps.Equal(before.certificates, r.manual.certificates), err)
+		trustChanged, err = r.load(next)
+		record("trust", trustChanged, err)
 	}
-	if r.publish() {
-		record("revocation.policy", true, node.Revalidate(ctx))
-	}
+	record("trust.policy", trustChanged, node.Revalidate(ctx))
 
 	set, _, err := loadCredentials(c.PKI)
 	active := &c.opts.Auth.Certificates
 	changed := err == nil && !sameCertificateChains(*active, set)
-	if changed && (c.PKI.Service != "" || c.PKI.IssuersFile != "") && !slices.EqualFunc(active.Grant[1:], set.Grant[1:], bytes.Equal) {
-		err = errors.New("restart to change the grant issuer chain and its CRL sources")
-	} else if changed {
+	if changed {
 		err = node.ReloadCertificates(ctx, set)
 		if err == nil {
 			*active = set

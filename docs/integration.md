@@ -2,7 +2,7 @@
 
 | 宿主已有的输入 | 接入方式 |
 | --- | --- |
-| 节点部署文件 `node.yml` | `service.Start` 负责加载凭据、静态入口、网络接口、续约与吊销订阅。 |
+| 节点部署文件 `node.yml` | `service.Start` 负责加载凭据、静态入口、网络接口、续约与吊销检查。 |
 | 自行管理的凭据、套接字与拓扑 | `waysplice.New` 创建节点，通过 API 更新本机视图和信任策略。[节点 API](#从节点-api-接入) |
 | CA 签发工作目录 | 通过 `pki/authority` 在宿主中提供节点续约和签名吊销清单。[嵌入证书服务](#嵌入证书服务) |
 
@@ -29,7 +29,7 @@ return svc.Wait()
 
 `Wait` 等待后台任务和设备释放，返回父 context 的取消原因或运行故障。宿主主动调用 `Close` 会等待相同的清理过程，同一实例可重复关闭。`Reload` 应用路径策略、本机凭据和手动吊销名单的更新，并报告需要重启的设置。Unix 命令将 SIGHUP 转交给这个方法。[重载范围](serve.md#在线重载)
 
-嵌入应用通过 `service.Options.StateDir` 指定每个部署的状态目录。显式的 `revocation.cache_dir` 优先，其次为 `StateDir/crl`，两者都省略时使用配置文件旁的 `state/crl`。相对路径以部署文件所在目录为准。
+节点从已验证证书路径取得 CRL 分发点，首次在线校验后可通过 `Service.Status` 查询各签发者的状态与名单编号。[模式与缓存](serve-config.md#吊销)
 
 同进程调用 `Service` 的管理方法。独立的 Linux 客户端导入 `gopkg.d7z.net/waysplice/service/localapi`。使用会话默认套接字时可用 `localapi.Client{}`，连接自定义地址或安装包中的服务时填写 `localapi.Client{SocketPath: path}`。客户端与 `Service` 均提供 `Status(ctx, ip)`、`Paths(ctx)`、`Reload(ctx)` 和 `SetRelayDraining(ctx, enabled)`。[套接字路径与权限](serve.md#查询正在运行的节点) · [本机 HTTP 接口](serve.md#unix-http-api)
 
@@ -37,11 +37,11 @@ return svc.Wait()
 
 在部署文件中设置 `interface.mode: external`，通过 `service.Options.OpenInterface` 接入平台创建的设备。回调取得已验证的双栈主地址（前缀保留主机位）、已启用的任播地址、应安装的路由以及 MTU。宿主按这些值配置系统 VPN 后返回 `io.ReadWriteCloser`。每次读写对应一个完整的 IPv4 或 IPv6 包，首字节为 IP 头。设备须支持并发写和关闭，`Close` 必须能唤醒阻塞的读写。回调成功后由服务关闭设备，回调失败时由宿主清理尚未交付的资源。
 
-Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。使用该回调时，YAML 的 `transport.socket_mark` 留空。自身签发链上已订阅的名单从宿主网络或有效缓存加载。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
+Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。使用该回调时，YAML 的 `transport.socket_mark` 留空。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
 
 ## 嵌入证书服务
 
-在签发端导入 `gopkg.d7z.net/waysplice/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，节点的 `pki.service` 填写带前缀的对外地址。
+在签发端导入 `gopkg.d7z.net/waysplice/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，签发前设置带前缀的对外地址，续约角色使用相应 HTTPS 基址。
 
 `ws.ManagementHandler(token, issuerAddress)` 验证 Bearer 凭据后提供签发、撤权和解锁。用 `crypto/rand` 生成 32 字节令牌，通过私有渠道交付其十六进制文本。第二个参数是节点证书服务的监听地址，未挂载时传空字符串。两个处理器共享工作目录及本进程中已解锁的签名器。获取 `CertificateHandler()` 时开始名单维护。关闭时先停止 HTTP 服务，等待在途请求结束，再调用 `ws.Close()`。[可运行的 HTTPS 示例](../examples/authority/main.go) · [命令行部署](admin.md#证书服务) · [证书服务协议](mesh.md#证书服务协议)
 
@@ -117,7 +117,7 @@ func serve(serviceCtx context.Context, opts waysplice.Options, ep waysplice.Endp
 
 `New` 和 `ApplyTopology` 各自保存一份私有拓扑。如果宿主也要为不同节点准备可独立修改的视图，为每份视图创建自己的 `Members` 切片，用 `member.Clone()` 复制要放入的成员。这样可以在一份视图中修改邻接、端点或下游前缀，其他视图继续使用各自的值。[多节点示例](../examples/demo/nodes.go)
 
-信任根和集群 CA 在创建节点时固定。无效拓扑或换证失败会保留当前配置。有效视图也可以撤回本机成员资格，此时 `ControlStatus().Ready` 为 false。[凭据示例与授权钩子](#热加载与宿主授权)
+`New` 静态校验本机凭据并固定信任根和集群 CA。`Start` 后的首次准入会检查两条证书路径。宿主可设置 `Auth.AllowUnknownRevocation` 允许状态未知；已知撤销会拒绝。有效拓扑也可撤回本机成员资格。[凭据示例与授权钩子](#热加载与宿主授权)
 
 ### 只通告指定物理端点
 
@@ -134,9 +134,9 @@ opts.Transport.AllowAdvertiseEndpoint = func(c waysplice.EndpointCandidate) bool
 
 ## 热加载与宿主授权
 
-Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `Issuer.IssueCA`、`IssueNode` 和 `IssueGrant` 签发凭据。CA 证书的签名算法可通过 `CAProfile.SignatureAlgorithm` 指定，零值由 Go 按签发密钥选择。[站点 CA 示例](../examples/pki/main.go)
+在 `pki.Issuer.CRLURL` 填写该 CA 的完整 HTTPS 名单地址，新签证书即携带标准分发点。`pki.VerifyNode(chain, root, usage, at)` 返回身份公钥指纹和验证通过的路径。Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `Issuer.IssueCA`、`IssueNode` 和 `IssueGrant` 签发凭据。CA 证书的签名算法可通过 `CAProfile.SignatureAlgorithm` 指定，零值由 Go 按签发密钥选择。[站点 CA 示例](../examples/pki/main.go)
 
-用 `tls.LoadX509KeyPair` 将节点叶和私钥读入 `LocalCertificates.Node`。用 `pki.ParseCertificatesPEM` 读取授权链，把每个证书的 `Raw` 按授权叶、站点 CA、集群 CA 的顺序放入 `LocalCertificates.Grant`。更新其中一项后，将整组材料传给 `node.ReloadCertificates(ctx, set)`。验证失败会保留原凭据。已经建立的连接按当次握手的身份和授权复查；`node.Paths()` 分别给出 `NodeSerial`、`GrantSerial` 和本端的对应序列号。
+用 `tls.LoadX509KeyPair` 将节点叶、普通身份中间证书和私钥读入 `LocalCertificates.Node`。用 `pki.ParseCertificatesPEM` 读取授权链，把每个证书的 `Raw` 按授权叶、站点 CA、集群 CA 的顺序放入 `LocalCertificates.Grant`。更新其中一项后，将整组材料传给 `node.ReloadCertificates(ctx, set)`。验证失败会保留原凭据。已经建立的连接按当次握手的身份和授权复查；`node.Paths()` 分别给出 `NodeSerial`、`GrantSerial` 和本端的对应序列号。
 
 宿主用 `Options.Auth.CheckChain` 检查通过验证的证书路径。`Purpose` 区分 `NodeIdentity` 与 `ClusterGrant`。返回错误会拒绝该路径，非零时间可缩短有效期，零时间沿用证书链的期限。撤回单张证书可匹配 DER 指纹或签发者和序列号。
 
@@ -388,7 +388,7 @@ defer resp.Body.Close()
 
 | 排查的问题 | 查看位置 |
 | --- | --- |
-| 节点是否已经启动、具备本机成员资格 | `ControlStatus().Started` 表示已启动收发。`Ready` 表示本机凭据和成员视图有效，启动前也可以为真。`AuthorizedUntil` 给出本机三个用途、证书链和宿主授权共同限定的截止时刻；`NodeExpires` 和 `GrantExpires` 分别是本机身份和集群授权的叶证书到期时刻。 |
+| 节点是否已经启动、具备本机成员资格 | `ControlStatus().Started` 表示已启动收发。`Ready` 表示本机凭据和成员视图有效，有 CRL 分发点时，`Start` 启动在线复核，通过后才就绪。`AuthorizedUntil` 给出本机三个用途、证书链和宿主授权共同限定的截止时刻；`NodeExpires` 和 `GrantExpires` 分别是本机身份和集群授权的叶证书到期时刻。 |
 | 哪个入口停止接收连接 | `ControlStatus().ListenerErrors` 按 `udp4`、`udp6`、`tcp4`、`tcp6` 记录异常退出的入口。TCP 遇到暂时性错误会退避重试。共享 UDP 的物理套接字读取遇到永久错误时，两个打开的分支都能取得底层错误。 |
 | 是否因入站建链名额耗尽而拒连 | 比较两次 `ControlStatus().RejectedInboundHandshakes` 的差值，可得这段时间因本节点名额已满而拒绝的连接数。共享端口丢包和 QUIC 传输层拒绝连接发生在节点接入之前。 |
 | 拨号为何失败 | 先看本次连接返回的错误。`ControlStatus().LastError` 保留最近的建链错误，`DialFailures` 累计失败的端点拨号。 |

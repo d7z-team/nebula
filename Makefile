@@ -24,7 +24,7 @@ race:
 	cd yamux && go test -race ./...
 
 chaos:
-	go test -race -count=1 -timeout=5m -run '^TestChaos' . ./pki/authority
+	go test -race -count=1 -timeout=5m -run '^TestChaos' . ./internal/pkihttp ./pki/authority
 	go test -race -count=1 -timeout=5m -run '^TestChaos' ./e2e -args -extended
 	go test -race -count=1 -timeout=5m ./e2e -args -extended -portshare
 	@set -eu; \

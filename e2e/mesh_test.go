@@ -115,7 +115,7 @@ func (l *lab) host(segment, physical, via, transport string, publish bool) *host
 	require.NoError(l.t, err)
 	member := waysplice.Member{ID: id, IPv4: ip, IPv6: netip.MustParseAddr(fmt.Sprintf("fd42::%x", number))}
 	h := &host{key: key, index: len(l.hosts), ip: ip, options: waysplice.Options{
-		Auth:                waysplice.AuthOptions{RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]},
+		Auth:                waysplice.AuthOptions{AllowUnknownRevocation: true, RootCA: l.root.Chain[0], ClusterCA: l.issuer.Chain[0]},
 		MaintenanceInterval: 140 * time.Millisecond,
 		DialTimeout:         650 * time.Millisecond,
 	}}

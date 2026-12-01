@@ -50,7 +50,7 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			status, err := svc.Status(t.Context(), netip.Addr{})
-			if err != nil || len(status.CRLs) != 2 || len(status.Renewals) != 2 || !status.Node.GrantExpires.After(old[0].NotAfter) {
+			if err != nil || len(status.CRLs) != 3 || len(status.Renewals) != 2 || !status.Node.GrantExpires.After(old[0].NotAfter) {
 				return false
 			}
 			return status.Node.Ready && status.Node.NodeExpires.After(old[0].NotAfter)
@@ -58,45 +58,6 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 		return
 	}
 	w := testWorkspace(t)
-	var parent pki.Issuer
-	var ca []pki.Issuer
-	now := time.Now().UTC().Truncate(time.Second)
-	for _, input := range []authorityInput{{ID: "root"}, {ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}}} {
-		key, err := pki.GenerateKey("ed25519")
-		require.NoError(t, err)
-		cert, err := createCA(key, input, parent, now.Add(-24*time.Hour))
-		require.NoError(t, err)
-		encoded, err := marshalSigningKey(key, "")
-		require.NoError(t, err)
-		password := ""
-		if input.ID == "root" {
-			password = "test root"
-		}
-		w.call("POST", "issuers", authorityInput{ID: input.ID, Parent: input.Parent, Certificate: string(certificatePEM(cert.Raw)), Key: string(encoded), Password: password, FirstCRL: true}, 201)
-		parent = pki.Issuer{Signer: key, Chain: append([]*x509.Certificate{cert}, parent.Chain...)}
-		ca = append(ca, parent)
-	}
-	key, err := pki.GenerateKey("ed25519")
-	require.NoError(t, err)
-	csr, err := pki.CreateCSR(key, pkix.Name{})
-	require.NoError(t, err)
-	peer, err := pki.NewPeerID(key.Public())
-	require.NoError(t, err)
-	start, end := now.Add(-2*time.Hour), now.Add(time.Minute)
-	identity, err := ca[0].IssueNode(csr, peer, start, end)
-	require.NoError(t, err)
-	// External issuers can encode the same common name as a UTF8String.
-	rdn := identity.Subject.ToRDNSequence()
-	rdn[0][0].Value = asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(identity.Subject.CommonName)}
-	identity.RawSubject, err = asn1.Marshal(rdn)
-	require.NoError(t, err)
-	identityDER, err := x509.CreateCertificate(rand.Reader, identity, ca[0].Chain[0], key.Public(), ca[0].Signer)
-	require.NoError(t, err)
-	identity, err = x509.ParseCertificate(identityDER)
-	require.NoError(t, err)
-	grant, err := ca[1].IssueGrant(csr, pki.Enrollment{Name: "edge", PublicKeyHash: peer, IPv4: netip.MustParseAddr("10.13.0.1"), IPv6: netip.MustParseAddr("fd13::1"), Scope: pki.Scope{Network: "lab"}, NotBefore: start, NotAfter: end})
-	require.NoError(t, err)
-	w.call("POST", "members?cluster=cluster", memberInput{Name: "edge", NodePEM: string(certificatePEM(identity.Raw)), GrantPEM: string(certificatePEM(grant.Raw))}, 200)
 	backend := httptest.NewServer(w.CertificateHandler())
 	defer backend.Close()
 	upstream, err := url.Parse(backend.URL)
@@ -112,6 +73,49 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	front := httptest.NewTLSServer(http.StripPrefix("/issuer", proxy))
 	defer front.Close()
 	base := front.URL + "/issuer"
+	var parent pki.Issuer
+	var ca []pki.Issuer
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, input := range []authorityInput{{ID: "root"}, {ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}}, {ID: "identity-ca", Parent: "root", IdentityCA: true}} {
+		if input.Parent != "" {
+			parent = ca[0]
+		}
+		key, err := pki.GenerateKey("ed25519")
+		require.NoError(t, err)
+		cert, err := createCA(key, input, parent, now.Add(-24*time.Hour))
+		require.NoError(t, err)
+		encoded, err := marshalSigningKey(key, "")
+		require.NoError(t, err)
+		password := ""
+		if input.ID == "identity-ca" {
+			password = "test identity"
+		}
+		w.call("POST", "issuers", authorityInput{ID: input.ID, Parent: input.Parent, IdentityCA: input.IdentityCA, DistributionPoint: pkihttp.CRLURL(base, pkihttp.Fingerprint(cert.Raw)), Certificate: string(certificatePEM(cert.Raw)), Key: string(encoded), Password: password, FirstCRL: true}, 201)
+		parent = pki.Issuer{CRLURL: pkihttp.CRLURL(base, pkihttp.Fingerprint(cert.Raw)), Signer: key, Chain: append([]*x509.Certificate{cert}, parent.Chain...)}
+		ca = append(ca, parent)
+	}
+	key, err := pki.GenerateKey("ed25519")
+	require.NoError(t, err)
+	csr, err := pki.CreateCSR(key, pkix.Name{})
+	require.NoError(t, err)
+	peer, err := pki.NewPeerID(key.Public())
+	require.NoError(t, err)
+	start, end := now.Add(-2*time.Hour), now.Add(time.Minute)
+	identity, err := ca[2].IssueNode(csr, peer, start, end)
+	require.NoError(t, err)
+	// External issuers can encode the same common name as a UTF8String.
+	rdn := identity.Subject.ToRDNSequence()
+	rdn[0][0].Value = asn1.RawValue{Tag: asn1.TagUTF8String, Bytes: []byte(identity.Subject.CommonName)}
+	identity.RawSubject, err = asn1.Marshal(rdn)
+	require.NoError(t, err)
+	identityDER, err := x509.CreateCertificate(rand.Reader, identity, ca[2].Chain[0], key.Public(), ca[2].Signer)
+	require.NoError(t, err)
+	identity, err = x509.ParseCertificate(identityDER)
+	require.NoError(t, err)
+	grant, err := ca[1].IssueGrant(csr, pki.Enrollment{Name: "edge", PublicKeyHash: peer, IPv4: netip.MustParseAddr("10.13.0.1"), IPv6: netip.MustParseAddr("fd13::1"), Scope: pki.Scope{Network: "lab"}, NotBefore: start, NotAfter: end})
+	require.NoError(t, err)
+	w.call("POST", "members?cluster=cluster", memberInput{Name: "wrong-issuer", IdentityIssuer: "root", NodePEM: string(certificatePEM(identity.Raw)), GrantPEM: string(certificatePEM(grant.Raw))}, 400)
+	w.call("POST", "members?cluster=cluster", memberInput{Name: "edge", IdentityIssuer: "identity-ca", NodePEM: string(certificatePEM(identity.Raw)), GrantPEM: string(certificatePEM(grant.Raw))}, 200)
 	client := front.Client()
 	send := func(path string, body any) (int, []byte) {
 		t.Helper()
@@ -147,10 +151,10 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	code, _ = send("/v1/renew/identity", proof("identity", ca[1].Chain[0].Raw, identity.Raw, identity.Raw))
 	require.Equal(t, 403, code)
 	req := proof("identity", root, identity.Raw, identity.Raw)
-	w.unlocked.Delete("root")
+	w.unlocked.Delete("identity-ca")
 	code, _ = send("/v1/renew/identity", req)
 	require.Equal(t, 503, code)
-	require.NoError(t, w.Unlock("root", "test root"))
+	require.NoError(t, w.Unlock("identity-ca", "test identity"))
 	code, _ = send("/v1/renew/identity", req)
 	require.Equal(t, 403, code)
 	tampered := proof("identity", root, identity.Raw, identity.Raw)
@@ -185,6 +189,10 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 				certs, err := pki.ParseCertificatesPEM(data)
 				require.NoError(t, err)
 				require.True(t, certs[0].NotAfter.Equal(horizon), file)
+				if file == "pki/node.pem" {
+					require.Len(t, certs, 2)
+					require.Equal(t, ca[2].Chain[0].Raw, certs[1].Raw)
+				}
 			}
 		}
 	}
@@ -195,8 +203,8 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	versions := w.details(peer.String())
 	require.Len(t, versions.Identities, 2)
 	require.Len(t, versions.Grants, 2)
-	// Another root signing workspace may already have renewed this same key.
-	other, err := ca[0].IssueNode(csr, peer, now, now.Add(24*time.Hour))
+	// The identity issuer may already have renewed this same key.
+	other, err := ca[2].IssueNode(csr, peer, now, now.Add(24*time.Hour))
 	require.NoError(t, err)
 	code, pemGrant := send("/v1/renew/grant", proof("grant", ca[1].Chain[0].Raw, other.Raw, grant.Raw))
 	require.Equal(t, 200, code)
@@ -205,14 +213,14 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	require.Equal(t, m.Memberships[0].Grant.Serial, grantChain[0].SerialNumber.String())
 	// Retirement was previewed before the two writes. Both successors must enter the reviewed CRLs.
 	latest := w.decision(retirement, 409)
-	require.Len(t, latest.Versions["root"], 2)
+	require.Len(t, latest.Versions["identity-ca"], 2)
 	require.Len(t, latest.Versions["cluster"], 2)
 	retirement.Token = latest.Token
 	require.True(t, w.decision(retirement, 200).Completed)
 	code, _ = send("/v1/renew/identity", proof("identity", root, identity.Raw, identity.Raw))
 	require.Equal(t, 403, code)
-	for id, cert := range map[string]*x509.Certificate{"root": identity, "cluster": grant} {
-		issuer := ca[0].Chain[0]
+	for id, cert := range map[string]*x509.Certificate{"identity-ca": identity, "cluster": grant} {
+		issuer := ca[2].Chain[0]
 		if id == "cluster" {
 			issuer = ca[1].Chain[0]
 		}

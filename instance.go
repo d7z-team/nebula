@@ -31,14 +31,14 @@ func (id *InstanceID) UnmarshalText(text []byte) error {
 type instanceClaim struct {
 	instance  InstanceID
 	chain     []*x509.Certificate
-	node      *x509.Certificate
+	node      []*x509.Certificate
 	addresses pki.Addresses
 	usage     x509.ExtKeyUsage
 }
 
 func (s *session) handshakeClaim() instanceClaim {
 	_, usage := handshakeUsages(s.outgoing)
-	return instanceClaim{s.instance, s.remoteGrant, s.state.PeerCertificates[0], s.remoteIdentity.Addresses, usage}
+	return instanceClaim{s.instance, s.remoteGrant, s.state.PeerCertificates, s.remoteIdentity.Addresses, usage}
 }
 
 // A fresh ping to the incumbent promotes a challenge into a hold that survives
@@ -88,7 +88,7 @@ func (c *instanceConflict) addClaim(w instanceClaim) bool {
 		return false
 	}
 	for _, known := range c.claims {
-		if known.instance == w.instance && known.usage == w.usage && known.node.Equal(w.node) && slices.EqualFunc(known.chain, w.chain, (*x509.Certificate).Equal) {
+		if known.instance == w.instance && known.usage == w.usage && slices.EqualFunc(known.node, w.node, (*x509.Certificate).Equal) && slices.EqualFunc(known.chain, w.chain, (*x509.Certificate).Equal) {
 			return false
 		}
 	}

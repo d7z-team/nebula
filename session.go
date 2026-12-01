@@ -87,7 +87,7 @@ type session struct {
 	discloseToEndpoint            bool // Explicit permission for this outbound TLS connection.
 	acknowledgedIntro             atomic.Int64
 	localGrant, remoteGrant       []*x509.Certificate
-	localNode                     *x509.Certificate
+	localNode                     []*x509.Certificate
 	until                         time.Time // protected by n.mu
 	n                             *Node
 	ctx                           context.Context

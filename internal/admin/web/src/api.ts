@@ -23,7 +23,7 @@ export interface Issuer extends Credential {
   CRLEntries: number
   ServiceURL: string
   ExternalService: string
-  AdditionalIssuers?: string[]
+  DistributionPoint: string
   KeyState: 'ready' | 'locked' | 'external'
   DefaultStaticPeers?: string[]
   Deployments: Target[] | null
@@ -80,6 +80,7 @@ export interface Membership {
   AdvertisedRoutes?: string[]
 }
 export interface MemberSummary {
+  IdentityIssuer: string
   Peer: string
   Identity: Credential
   Memberships: Membership[] | null
@@ -91,7 +92,7 @@ export interface RenewalPermission {
 export interface MemberDetails {
   IdentityRenewal: RenewalPermission
   GrantRenewal: RenewalPermission
-  Services: { ID: string; OnPath: boolean; Service: string }[] | null
+  CRLDistributionPoints: { Issuer: string; URL: string }[] | null
   HasCSR: boolean
   Identities: Leaf[]
   Grants: Leaf[] | null
@@ -108,13 +109,15 @@ export type Member = MemberSummary &
     Addresses?: Addresses
   }
 export interface Inventory {
-  Offline: boolean
+  AllowUnknownRevocation: boolean
   ServiceURL: string
   Issuers: Issuer[]
   Members: MemberSummary[]
   Pending: Decision[]
 }
 export interface IssuerInput {
+  IdentityCA?: boolean
+  DistributionPoint?: string
   ID: string
   Parent: string
   not_after?: string
@@ -130,6 +133,7 @@ export interface IssuerInput {
   FirstCRL?: boolean
 }
 export interface MemberInput {
+  IdentityIssuer?: string
   IdentityRenewal?: RenewalPermission
   GrantRenewal?: RenewalPermission
   Name?: string
@@ -224,8 +228,8 @@ export function operationError(error: unknown) {
   const detail = (error instanceof Error ? error.message : String(error)).trim()
   const translated = operationMessages.get(detail)
   if (translated) return translated
-  const missingService = /^no CRL service for issuer (.+)$/.exec(detail)
-  if (missingService) return '请为签发者 ' + missingService[1] + ' 配置证书服务，或明确选择离线部署。'
+  const missingPoint = /^(.+): missing HTTPS CRL distribution point$/.exec(detail)
+  if (missingPoint) return missingPoint[1] + ' 缺少 HTTPS 吊销分发点，请补签证书。'
   const expired = /^refresh the expired (.+) CRL$/.exec(detail)
   if (expired) return expired[1] + ' 的吊销清单已过期，请更新后重试。'
   const address = /^unavailable member address (.+)$/.exec(detail)

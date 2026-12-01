@@ -15,7 +15,7 @@ const props = defineProps<{
   busy: boolean
   member?: Member
   kind: 'identity' | 'grant' | 'pair' | 'change' | 'reissue' | 'readmit'
-  initialIssuer?: string
+  initialIssuer?: Issuer
   initialCluster?: string
 }>()
 const emit = defineEmits<{ submit: [data: MemberInput, cluster: string]; cancel: []; address: [issuer: Issuer] }>()
@@ -46,12 +46,13 @@ const limits = (!known && props.kind === 'pair') || (grant && (!known?.Grant || 
 const method = ref(savedCSR ? 'saved' : 'csr'),
   expiry = ref<string | null>(),
   deploy = ref<InstanceType<typeof DeploymentFields>>()
+const initialCA = props.initialIssuer
+const grantIssuer =
+  selectedCluster.value && initialCA?.Cluster === selectedCluster.value ? initialCA.ID : selectedCluster.value
 const form = reactive({
+  IdentityIssuer: known?.IdentityIssuer || (initialCA?.Role === 'identity-ca' ? initialCA.ID : 'root'),
   Name: readmit || change ? known?.Grant?.SignedName || '' : known?.Name || '',
-  Issuer:
-    !readmit && known?.Grant
-      ? known.Issuer
-      : (selectedCluster.value === props.initialCluster && props.initialIssuer) || selectedCluster.value,
+  Issuer: !readmit && known?.Grant ? known.Issuer : grantIssuer,
   IPv4: readmit ? '' : known?.Addresses?.ipv4 || '',
   IPv6: readmit ? '' : known?.Addresses?.ipv6 || '',
   routes: readmit ? [] : [...(known?.Routes || [])],
@@ -61,11 +62,11 @@ const form = reactive({
   NodePEM: '',
   GrantPEM: ''
 })
-const issuer = computed(() => (identity ? 'root' : form.Issuer))
+const issuer = computed(() => (identity ? form.IdentityIssuer : form.Issuer))
 const external = computed(
   () =>
     !props.issuers.find((c) => c.ID === issuer.value)?.CanIssue ||
-    (props.kind === 'pair' && !props.issuers.find((c) => c.ID === 'root')?.CanIssue)
+    (props.kind === 'pair' && !props.issuers.find((c) => c.ID === form.IdentityIssuer)?.CanIssue)
 )
 watch(
   external,
@@ -85,7 +86,7 @@ const methods = computed(() =>
       ]
 )
 const signer = computed(() => props.issuers.find((i) => i.ID === form.Issuer))
-const rootCA = computed(() => props.issuers.find((c) => c.ID === 'root'))
+const identityCA = computed(() => props.issuers.find((c) => c.ID === form.IdentityIssuer))
 const identityPolicy = ref<RenewalPermission>({ Enabled: false }),
   grantPolicy = ref<RenewalPermission>({ Enabled: false })
 const newIdentity = !known && (identity || props.kind === 'pair')
@@ -110,7 +111,7 @@ function primaryError(family: 'IPv4' | 'IPv6') {
   return route ? '请先调整前往 ' + route.prefix + ' 的固定网关。' : ''
 }
 const errors = computed(() => ({
-  identityRenewal: newIdentity && renewalIssue(identityPolicy.value, rootCA.value),
+  identityRenewal: newIdentity && renewalIssue(identityPolicy.value, identityCA.value),
   grantRenewal: newGrant && renewalIssue(grantPolicy.value, signer.value),
   name: !known || change || readmit ? nameIssue(form.Name) : '',
   fingerprint: method.value === 'csr' ? fingerprintIssue(form.Fingerprint) : '',
@@ -128,6 +129,7 @@ const invalid = computed(
 function submit() {
   if (invalid.value) return
   const data: MemberInput = {
+    IdentityIssuer: form.IdentityIssuer,
     Name: form.Name,
     Issuer: form.Issuer,
     IdentityOnly: identity,
@@ -154,6 +156,17 @@ function submit() {
 <template>
   <NForm class="editor-form" :disabled="busy" @submit.prevent="submit">
     <div class="editor-fields form">
+      <NFormItem v-if="newIdentity && issuers.some((i) => i.Role === 'identity-ca')" label="身份签发者">
+        <NSelect
+          aria-label="身份签发者"
+          v-model:value="form.IdentityIssuer"
+          :options="
+            issuers
+              .filter((i) => ['root', 'identity-ca'].includes(i.Role) && !i.Archived && !i.Issue)
+              .map((i) => ({ label: i.Name, value: i.ID }))
+          "
+        />
+      </NFormItem>
       <NFormItem v-if="needsCluster" label="目标集群" :show-feedback="false">
         <NSelect
           aria-label="目标集群"
@@ -244,10 +257,10 @@ function submit() {
       <section v-if="newIdentity || newGrant" class="form">
         <h3>自动续约</h3>
         <RenewalField
-          v-if="newIdentity && rootCA"
+          v-if="newIdentity && identityCA"
           v-model="identityPolicy"
           label="节点身份"
-          :issuer="rootCA"
+          :issuer="identityCA"
           @address="(ca) => $emit('address', ca)"
         />
         <RenewalField

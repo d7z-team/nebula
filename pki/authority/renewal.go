@@ -124,20 +124,19 @@ func (ws *Workspace) CertificateHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		writeCRL(w, list, "")
+		w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+		w.Header().Set("ETag", `"`+pkihttp.Fingerprint(list)+`"`)
+		w.Header().Set("Content-Type", "application/pkix-crl")
+		http.ServeContent(w, r, "list.crl", time.Time{}, bytes.NewReader(list))
 	})
 	return mux
 }
 
 // Only a successful automatic renewal marks the previous version for lost-response recovery.
 func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nodeDER []byte) ([]byte, error) {
-	peer, err := verifyNodeIdentity(s, nodeDER, false)
+	peer, err := pki.NewPeerID(csr.PublicKey)
 	if err != nil {
 		return nil, err
-	}
-	id, err := pki.NewPeerID(csr.PublicKey)
-	if err != nil || peer != id {
-		return nil, errors.New("identity key mismatch")
 	}
 	var cluster string
 	if b.Role == pkihttp.Grant {
@@ -157,6 +156,10 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	if err != nil {
 		return nil, err
 	}
+	id, chain, err := s.verifyIdentity(m.IdentityIssuer, nodeDER, false)
+	if err != nil || id != peer {
+		return nil, errors.New("invalid renewal identity")
+	}
 	now := time.Now().UTC().Truncate(time.Second)
 	policy := m.IdentityRenewal
 	if b.Role == pkihttp.Grant {
@@ -166,9 +169,8 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 		return nil, errors.New("automatic renewal not authorized")
 	}
 
-	history, issuer := m.Identities, "root"
+	history, issuer := m.Identities, m.IdentityIssuer
 	domain := s.loaded["root"].cert
-	var chain []*x509.Certificate // The verified leaf through the ordinary root.
 	var identity pki.Identity
 	if b.Role == pkihttp.Grant {
 		grant, err := m.verifyMembershipGrant(s, peer)
@@ -183,15 +185,10 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 			return nil, errors.New("inactive identity")
 		}
 		if !bytes.Equal(nodeDER, m.Node) {
-			if _, err := verifyNodeIdentity(s, m.Node, false); err != nil {
+			if _, chain, err = s.verifyIdentity(m.IdentityIssuer, m.Node, false); err != nil {
 				return nil, err
 			}
 		}
-		node, err := x509.ParseCertificate(m.Node)
-		if err != nil {
-			return nil, err
-		}
-		chain = []*x509.Certificate{node, domain}
 	}
 	if !bytes.Equal(b.Authority, pkihttp.Digest(domain.Raw)) {
 		return nil, errors.New("issuer mismatch")
@@ -216,7 +213,7 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	if now.Before(pkihttp.WindowStart(current)) {
 		return issuedChainPEM(chain), nil
 	}
-	ca := pki.Issuer{Chain: chain[1:]}
+	ca := pki.Issuer{Chain: chain[1:], CRLURL: s.loaded[issuer].crlURL}
 	end := now.Add(current.NotAfter.Sub(current.NotBefore))
 	if policy.Until != nil && policy.Until.Before(end) {
 		end = *policy.Until

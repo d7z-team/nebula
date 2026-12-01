@@ -26,9 +26,8 @@ import (
 type settings struct {
 	deploycfg.File `yaml:",inline"`
 
-	issuerRules map[string]deploycfg.IssuerRule
-	path        string
-	Transport   struct {
+	path      string
+	Transport struct {
 		Listen           *endpoints
 		Advertise        endpoints
 		HideEndpoints    bool   `yaml:"hide_endpoints"`
@@ -122,14 +121,7 @@ func readYAML(path string, dst any) error {
 	return nil
 }
 
-func (c *settings) loadIssuerRules() error {
-	if c.PKI.IssuersFile == "" {
-		return nil
-	}
-	return readYAML(c.resolve(c.PKI.IssuersFile), &c.issuerRules)
-}
-
-func readSettings(path, stateDir string) (*settings, error) {
+func readSettings(path string) (*settings, error) {
 	c := settings{path: path}
 	if err := readYAML(path, &c); err != nil {
 		return nil, err
@@ -138,16 +130,18 @@ func readSettings(path, stateDir string) (*settings, error) {
 		return c.resolve(cmp.Or(path, filepath.Join("pki", name)))
 	}
 	c.PKI.RootCA = pkiPath(c.PKI.RootCA, "root.pem")
-	c.Revocation.CacheDir = c.resolve(cmp.Or(c.Revocation.CacheDir, filepath.Join(cmp.Or(stateDir, "state"), "crl")))
+
 	c.PKI.Cert = pkiPath(c.PKI.Cert, "node.pem")
 	c.PKI.Key = pkiPath(c.PKI.Key, "node.key")
 	c.PKI.Grant = pkiPath(c.PKI.Grant, "grant.pem")
 
-	slices.Sort(c.PKI.Renew)
-	c.PKI.Renew = slices.Compact(c.PKI.Renew)
+	for role, base := range c.PKI.Renew {
+		if (role != pkihttp.Identity && role != pkihttp.Grant) || base == "" || pkihttp.ValidateServiceURL(base) != nil {
+			return nil, fmt.Errorf("pki.renew: invalid role or HTTPS service for %q", role)
+		}
+	}
 	c.Interface.Mode = cmp.Or(c.Interface.Mode, deploycfg.DefaultMode)
-	c.Revocation.Mode = cmp.Or(c.Revocation.Mode, deploycfg.CRLRequired)
-	c.Revocation.Interval = cmp.Or(c.Revocation.Interval, 5*time.Minute)
+
 	return &c, nil
 }
 
@@ -156,19 +150,14 @@ func loadConfig(path string, opts Options) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := readSettings(absolute, opts.StateDir)
+	file, err := readSettings(absolute)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := file.loadIssuerRules(); err != nil {
-		return nil, err
-	}
-	if err := pkihttp.ValidateServiceURL(file.PKI.Service); err != nil {
-		return nil, fmt.Errorf("pki.service: %w", err)
-	}
 	c := &config{settings: file, host: opts, logger: log.New(cmp.Or(opts.Diagnostics, io.Discard), "", 0)}
 	auth := &c.opts.Auth
+	auth.AllowUnknownRevocation = !c.Revocation.IsRequired()
 	if auth.RootCA, err = readCertificate(c.PKI.RootCA); err != nil {
 		return nil, err
 	}

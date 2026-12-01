@@ -130,7 +130,7 @@ func newFixture(t testing.TB, transports ...string) *fixture {
 		id := labPeer(a)
 		cert := f.issue(a, pki.Scope{})
 		o := Options{
-			Auth:                AuthOptions{RootCA: anchor, ClusterCA: ca, Certificates: cert},
+			Auth:                AuthOptions{AllowUnknownRevocation: true, RootCA: anchor, ClusterCA: ca, Certificates: cert},
 			MaintenanceInterval: 120 * time.Millisecond,
 			DialTimeout:         700 * time.Millisecond,
 		}

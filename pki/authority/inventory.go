@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gopkg.d7z.net/waysplice/internal/deploycfg"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
 	"gopkg.d7z.net/waysplice/pki"
 )
 
@@ -27,7 +28,7 @@ type certificateView struct {
 type issuerView struct {
 	CRLBytes, CRLEntries int
 	ExternalService      string
-	AdditionalIssuers    []string `json:",omitempty"`
+	DistributionPoint    string
 	ServiceURL, KeyState string
 	DefaultStaticPeers   []string `json:",omitempty"`
 	certificateView
@@ -42,15 +43,14 @@ type versionView struct {
 	From, Until                      time.Time
 	RevokedAt                        *time.Time
 }
-type sourceView struct {
-	ID, Service string
-	OnPath      bool
+type distributionPointView struct {
+	Issuer, URL string
 }
 
 type memberSummary struct {
-	Peer        string
-	Identity    certificateView
-	Memberships []membershipSummary
+	Peer, IdentityIssuer string
+	Identity             certificateView
+	Memberships          []membershipSummary
 }
 
 type membershipSummary struct {
@@ -63,24 +63,24 @@ type memberDetails struct {
 	IdentityRenewal, GrantRenewal renewalPermission
 	HasCSR                        bool
 	ExportIssue                   string
-	Services                      []sourceView
+	CRLDistributionPoints         []distributionPointView
 	Identities, Grants            []versionView
 	Routes                        []netip.Prefix
 	VIPs                          []netip.Addr
 	Settings                      deploycfg.Deployment
 }
 type inventory struct {
-	Offline    bool
-	ServiceURL string
-	Issuers    []issuerView
-	Members    []memberSummary
-	Pending    []withdrawal
+	AllowUnknownRevocation bool
+	ServiceURL             string
+	Issuers                []issuerView
+	Members                []memberSummary
+	Pending                []withdrawal
 }
 
 func (v *inventory) load(store *issuerStore) error {
 	tx := store.tx
 	*v = inventory{Issuers: []issuerView{}, Members: []memberSummary{}, Pending: []withdrawal{}}
-	v.Offline = tx.Bucket([]byte(settings)).Get([]byte("offline")) != nil
+	v.AllowUnknownRevocation = tx.Bucket([]byte(settings)).Get([]byte("optionalCRL")) != nil
 	v.ServiceURL = string(tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
 	issues := map[string]string{}
 	err := tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
@@ -151,6 +151,8 @@ func (v *inventory) load(store *issuerStore) error {
 		row.Role = "site"
 		if id == "root" {
 			row.Role = "root"
+		} else if scope.Network == "" {
+			row.Role = "identity-ca"
 		} else if a.Parent == "root" {
 			row.Role = "cluster"
 			activeCluster = activeCluster || issues[id] == ""
@@ -164,11 +166,11 @@ func (v *inventory) load(store *issuerStore) error {
 		i := issuerView{
 			certificateView: row, ID: id, Parent: a.Parent, Network: scope.Network,
 			Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, DefaultStaticPeers: a.DefaultStaticPeers,
-			ExternalService: a.ExternalService, AdditionalIssuers: a.AdditionalIssuers, ServiceURL: a.serviceURL,
+			ExternalService: a.ExternalService, DistributionPoint: a.crlURL, ServiceURL: a.serviceURL,
 			Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate,
 			CRLBytes: len(list.Raw), CRLEntries: len(list.RevokedCertificateEntries),
 		}
-		if id != "root" {
+		if row.Role == "site" || row.Role == "cluster" {
 			i.Cluster, e = store.clusterOf(id)
 			if e != nil {
 				return e
@@ -213,7 +215,7 @@ func (v *inventory) load(store *issuerStore) error {
 			return err
 		}
 		peer := string(k)
-		row := memberSummary{Peer: peer, Identity: describeLeaf(target{Kind: "identity", ID: peer}, m.Name, "root", c, m.IdentityArchived, m.Identities)}
+		row := memberSummary{Peer: peer, IdentityIssuer: m.IdentityIssuer, Identity: describeLeaf(target{Kind: "identity", ID: peer}, m.Name, m.IdentityIssuer, c, m.IdentityArchived, m.Identities)}
 		if usable(row.Identity) {
 			row.Identity.Actions = append(row.Identity.Actions, "renew")
 			if activeCluster {
@@ -265,14 +267,15 @@ func (v *inventory) load(store *issuerStore) error {
 		if row.Grant.State == "pending" {
 			owner.Identity.Actions = slices.DeleteFunc(owner.Identity.Actions, func(action string) bool { return action == "retire" })
 		}
-		if !v.Offline && !row.Grant.Archived {
-			sources, err := m.deploymentIssuers(store)
-			if err != nil {
-				return err
-			}
-			for _, src := range sources {
-				i := issuerIndex[src.id]
-				v.Issuers[i].Deployments = append(v.Issuers[i].Deployments, t)
+		if !row.Grant.Archived {
+			seen := make(map[string]bool)
+			for _, id := range []string{owner.IdentityIssuer, m.Issuer} {
+				for id != "" && !seen[id] {
+					seen[id] = true
+					i := issuerIndex[id]
+					v.Issuers[i].Deployments = append(v.Issuers[i].Deployments, t)
+					id = records[id].Parent
+				}
 			}
 		}
 		owner.Memberships = append(owner.Memberships, row)
@@ -334,8 +337,24 @@ func (m memberRecord) details(store *issuerStore) (memberDetails, error) {
 	if err != nil {
 		row.ExportIssue = err.Error()
 	}
-	for _, src := range plan.issuers {
-		row.Services = append(row.Services, sourceView{ID: src.id, OnPath: src.onPath, Service: src.serviceURL})
+	seen := map[distributionPointView]bool{}
+	for _, chain := range [][]*x509.Certificate{plan.nodeChain, plan.grant.chain} {
+		for i := 0; i+1 < len(chain); i++ {
+			c := chain[i]
+			issuer := chain[i+1]
+			id := string(store.tx.Bucket([]byte(fingerprints)).Get([]byte(pkihttp.Fingerprint(issuer.Raw))))
+			points := pkihttp.DistributionPoints(c)
+			if len(points) == 0 {
+				points = []string{""}
+			}
+			for _, point := range points {
+				source := distributionPointView{Issuer: id, URL: point}
+				if !seen[source] {
+					row.CRLDistributionPoints = append(row.CRLDistributionPoints, source)
+					seen[source] = true
+				}
+			}
+		}
 	}
 	return row, nil
 }

@@ -23,15 +23,14 @@ import (
 func TestChaosClusterMembershipIsolation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := testWorkspace(t)
+		w.call("PUT", "workspace/service", map[string]string{"URL": "https://pki.example.org/mesh"}, 204)
 		w.seed()
 		rangePair := []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}
 		w.call("POST", "issuers", authorityInput{ID: "west", Parent: "root", Network: "west", Prefixes: rangePair}, 201)
 		for id, parent := range map[string]string{"east-site": "cluster", "west-site": "west"} {
 			w.call("POST", "issuers", authorityInput{ID: id, Parent: parent, Prefixes: rangePair}, 201)
 		}
-		w.call("PUT", "workspace/service", map[string]string{"URL": "https://pki.example.org/mesh"}, 204)
-		w.call("PUT", "cluster/cluster/defaults", map[string]any{"StaticPeers": []string{"udp://192.0.2.1:4242"}, "AdditionalIssuers": []string{"west-site"}}, 400)
-		w.call("PUT", "cluster/cluster/defaults", map[string]any{"StaticPeers": []string{"udp://192.0.2.1:4242"}, "AdditionalIssuers": []string{"east-site"}}, 204)
+		w.call("PUT", "cluster/cluster/defaults", map[string]any{"StaticPeers": []string{"udp://192.0.2.1:4242"}}, 204)
 		w.call("PUT", "cluster/west/defaults", map[string]any{"StaticPeers": []string{"udp://192.0.2.2:4242"}}, 204)
 
 		in := memberInput{Name: "edge", Generate: true, IPv4: netip.MustParseAddr("10.13.0.7"), IPv6: netip.MustParseAddr("fd13::7")}
@@ -51,8 +50,6 @@ func TestChaosClusterMembershipIsolation(t *testing.T) {
 		require.Equal(t, first["pki/node.pem"], west["pki/node.pem"])
 		require.Equal(t, first["pki/root.pem"], west["pki/root.pem"])
 		require.NotEqual(t, first["pki/grant.pem"], west["pki/grant.pem"])
-		require.Contains(t, first, "pki/ca-east-site.pem")
-		require.NotContains(t, west, "pki/ca-east-site.pem")
 		for _, item := range []struct {
 			files map[string][]byte
 			peer  string

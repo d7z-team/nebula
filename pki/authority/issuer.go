@@ -23,7 +23,7 @@ import (
 type authority struct {
 	ExternalService    string   `json:",omitempty"`
 	DefaultStaticPeers []string `json:",omitempty"`
-	AdditionalIssuers  []string `json:",omitempty"`
+	DistributionPoint  string   `json:",omitempty"`
 	Parent             string
 	Cert, CRL          []byte
 	Alias              string
@@ -39,6 +39,7 @@ type issuerStore struct {
 }
 type parsedAuthority struct {
 	serviceURL string
+	crlURL     string
 	authority
 	cert      *x509.Certificate
 	list      *x509.RevocationList
@@ -80,6 +81,10 @@ func (s *issuerStore) get(id string) (*parsedAuthority, error) {
 		}
 		a.serviceURL = parent.serviceURL
 	}
+	a.crlURL = a.DistributionPoint
+	if a.crlURL == "" && a.serviceURL != "" {
+		a.crlURL = pkihttp.CRLURL(a.serviceURL, pkihttp.Fingerprint(record.Cert))
+	}
 	if s.loaded == nil {
 		s.loaded = make(map[string]*parsedAuthority)
 	}
@@ -95,6 +100,9 @@ func (s *issuerStore) clusterOf(id string) (string, error) {
 			return "", err
 		}
 		if a.Parent == "root" {
+			if _, err := pki.ReadClusterCA(a.cert); err != nil {
+				return "", err
+			}
 			return id, nil
 		}
 		id = a.Parent
@@ -137,6 +145,9 @@ func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, erro
 			return path, fmt.Errorf("issuer %s is inactive", id)
 		}
 		if child != nil {
+			if !bytes.Equal(child.RawIssuer, a.cert.RawSubject) || child.CheckSignatureFrom(a.cert) != nil {
+				return path, fmt.Errorf("certificate not signed by %s", id)
+			}
 			if _, ok := a.revokedAt[child.SerialNumber.String()]; ok {
 				return path, fmt.Errorf("issuer %s revoked serial %s", id, child.SerialNumber)
 			}
@@ -146,8 +157,11 @@ func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, erro
 		}
 		// An unpublished local issuer owns its withdrawal records. NextUpdate
 		// governs distributed lists and copies obtained from external issuers.
-		if !now.Before(a.list.NextUpdate) && (a.serviceURL != "" || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
+		if !now.Before(a.list.NextUpdate) && (a.crlURL != "" || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
 			return path, fmt.Errorf("refresh the expired %s CRL", id)
+		}
+		if len(path.Chain) == 0 {
+			path.CRLURL = a.crlURL
 		}
 		path.Chain = append(path.Chain, a.cert)
 		child, id = a.cert, a.Parent
@@ -172,7 +186,8 @@ func (s *issuerStore) grantIssuer(id, clusterID string, grant *x509.Certificate)
 }
 
 type authorityInput struct {
-	ID, Parent, Network                          string
+	ID, Parent, Network, DistributionPoint       string
+	IdentityCA                                   bool
 	Prefixes, Routes, Pools                      []netip.Prefix
 	Certificate, Key, Password, CRL, Fingerprint string
 	FirstCRL                                     bool
@@ -216,7 +231,10 @@ func (store *issuerStore) addAuthority(in authorityInput) error {
 		}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	record := authority{Parent: in.Parent}
+	if in.DistributionPoint != "" && !pki.ValidCRLURL(in.DistributionPoint) {
+		return errors.New("invalid HTTPS CRL distribution point")
+	}
+	record := authority{Parent: in.Parent, DistributionPoint: in.DistributionPoint}
 	var signer crypto.Signer
 	var key []byte
 	var cert *x509.Certificate
@@ -309,22 +327,15 @@ func (store *issuerStore) addAuthority(in authorityInput) error {
 	return err
 }
 
-func parseSingleCertificate(value string) (*x509.Certificate, error) {
-	certs, err := pki.ParseCertificatesPEM([]byte(value))
+func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certificate, error) {
+	certs, err := pki.ParseCertificatesPEM([]byte(in.Certificate))
 	if err != nil {
 		return nil, err
 	}
 	if len(certs) != 1 {
 		return nil, errors.New("expected one certificate")
 	}
-	return certs[0], nil
-}
-
-func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certificate, error) {
-	cert, err := parseSingleCertificate(in.Certificate)
-	if err != nil {
-		return nil, err
-	}
+	cert := certs[0]
 	chain := append([]*x509.Certificate{cert}, parent.Chain...)
 	if err = pki.ValidateIssuerChain(chain, now); err != nil {
 		return nil, err
@@ -338,9 +349,16 @@ func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	if cert.KeyUsage&x509.KeyUsageCRLSign == 0 {
 		return nil, errors.New("issuer requires CRL signing usage")
 	}
+	if in.IdentityCA {
+		for _, c := range chain {
+			if _, scoped, e := pki.CertificateScope(c); e != nil || scoped || len(c.PermittedIPRanges)+len(c.ExcludedIPRanges) > 0 {
+				return nil, errors.New("invalid identity issuer path")
+			}
+		}
+	}
 	if in.Parent != "" {
 		scope, present, err := pki.CertificateScope(cert)
-		if err != nil || !present || scope.Cluster != (in.Parent == "root") {
+		if err != nil || (in.IdentityCA && present) || (!in.IdentityCA && (!present || scope.Cluster != (in.Parent == "root"))) {
 			return nil, errors.New("certificate role does not match the issuer hierarchy")
 		}
 	}
@@ -374,7 +392,13 @@ func createCA(key crypto.Signer, in authorityInput, parent pki.Issuer, now time.
 		}
 		in.Network = scope.Network
 	}
-	profile.Scope = &pki.Scope{Cluster: in.Parent == "root", Network: in.Network, RoutedPrefixes: in.Routes, AnycastPools: in.Pools}
+	if !in.IdentityCA {
+		profile.Scope = &pki.Scope{Cluster: in.Parent == "root", Network: in.Network, RoutedPrefixes: in.Routes, AnycastPools: in.Pools}
+	} else {
+		if _, scoped, e := pki.CertificateScope(parent.Chain[0]); e != nil || scoped || len(in.Prefixes)+len(in.Routes)+len(in.Pools) > 0 {
+			return nil, errors.New("identity CA requires an ordinary parent and no network scope")
+		}
+	}
 	if n := parent.Chain[0].MaxPathLen; n > 0 {
 		profile.MaxPathLen = n - 1
 	}

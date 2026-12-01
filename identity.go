@@ -10,10 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
 	"gopkg.d7z.net/waysplice/pki"
 )
 
-// LocalCertificates contains a root-issued TLS identity and its cluster grant.
+// LocalCertificates contains a leaf-first TLS identity chain and its cluster grant.
 // Grant is leaf-first, followed by site issuers and the cluster CA.
 type LocalCertificates struct {
 	Node  tls.Certificate
@@ -22,10 +23,10 @@ type LocalCertificates struct {
 
 type credentials struct {
 	LocalCertificates
-	cmsSigner  tls.Certificate // Grant leaf and membership evidence for CMS.
-	grantChain []*x509.Certificate
-	identity   pki.Identity
-	until      time.Time
+	cmsSigner             tls.Certificate // Grant leaf and membership evidence for CMS.
+	nodeChain, grantChain []*x509.Certificate
+	identity              pki.Identity
+	until                 time.Time
 }
 
 // CertificatePurpose distinguishes authentication from network authorization.
@@ -46,14 +47,15 @@ type ChainCheck struct {
 }
 
 func prepareCertificates(c LocalCertificates) (*credentials, error) {
-	if len(c.Node.Certificate) != 1 {
-		return nil, errors.New("one node identity leaf required")
+	if len(c.Node.Certificate) == 0 {
+		return nil, errors.New("node identity chain required")
 	}
 	c.Node.Certificate = cloneBytesList(c.Node.Certificate)
-	leaf, err := x509.ParseCertificate(c.Node.Certificate[0])
+	nodes, err := pki.ParseChain(c.Node.Certificate)
 	if err != nil {
 		return nil, err
 	}
+	leaf := nodes[0]
 	c.Node = tls.Certificate{Certificate: c.Node.Certificate, PrivateKey: c.Node.PrivateKey, Leaf: leaf, SupportedSignatureAlgorithms: slices.Clone(c.Node.SupportedSignatureAlgorithms)}
 	c.Grant = cloneBytesList(c.Grant)
 	chain, err := pki.ParseChain(c.Grant)
@@ -80,7 +82,7 @@ func prepareCertificates(c LocalCertificates) (*credentials, error) {
 	if size > maxCredentialBytes {
 		return nil, errors.New("credential set exceeds frame budget")
 	}
-	return &credentials{LocalCertificates: c, cmsSigner: signer, grantChain: chain, identity: id}, nil
+	return &credentials{LocalCertificates: c, cmsSigner: signer, nodeChain: nodes, grantChain: chain, identity: id}, nil
 }
 
 func cloneBytesList(list [][]byte) [][]byte {
@@ -121,6 +123,21 @@ func (n *Node) chainDeadline(ctx context.Context, check ChainCheck, paths [][]*x
 		for _, c := range path[1:] {
 			end = earlierDeadline(c.NotAfter, end)
 		}
+		if n.crls == nil {
+			if !n.o.Auth.AllowUnknownRevocation && slices.ContainsFunc(path[:len(path)-1], func(cert *x509.Certificate) bool { return len(pkihttp.DistributionPoints(cert)) == 0 }) {
+				denied = errors.New("missing HTTPS CRL distribution point")
+				continue
+			}
+		} else {
+			limit, err := n.crls.Check(ctx, path, n.o.Auth.AllowUnknownRevocation)
+			if err != nil {
+				denied = err
+				continue
+			}
+			if !limit.IsZero() {
+				end = earlierDeadline(end, limit)
+			}
+		}
 		if n.o.Auth.CheckChain != nil {
 			check.Chain = path
 			limit, err := n.o.Auth.CheckChain(ctx, check)
@@ -151,7 +168,7 @@ func (n *Node) credentialDeadline(ctx context.Context, p *topologyView, c *crede
 		return time.Time{}, err
 	}
 	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth} {
-		_, end, err := n.authorizeNode(ctx, c.Node.Leaf, usage, true)
+		_, end, err := n.authorizeNode(ctx, c.nodeChain, usage, true)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -160,17 +177,17 @@ func (n *Node) credentialDeadline(ctx context.Context, p *topologyView, c *crede
 	return grant, nil
 }
 
-func (n *Node) authorizeNode(ctx context.Context, leaf *x509.Certificate, usage x509.ExtKeyUsage, local bool) (PeerID, time.Time, error) {
-	id, err := pki.VerifyNode(leaf, n.o.Auth.RootCA, usage, time.Now())
+func (n *Node) authorizeNode(ctx context.Context, chain []*x509.Certificate, usage x509.ExtKeyUsage, local bool) (PeerID, time.Time, error) {
+	id, paths, err := pki.VerifyNode(chain, n.o.Auth.RootCA, usage, time.Now())
 	if err != nil {
 		return PeerID{}, time.Time{}, err
 	}
-	end, err := n.chainDeadline(ctx, ChainCheck{Purpose: NodeIdentity, Member: id, Usage: usage, Local: local}, [][]*x509.Certificate{{leaf, n.o.Auth.RootCA}})
+	end, err := n.chainDeadline(ctx, ChainCheck{Purpose: NodeIdentity, Member: id, Usage: usage, Local: local}, paths)
 	return id, end, err
 }
 
 // memberDeadline verifies the node certificate and grant used by one side of a session.
-func (n *Node) memberDeadline(ctx context.Context, p *topologyView, peer PeerID, node *x509.Certificate, grant []*x509.Certificate, usage x509.ExtKeyUsage) (time.Time, error) {
+func (n *Node) memberDeadline(ctx context.Context, p *topologyView, peer PeerID, node, grant []*x509.Certificate, usage x509.ExtKeyUsage) (time.Time, error) {
 	id, nodeEnd, err := n.authorizeNode(ctx, node, usage, peer == n.id)
 	if err != nil || id != peer {
 		return time.Time{}, errors.Join(ErrPathPolicy, err)
@@ -192,7 +209,7 @@ func (s *session) authorizationDeadline(ctx context.Context, p *topologyView) (t
 	if err != nil {
 		return time.Time{}, err
 	}
-	remoteEnd, err := s.n.memberDeadline(ctx, p, s.peer, s.state.PeerCertificates[0], s.remoteGrant, remote)
+	remoteEnd, err := s.n.memberDeadline(ctx, p, s.peer, s.state.PeerCertificates, s.remoteGrant, remote)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -247,4 +264,40 @@ func (n *Node) memberOf(p *topologyView) bool {
 
 func (n *Node) ready(p *topologyView) bool {
 	return n.memberOf(p) && time.Now().Before(n.cred.Load().until)
+}
+
+// CRLStatus describes the last online check for an issuer.
+type CRLStatus = pkihttp.CRLStatus
+
+// RevocationStatus reports the issuers encountered while verifying credentials.
+func (n *Node) RevocationStatus() []CRLStatus { return n.crls.Status() }
+
+func (n *Node) monitorRevocation() {
+	delay := pkihttp.ReviewInterval
+	if n.cred.Load().until.IsZero() {
+		delay = 0
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-n.ctx.Done():
+			return
+		case <-timer.C:
+		case <-n.crls.Changed:
+		}
+		if n.cred.Load().until.IsZero() || len(n.crls.Status()) > 0 {
+			_ = n.updatePolicy(n.ctx, nil)
+		}
+		delay = pkihttp.ReviewInterval - 10*time.Second
+		if !n.ready(n.policy.Load()) {
+			delay = 5 * time.Second
+		}
+		for _, s := range n.crls.Status() {
+			if remaining := time.Until(s.NextUpdate); remaining > 0 {
+				delay = min(delay, max(time.Second, remaining-time.Second))
+			}
+		}
+		timer.Reset(max(time.Second, delay))
+	}
 }

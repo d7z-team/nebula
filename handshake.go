@@ -49,13 +49,13 @@ func (n *Node) tlsConfig(peer PeerID, outgoing bool, c *credentials) *tls.Config
 	// The node profile uses an explicit root and public key rather than a DNS name.
 	cfg.InsecureSkipVerify = outgoing
 	cfg.VerifyConnection = func(st tls.ConnectionState) error {
-		if st.NegotiatedProtocol != n.o.Transport.ALPN || len(st.PeerCertificates) != 1 || !n.ready(n.policy.Load()) {
+		if st.NegotiatedProtocol != n.o.Transport.ALPN || len(st.PeerCertificates) == 0 || !n.ready(n.policy.Load()) {
 			return ErrPathPolicy
 		}
 		_, usage := handshakeUsages(outgoing)
 		ctx, cancel := context.WithTimeout(n.ctx, n.o.DialTimeout)
 		defer cancel()
-		id, _, err := n.authorizeNode(ctx, st.PeerCertificates[0], usage, false)
+		id, _, err := n.authorizeNode(ctx, st.PeerCertificates, usage, false)
 		if err != nil {
 			return err
 		}
@@ -88,11 +88,11 @@ func (s *session) writeGrant(ctx context.Context, w io.Writer, local *credential
 			return err
 		}
 		var remoteEnd time.Time
-		leaf := s.state.PeerCertificates[0]
+		identity := s.state.PeerCertificates
 		if s.outgoing {
-			_, remoteEnd, err = n.authorizeNode(ctx, leaf, usage, false)
+			_, remoteEnd, err = n.authorizeNode(ctx, identity, usage, false)
 		} else {
-			remoteEnd, err = n.memberDeadline(ctx, p, s.peer, leaf, s.remoteGrant, usage)
+			remoteEnd, err = n.memberDeadline(ctx, p, s.peer, identity, s.remoteGrant, usage)
 		}
 		if err != nil {
 			return err
@@ -147,7 +147,7 @@ func (s *session) writeGrant(ctx context.Context, w io.Writer, local *credential
 // Both roles confirm the pinned cluster on this TLS connection before exchanging grants.
 // The exporter is a scope check. Only the verified grant establishes membership.
 func (s *session) exchangeGrants(ctx context.Context, c io.ReadWriter, local *credentials) error {
-	if len(s.state.PeerCertificates) != 1 {
+	if len(s.state.PeerCertificates) == 0 {
 		return ErrPathPolicy
 	}
 	id, err := pki.NewPeerID(s.state.PeerCertificates[0].PublicKey)
@@ -155,7 +155,7 @@ func (s *session) exchangeGrants(ctx context.Context, c io.ReadWriter, local *cr
 		return ErrPathPolicy
 	}
 	s.peer = id
-	s.localGrant, s.localNode, s.localIdentity = local.grantChain, local.Node.Leaf, local.identity
+	s.localGrant, s.localNode, s.localIdentity = local.grantChain, local.nodeChain, local.identity
 	tags, err := s.state.ExportKeyingMaterial("EXPORTER-waysplice-cluster", s.n.clusterFingerprint[:], 64)
 	if err != nil {
 		return err

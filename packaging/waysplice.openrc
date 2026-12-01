@@ -10,14 +10,13 @@ umask=0077
 extra_started_commands="reload"
 description_reload="Reload path policy, credentials and manual revocations"
 
-export STATE_DIRECTORY=/var/lib/waysplice
 
 depend() {
 	after networking
 }
 
 start_pre() {
-	checkpath --directory --mode 0700 --owner root:root /run/waysplice "$STATE_DIRECTORY"
+	checkpath --directory --mode 0700 --owner root:root /run/waysplice
 }
 
 reload() {

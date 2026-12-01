@@ -206,7 +206,7 @@ func (n *Node) verifyIntroduction(ctx context.Context, p *topologyView, record s
 	if err != nil {
 		return pki.Identity{}, learnedIntroduction{}, err
 	}
-	identity, nodePath, grantPaths, err := pki.VerifyObjectSigner(chain, n.o.Auth.RootCA, p.cluster, time.Now())
+	identity, nodePaths, grantPaths, err := pki.VerifyObjectSigner(chain, n.o.Auth.RootCA, p.cluster, time.Now())
 	if err != nil {
 		return pki.Identity{}, learnedIntroduction{}, err
 	}
@@ -214,7 +214,7 @@ func (n *Node) verifyIntroduction(ctx context.Context, p *topologyView, record s
 		return identity, learnedIntroduction{}, ErrPathPolicy
 	}
 	check := ChainCheck{Member: identity.ID, Local: identity.ID == n.id, Purpose: NodeIdentity, Usage: x509.ExtKeyUsageClientAuth}
-	nodeEnd, err := n.chainDeadline(ctx, check, [][]*x509.Certificate{nodePath})
+	nodeEnd, err := n.chainDeadline(ctx, check, nodePaths)
 	if err != nil {
 		return identity, learnedIntroduction{}, err
 	}
@@ -262,7 +262,7 @@ func (n *Node) verifyIntroduction(ctx context.Context, p *topologyView, record s
 		record:          record,
 		authorizedUntil: earlierDeadline(intro.Expires, earlierDeadline(nodeEnd, grantEnd)),
 		grantHash:       sha256.Sum256(chain[0].Raw),
-		nodeHash:        sha256.Sum256(nodePath[0].Raw),
+		nodeHash:        sha256.Sum256(nodePaths[0][0].Raw),
 		firstSeen:       now,
 		lastSeen:        now,
 	}, nil

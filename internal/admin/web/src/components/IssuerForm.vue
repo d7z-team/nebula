@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { NButton, NCheckbox, NForm, NFormItem, NInput, NRadioButton, NRadioGroup, NSelect, NTag } from 'naive-ui'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import ExpiryField from './ExpiryField.vue'
 import CredentialFile from './CredentialFile.vue'
 import { fingerprintIssue, nameIssue } from '../forms'
@@ -10,14 +10,30 @@ import { networkErrors } from '../network-fields'
 import type { Issuer, IssuerInput } from '../api'
 const props = defineProps<{ issuers: Issuer[]; busy: boolean; initialParent?: string }>()
 const emit = defineEmits<{ submit: [data: IssuerInput]; cancel: [] }>()
-const role = ref<'root' | 'cluster' | 'site'>(props.initialParent ? 'site' : props.issuers.length ? 'cluster' : 'root')
+const initialParent = props.issuers.find((ca) => ca.ID === props.initialParent)
+const role = ref<'root' | 'cluster' | 'site' | 'identity-ca'>(props.issuers.length ? 'cluster' : 'root')
+if (initialParent) role.value = initialParent.Role === 'identity-ca' ? 'identity-ca' : 'site'
+const idLabel = computed(
+  () => ({ root: '根 CA 标识', cluster: '集群标识', site: '站点标识', 'identity-ca': '身份 CA 标识' })[role.value]
+)
+const selectParent = computed(() => role.value === 'site' || role.value === 'identity-ca')
 const parentOptions = computed(() =>
-  props.issuers.filter((i) => i.Role !== 'root' && !i.Archived && !i.Issue).map((i) => ({ value: i.ID, label: i.Name }))
+  props.issuers
+    .filter(
+      (i) =>
+        (role.value === 'identity-ca'
+          ? ['root', 'identity-ca'].includes(i.Role)
+          : ['site', 'cluster'].includes(i.Role)) &&
+        !i.Archived &&
+        !i.Issue
+    )
+    .map((i) => ({ value: i.ID, label: i.Name }))
 )
 const importing = ref(false),
   expiry = ref<string | null>()
-const form = reactive({
+const form = ref({
   ID: '',
+  DistributionPoint: '',
   Parent: props.initialParent || '',
   IPv4: '',
   IPv6: '',
@@ -32,7 +48,9 @@ const form = reactive({
   CRL: '',
   FirstCRL: false
 })
-const parent = computed(() => props.issuers.find((c) => c.ID === (role.value === 'cluster' ? 'root' : form.Parent)))
+const parent = computed(() =>
+  props.issuers.find((c) => c.ID === (role.value === 'cluster' ? 'root' : form.value.Parent))
+)
 watch(
   parent,
   (p) => {
@@ -43,75 +61,92 @@ watch(
 watch(
   [role, () => parent.value?.ID],
   () => {
-    form.routes = role.value === 'cluster' ? ['0.0.0.0/0', '::/0'] : [...(parent.value?.Routes || [])]
+    form.value.routes = role.value === 'cluster' ? ['0.0.0.0/0', '::/0'] : [...(parent.value?.Routes || [])]
   },
   { immediate: true }
 )
 watch(role, () => {
-  form.Parent = role.value === 'site' ? props.initialParent || parentOptions.value[0]?.value || '' : ''
-  form.ID = ''
-  form.Certificate = ''
-  form.Key = ''
-  form.CRL = ''
+  form.value.Parent = selectParent.value
+    ? parentOptions.value.find((p) => p.value === props.initialParent)?.value || parentOptions.value[0]?.value || ''
+    : ''
+  form.value.ID = ''
+  form.value.Certificate = ''
+  form.value.Key = ''
+  form.value.CRL = ''
 })
-const hasKey = computed(() => !importing.value || !!form.Key)
-const encryptedImport = computed(() => importing.value && form.Key.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----'))
-watch([importing, role, () => form.Key], () => {
-  form.password = form.confirm = ''
+const hasKey = computed(() => !importing.value || !!form.value.Key)
+const encryptedImport = computed(
+  () => importing.value && form.value.Key.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----')
+)
+watch([importing, role, () => form.value.Key], () => {
+  form.value.password = form.value.confirm = ''
 })
 const errors = computed(() => {
   const site = role.value === 'site',
     cluster = role.value === 'cluster'
-  const scope = !importing.value && role.value !== 'root'
+  const scope = !importing.value && (site || cluster)
   return {
     password:
-      hasKey.value && !encryptedImport.value && form.password && form.confirm && form.password !== form.confirm
+      hasKey.value &&
+      !encryptedImport.value &&
+      form.value.password &&
+      form.value.confirm &&
+      form.value.password !== form.value.confirm
         ? '两次输入的口令不同。'
         : '',
-    fingerprint: importing.value && role.value === 'root' && !form.Key ? fingerprintIssue(form.Fingerprint) : '',
+    fingerprint:
+      importing.value && role.value === 'root' && !form.value.Key ? fingerprintIssue(form.value.Fingerprint) : '',
     id:
-      role.value !== 'root' && form.ID
-        ? nameIssue(form.ID) ||
-          (['.', '..'].includes(form.ID) || props.issuers.some((i) => i.ID === form.ID) ? '此标识已使用或不可用。' : '')
+      role.value !== 'root' && form.value.ID
+        ? nameIssue(form.value.ID) ||
+          (['.', '..'].includes(form.value.ID) || props.issuers.some((i) => i.ID === form.value.ID)
+            ? '此标识已使用或不可用。'
+            : '')
         : '',
-    IPv4: scope && cluster && form.IPv4 ? networkErrors([form.IPv4], 'prefix', { family: 'ipv4' })[0] : '',
-    IPv6: scope && cluster && form.IPv6 ? networkErrors([form.IPv6], 'prefix', { family: 'ipv6' })[0] : '',
-    prefixes: scope && site ? networkErrors(form.prefixes, 'prefix', { within: parent.value?.Prefixes || [] }) : [],
+    IPv4: scope && cluster && form.value.IPv4 ? networkErrors([form.value.IPv4], 'prefix', { family: 'ipv4' })[0] : '',
+    IPv6: scope && cluster && form.value.IPv6 ? networkErrors([form.value.IPv6], 'prefix', { family: 'ipv6' })[0] : '',
+    prefixes:
+      scope && site ? networkErrors(form.value.prefixes, 'prefix', { within: parent.value?.Prefixes || [] }) : [],
     families:
-      scope && site && ![true, false].every((v6) => form.prefixes.some((p) => p.includes(':') === v6 && p.trim()))
+      scope && site && ![true, false].every((v6) => form.value.prefixes.some((p) => p.includes(':') === v6 && p.trim()))
         ? '请同时填写站点的 IPv4 和 IPv6 网段。'
         : '',
     routes: scope
-      ? networkErrors(form.routes, 'prefix', { within: site ? parent.value?.Routes || [] : undefined })
+      ? networkErrors(form.value.routes, 'prefix', { within: site ? parent.value?.Routes || [] : undefined })
       : [],
-    pools: scope ? networkErrors(form.pools, 'prefix', { within: site ? parent.value?.Pools || [] : undefined }) : []
+    pools: scope
+      ? networkErrors(form.value.pools, 'prefix', { within: site ? parent.value?.Pools || [] : undefined })
+      : []
   }
 })
 const invalid = computed(() => Object.values(errors.value).flat().some(Boolean))
 function submit() {
   if (invalid.value) return
-  const id = role.value === 'root' ? 'root' : form.ID.trim()
-  const parent = role.value === 'site' ? form.Parent : role.value === 'cluster' ? 'root' : ''
+  const id = role.value === 'root' ? 'root' : form.value.ID.trim()
   const data: IssuerInput = {
     ID: id,
-    Parent: parent,
-    Password: hasKey.value && form.password ? form.password : undefined,
+    IdentityCA: role.value === 'identity-ca',
+    DistributionPoint: form.value.DistributionPoint.trim() || undefined,
+    Parent: parent.value?.ID || '',
+    Password: hasKey.value && form.value.password ? form.value.password : undefined,
     not_after: importing.value ? undefined : (expiry.value ?? undefined)
   }
   if (importing.value)
     Object.assign(data, {
-      Certificate: form.Certificate,
-      Key: form.Key,
-      CRL: form.CRL,
-      FirstCRL: form.FirstCRL,
-      Fingerprint: form.Fingerprint.trim()
+      Certificate: form.value.Certificate,
+      Key: form.value.Key,
+      CRL: form.value.CRL,
+      FirstCRL: form.value.FirstCRL,
+      Fingerprint: form.value.Fingerprint.trim()
     })
-  else if (role.value !== 'root')
+  else if (['site', 'cluster'].includes(role.value))
     Object.assign(data, {
       Network: role.value === 'cluster' ? id : undefined,
-      Prefixes: (role.value === 'cluster' ? [form.IPv4, form.IPv6] : form.prefixes).map((p) => p.trim()),
-      Routes: form.routes.map((r) => r.trim()),
-      Pools: form.pools.map((p) => p.trim())
+      Prefixes: (role.value === 'cluster' ? [form.value.IPv4, form.value.IPv6] : form.value.prefixes).map((p) =>
+        p.trim()
+      ),
+      Routes: form.value.routes.map((r) => r.trim()),
+      Pools: form.value.pools.map((p) => p.trim())
     })
   emit('submit', data)
 }
@@ -131,26 +166,39 @@ function submit() {
         <NTag v-if="role === 'root'" size="small">根 CA</NTag>
         <NRadioGroup v-else v-model:value="role" aria-label="签发者类型">
           <NRadioButton value="cluster">集群 CA</NRadioButton>
-          <NRadioButton value="site" :disabled="!parentOptions.length">站点 CA</NRadioButton>
+          <NRadioButton value="identity-ca">身份 CA</NRadioButton>
+          <NRadioButton value="site" :disabled="!issuers.some((i) => i.Role === 'cluster' || i.Role === 'site')">
+            站点 CA
+          </NRadioButton>
         </NRadioGroup>
       </div>
       <div v-if="role !== 'root'" class="grid">
         <NFormItem
-          :label="role === 'cluster' ? '集群标识' : '站点标识'"
+          :label="idLabel"
           :feedback="errors.id"
           :show-feedback="!!errors.id"
           :validation-status="errors.id ? 'error' : undefined"
         >
           <NInput
             v-model:value="form.ID"
-            :input-props="{ required: true, 'aria-label': role === 'cluster' ? '集群标识' : '站点标识' }"
+            :input-props="{
+              required: true,
+              'aria-label': idLabel
+            }"
             placeholder="beijing"
           />
         </NFormItem>
-        <NFormItem v-if="role === 'site'" label="上级签发者" :show-feedback="false">
+        <NFormItem v-if="selectParent" label="上级签发者" :show-feedback="false">
           <NSelect aria-label="上级签发者" v-model:value="form.Parent" :options="parentOptions" />
         </NFormItem>
       </div>
+      <NFormItem label="本 CA 的 CRL 发布地址（可选）" :show-feedback="false">
+        <NInput
+          v-model:value="form.DistributionPoint"
+          :input-props="{ 'aria-label': '本 CA 的 CRL 发布地址', spellcheck: false }"
+          placeholder="https://pki.example.org/issuer.crl"
+        />
+      </NFormItem>
       <template v-if="importing">
         <CredentialFile label="CA 证书（PEM）" v-model="form.Certificate" />
         <CredentialFile label="CA 私钥（可选，PKCS#8 PEM）" v-model="form.Key" />
@@ -169,7 +217,7 @@ function submit() {
         </NFormItem>
         <NCheckbox v-if="form.Key" v-model:checked="form.FirstCRL">该 CA 从未签发过吊销清单</NCheckbox>
       </template>
-      <template v-else-if="role !== 'root'">
+      <template v-else-if="role === 'cluster' || role === 'site'">
         <template v-if="role === 'cluster'">
           <div class="grid">
             <NFormItem
@@ -234,10 +282,7 @@ function submit() {
       <ExpiryField
         v-if="!importing"
         :fallback="role === 'root' ? '十年' : '上级到期日'"
-        :limit="
-          (role !== 'root' && issuers.find((i) => i.ID === (role === 'cluster' ? 'root' : form.Parent))?.Expires) ||
-          undefined
-        "
+        :limit="parent?.Expires"
         @change="(v) => (expiry = v)"
       />
     </div>

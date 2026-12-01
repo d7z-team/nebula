@@ -23,6 +23,7 @@ cleanup() {
   rm -rf "$lab"
 }
 trap 'cleanup $?' EXIT
+trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 ip link add br0 type bridge
 ip link set br0 up
 for ns in a b site exit lan wan; do
@@ -34,9 +35,7 @@ pki keygen -out root.key
 pki root -name "Test Root" -key root.key -path-len 2 -out root.pem
 pki keygen -out ca.key
 pki request -key ca.key -out ca.csr
-pki issue -role ca -name "Test Cluster" -cluster -network lab -path-len 1 -permit-ips '10.13.0.0/24,fd13::/64' -anycast-pools '10.13.0.192/27' -ca root.pem -ca-key root.key -in ca.csr -approved-key "$(pki inspect -in ca.key -fingerprint)" -out cluster.pem
-fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 | sed 's/^.*= //'; }
-cluster_pin=$(fingerprint cluster.pem)
+pki issue -role ca -crl-url https://192.0.2.2:8081/root.crl -name "Test Cluster" -cluster -network lab -path-len 1 -permit-ips '10.13.0.0/24,fd13::/64' -anycast-pools '10.13.0.192/27' -ca root.pem -ca-key root.key -in ca.csr -approved-key "$(pki inspect -in ca.key -fingerprint)" -out cluster.pem
 i=0
 for ns in a b site exit; do
   i=$((i+1))
@@ -52,14 +51,13 @@ for ns in a b site exit; do
   pki request -key "$key" -out "$ns.csr"
   id=$(pki inspect -in "$key" -fingerprint)
   echo "$id" > "$ns.id"
-  pki issue -role node -ca root.pem -ca-key root.key -in "$ns.csr" -approved-key "$id" -out "$ns/pki/node.pem"
+  pki issue -role node -crl-url https://192.0.2.2:8081/root.crl -ca root.pem -ca-key root.key -in "$ns.csr" -approved-key "$id" -out "$ns/pki/node.pem"
   routes=()
   if [[ $ns == site ]]; then routes=(-routes '172.30.0.0/24,2001:db8:42::/64' -anycast-ips '10.13.0.200'); fi
   if [[ $ns == exit ]]; then routes=(-routes '0.0.0.0/0,::/0'); fi
-  pki issue -role grant -ipv4 "10.13.0.$i" -ipv6 "fd13::$i" "${routes[@]}" -ca cluster.pem -ca-key ca.key -in "$ns.csr" -approved-key "$id" -out "$ns.leaf"
+  pki issue -role grant -crl-url https://192.0.2.2:8081/cluster.crl -ipv4 "10.13.0.$i" -ipv6 "fd13::$i" "${routes[@]}" -ca cluster.pem -ca-key ca.key -in "$ns.csr" -approved-key "$id" -out "$ns.leaf"
   cat "$ns.leaf" cluster.pem > "$ns/pki/grant.pem"
   cat > "$ns/node.yml" <<YAML
-revocation: {mode: offline}
 interface: {mode: tun}
 transport:
   listen: {udp: ["192.0.2.$i:4242"], tcp: ["192.0.2.$i:4242"]}
@@ -72,7 +70,6 @@ YAML
 done
 cat > a/node.yml <<YAML
 management: true
-revocation: {mode: offline}
 interface: {mode: tun, route_table: 200}
 transport:
   listen: {udp: ["192.0.2.1:4242"]}
@@ -128,6 +125,46 @@ wait_log() {
   done
   return 1
 }
+# Pull signed lists over the marked host connection while the default route uses TUN.
+mkdir public
+: > index
+for issuer in root cluster; do
+  echo 01 > "$issuer.number"
+  key=$issuer.key
+  if [[ $issuer == cluster ]]; then key=ca.key; fi
+  cat > "$issuer.cnf" <<CONF
+[ca]
+default_ca = signer
+[signer]
+database = index
+crlnumber = $issuer.number
+certificate = $issuer.pem
+private_key = $key
+default_md = default
+default_crl_days = 1
+CONF
+done
+publish() {
+  openssl ca -batch -config "$1.cnf" -gencrl -out list.pem
+  openssl crl -in list.pem -outform DER -out list.der
+  mv list.der "public/$1.crl"
+}
+publish root
+publish cluster
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=service -addext 'subjectAltName=IP:192.0.2.2' -keyout https.key -out https.pem
+export SSL_CERT_FILE="$lab/https.pem"
+ip netns exec b python3 -u -c 'import functools,http.server,ssl
+class Handler(http.server.SimpleHTTPRequestHandler):
+ def end_headers(self):
+  self.send_header("Cache-Control","max-age=60")
+  super().end_headers()
+server=http.server.ThreadingHTTPServer(("192.0.2.2",8081),functools.partial(Handler,directory="public"))
+ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain("https.pem","https.key")
+server.socket=ctx.wrap_socket(server.socket,server_side=True)
+print("ready")
+server.serve_forever()' > crl-http.log 2>&1 &
+wait_log crl-http '^ready'
 # Bring the contact online after the client has observed a failed attempt.
 start a
 apid=$nodepid
@@ -170,7 +207,7 @@ echo invalid > a/pki/grant.pem
 kill -HUP "$apid"
 wait_log a '^reload .*failed=\["credentials: .*ready=true'
 ping_from a fd13::2
-pki issue -role grant -ipv4 10.13.0.1 -ipv6 fd13::1 -ca cluster.pem -ca-key ca.key -in a.csr -approved-key "$(cat a.id)" -out renewed.leaf
+pki issue -role grant -crl-url https://192.0.2.2:8081/cluster.crl -ipv4 10.13.0.1 -ipv6 fd13::1 -ca cluster.pem -ca-key ca.key -in a.csr -approved-key "$(cat a.id)" -out renewed.leaf
 cat renewed.leaf cluster.pem > a/pki/grant.pem
 kill -HUP "$apid"
 wait_log a '^reload applied=\["credentials"\].*failed=\[\].*ready=true'
@@ -181,53 +218,14 @@ wait "$serverpid"
 kill -TERM "$apid"
 wait "$apid"
 if ip -n a link show waysplice0 2>/dev/null; then exit 1; fi
-# Pull signed lists over the marked host connection while the default route uses TUN.
-mkdir -p v1/crls
-: > index
-for issuer in root cluster; do
-  echo 01 > "$issuer.number"
-  key=$issuer.key
-  if [[ $issuer == cluster ]]; then key=ca.key; fi
-  cat > "$issuer.cnf" <<CONF
-[ca]
-default_ca = signer
-[signer]
-database = index
-crlnumber = $issuer.number
-certificate = $issuer.pem
-private_key = $key
-default_md = default
-default_crl_days = 1
-CONF
-done
-publish() {
-  openssl ca -batch -config "$1.cnf" -gencrl -out list.pem
-  openssl crl -in list.pem -outform DER -out list.der
-  mv list.der "v1/crls/$(fingerprint "$1.pem")"
-}
-publish root
-publish cluster
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=service -addext 'subjectAltName=IP:192.0.2.2' -keyout https.key -out https.pem
-export SSL_CERT_FILE="$lab/https.pem"
-ip netns exec b python3 -u -c 'import http.server,ssl
-server=http.server.ThreadingHTTPServer(("192.0.2.2",8081),http.server.SimpleHTTPRequestHandler)
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain("https.pem","https.key")
-server.socket=ctx.wrap_socket(server.socket,server_side=True)
-print("ready")
-server.serve_forever()' > crl-http.log 2>&1 &
-wait_log crl-http '^ready'
-sed -i '/^revocation: {mode: offline}$/d' a/node.yml
-cat >> a/node.yml <<YAML
-pki:
-  service: https://192.0.2.2:8081
-revocation:
-  interval: 1s
-YAML
 start a
 wait_log a '^connected .* at tcp://192[.]0[.]2[.]3:4242$'
 ping_from a 198.51.100.2
+sleep 1
 publish cluster
-wait_log a "$cluster_pin accepted number 2"
+kill -HUP "$nodepid"
+wait_log a "^reload "
+ip netns exec a "$binary" status > status.log
+grep -Eq "^CRL https://192[.]0[.]2[.]2:8081/cluster[.]crl .*state=valid .*number=2 " status.log
 grep -q '192[.]0[.]2[.]1 ' crl-http.log
 echo "Linux TUN: host HTTPS CRL polling, cold IPv6 TCP, dual-stack site/default routes, marked TCP/UDP, reload and cleanup passed"

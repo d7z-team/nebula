@@ -74,7 +74,8 @@ func NodeOptionsWithIssuers(root, issuer pki.Issuer, hosts ...Host) ([]waysplice
 		}
 		o := &options[i]
 		o.Auth = waysplice.AuthOptions{
-			RootCA: root.Chain[0], ClusterCA: issuer.Chain[0],
+			AllowUnknownRevocation: true,
+			RootCA:                 root.Chain[0], ClusterCA: issuer.Chain[0],
 			Certificates: waysplice.LocalCertificates{Node: tls.Certificate{Certificate: [][]byte{node.Raw}, PrivateKey: key}, Grant: [][]byte{cert.Raw, issuer.Chain[0].Raw}},
 		}
 		o.Topology = waysplice.Topology{Members: make([]waysplice.Member, len(hosts))}

@@ -17,8 +17,8 @@ func HTTPS(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	server := httptest.NewTLSServer(handler)
 	t.Cleanup(server.Close)
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",x509usefallbackroots=1")
 	trustHTTPTest.Do(func() {
-		t.Setenv("GODEBUG", os.Getenv("GODEBUG")+",x509usefallbackroots=1")
 		roots := x509.NewCertPool()
 		roots.AddCert(server.Certificate())
 		x509.SetFallbackRoots(roots)

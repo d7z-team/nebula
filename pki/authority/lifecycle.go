@@ -79,7 +79,7 @@ func leafVersions(m memberRecord, kind string) ([]leafVersion, error) {
 	}
 	history, issuer, der := m.Grants, m.Issuer, m.Grant
 	if kind == "identity" {
-		history, issuer, der = m.Identities, "root", m.Node
+		history, issuer, der = m.Identities, m.IdentityIssuer, m.Node
 	}
 	if len(der) == 0 {
 		return slices.Clone(history), nil
@@ -153,6 +153,24 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 		}); err != nil {
 			return w, err
 		}
+		retiredPeers := make(map[string]bool)
+		if err := tx.Bucket([]byte(identities)).ForEach(func(k, data []byte) error {
+			var m memberRecord
+			if err := json.Unmarshal(data, &m.nodeIdentity); err != nil {
+				return err
+			}
+			if m.IdentityArchived || !branch[m.IdentityIssuer] {
+				return nil
+			}
+			versions, err := leafVersions(m, "identity")
+			if err != nil {
+				return err
+			}
+			retiredPeers[string(k)] = true
+			return add(target{Kind: "identity", ID: string(k)}, versions, false)
+		}); err != nil {
+			return w, err
+		}
 		waiting, e := pendingDecisions(tx)
 		if e != nil {
 			return w, e
@@ -167,15 +185,15 @@ func planChange(tx *bolt.Tx, d decision) (withdrawal, error) {
 			if e := json.Unmarshal(v, &m.membership); e != nil {
 				return e
 			}
-			if m.GrantArchived || len(m.Grant) == 0 || !branch[m.Issuer] {
+			peer, cluster, _ := strings.Cut(string(k), "/")
+			if m.GrantArchived || len(m.Grant) == 0 || !branch[m.Issuer] && !retiredPeers[peer] {
 				return nil
 			}
 			h, e := leafVersions(m, "grant")
 			if e != nil {
 				return e
 			}
-			peer, cluster, _ := strings.Cut(string(k), "/")
-			return add(target{Kind: "grant", ID: peer, Cluster: cluster}, h, false)
+			return add(target{Kind: "grant", ID: peer, Cluster: cluster}, h, retiredPeers[peer])
 		})
 		if err != nil {
 			return w, err

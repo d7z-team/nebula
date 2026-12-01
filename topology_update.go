@@ -26,7 +26,10 @@ func (n *Node) ApplyTopology(ctx context.Context, t Topology) error {
 // After commit it waits for grant frames admitted under the previous policy to
 // finish writing or reach their handshake deadline, even if ctx is canceled.
 // ControlStatus, Paths and InspectIP report the outcome.
-func (n *Node) Revalidate(ctx context.Context) error { return n.updatePolicy(ctx, nil) }
+func (n *Node) Revalidate(ctx context.Context) error {
+	n.crls.Recheck()
+	return n.updatePolicy(ctx, nil)
+}
 
 func (n *Node) beginPolicyUpdate(parent context.Context) (context.Context, func(), error) {
 	select {

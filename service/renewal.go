@@ -109,7 +109,8 @@ func (j *renewalJob) install(ctx context.Context, node *waysplice.Node, active *
 		next.Grant = slices.Clone(active.Grant)
 		next.Grant[0] = leaf.Raw
 	} else {
-		next.Node.Certificate = [][]byte{leaf.Raw}
+		next.Node.Certificate = slices.Clone(active.Node.Certificate)
+		next.Node.Certificate[0] = leaf.Raw
 		next.Node.Leaf = leaf
 	}
 	disk, err := readChain(j.path)

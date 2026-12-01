@@ -6,13 +6,13 @@ import { act, busy, inventory, sync } from '../workspace'
 const props = defineProps<{ external?: Issuer }>()
 const emit = defineEmits<{ close: [saved?: boolean] }>()
 const original = props.external?.ExternalService ?? inventory.value.ServiceURL
-const wasOffline = !props.external && inventory.value.Offline
-const offline = ref(wasOffline)
+const wasOptional = !props.external && inventory.value.AllowUnknownRevocation
+const optional = ref(wasOptional)
 const url = ref(original),
   listener = ref<string>(),
   problem = ref(''),
   copied = ref(false)
-const clean = computed(() => (offline.value ? '' : url.value.trim()))
+const clean = computed(() => url.value.trim())
 const parent = computed(() => inventory.value.Issuers.find((i) => i.ID === props.external?.Parent))
 const inherited = computed(() => (parent.value?.KeyState === 'external' ? parent.value.ServiceURL : ''))
 const effective = computed(() => clean.value || inherited.value)
@@ -40,7 +40,7 @@ async function save() {
     try {
       await request(
         props.external ? 'issuers/' + props.external.ID + '/service' : 'workspace/service',
-        props.external ? { URL: clean.value } : { URL: clean.value, Offline: offline.value },
+        props.external ? { URL: clean.value } : { URL: clean.value, AllowUnknownRevocation: optional.value },
         'PUT'
       )
       await sync()
@@ -49,7 +49,7 @@ async function save() {
       problem.value = operationError(e)
     }
   })
-  if (saved) emit('close', clean.value !== original || offline.value !== wasOffline)
+  if (saved) emit('close', clean.value !== original || optional.value !== wasOptional)
 }
 async function copy() {
   try {
@@ -82,9 +82,8 @@ async function copy() {
     <NForm class="editor-form" @submit.prevent="save">
       <div class="editor-fields form">
         <NAlert v-if="problem" type="error">{{ problem }}</NAlert>
-        <NCheckbox v-if="!external" v-model:checked="offline">导出离线部署（仅使用本地拒绝规则）</NCheckbox>
+        <NCheckbox v-if="!external" v-model:checked="optional">允许吊销状态未知</NCheckbox>
         <NFormItem
-          v-if="!offline"
           label="节点访问地址"
           :show-feedback="invalid"
           :validation-status="invalid ? 'error' : undefined"
@@ -114,9 +113,7 @@ async function copy() {
       </div>
       <div class="form-footer">
         <NButton @click="emit('close')" :disabled="busy">取消</NButton>
-        <NButton type="primary" attr-type="submit" :disabled="invalid || busy">
-          {{ offline ? '保存离线设置' : '保存地址' }}
-        </NButton>
+        <NButton type="primary" attr-type="submit" :disabled="invalid || busy">保存地址</NButton>
       </div>
     </NForm>
   </NModal>

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"gopkg.d7z.net/waysplice/internal/netlisten"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
 	"gopkg.d7z.net/waysplice/meshwire"
 	"gopkg.d7z.net/waysplice/pki"
 
@@ -89,6 +90,8 @@ type ProbeOptions struct {
 
 // AuthOptions sets the node's trust anchors, local credentials and chain policy.
 type AuthOptions struct {
+	// AllowUnknownRevocation permits a verified certificate when its CRL is unavailable.
+	AllowUnknownRevocation bool
 	// TrustedEntrypoints identifies approved first contacts in this cluster by public key.
 	TrustedEntrypoints []PeerID
 	// TrustedEndpoints permits disclosure of the local grant on explicit outbound
@@ -165,6 +168,7 @@ type TransportOptions struct {
 
 // Node manages the transports and peer sessions for one mesh identity.
 type Node struct {
+	crls                   *pkihttp.Verifier
 	clusterFingerprint     [sha256.Size]byte
 	roots                  *x509.CertPool
 	o                      Options
@@ -405,6 +409,14 @@ func New(parent context.Context, o Options) (*Node, error) {
 		cancel()
 		return nil, ErrPathPolicy
 	}
+	for _, chain := range [][]*x509.Certificate{c.nodeChain, c.grantChain} {
+		for _, cert := range chain {
+			if len(pkihttp.DistributionPoints(cert)) > 0 {
+				c.until = time.Time{}
+			}
+		}
+	}
+	n.crls = pkihttp.NewVerifier(pkihttp.NewClient(o.Transport.DialTCP))
 	n.cred.Store(c)
 	n.policy.Store(view)
 	n.shaper.setRate(n.ctx, view.members[n.id].BytesPerSecond)
@@ -518,6 +530,7 @@ func (n *Node) Start() error {
 		})
 	}
 	n.wg.Go(n.maintain)
+	n.wg.Go(n.monitorRevocation)
 	n.mu.Unlock()
 	go func() { <-n.ctx.Done(); n.Close() }()
 	return nil
@@ -582,6 +595,7 @@ func (n *Node) Close() error {
 		p.Close()
 	}
 	n.wg.Wait()
+	n.crls.Client.CloseIdleConnections()
 	close(n.done)
 	return nil
 }

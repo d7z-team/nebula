@@ -94,6 +94,7 @@ const labels: Record<string, string> = {
   root: '根 CA',
   cluster: '集群 CA',
   site: '站点 CA',
+  'identity-ca': '身份 CA',
   identity: '节点身份',
   grant: '集群授权',
   active: '有效',
@@ -189,7 +190,7 @@ const rows = computed(() => {
   for (const m of inventory.value.Members) {
     list.push({
       key: 'identity/' + m.Peer,
-      parent: 'ca/root',
+      parent: 'ca/' + m.IdentityIssuer,
       certificate: m.Identity,
       detail: m.Peer.slice(0, 10),
       search: [m.Peer, ...(m.Identity.HistoryKeys || [])].join(' '),
@@ -593,7 +594,10 @@ function canSign(issuer: string) {
           v-model:value="roleFilter"
           :options="[
             { value: '', label: '全部类型' },
-            ...['root', 'cluster', 'site', 'identity', 'grant'].map((value) => ({ value, label: labels[value] }))
+            ...['root', 'identity-ca', 'cluster', 'site', 'identity', 'grant'].map((value) => ({
+              value,
+              label: labels[value]
+            }))
           ]"
         />
         <NSelect
@@ -746,7 +750,14 @@ function canSign(issuer: string) {
                     act(async () =>
                       saveFile(
                         await (
-                          await request('history/identity/' + id + '/' + member!.Identity.Serial + '?issuer=root')
+                          await request(
+                            'history/identity/' +
+                              id +
+                              '/' +
+                              member!.Identity.Serial +
+                              '?issuer=' +
+                              member!.IdentityIssuer
+                          )
                         ).blob(),
                         'node.pem'
                       )
@@ -783,7 +794,9 @@ function canSign(issuer: string) {
                 <dt>证书主题</dt>
                 <dd>{{ current.Subject }}</dd>
                 <dt>直属签发者</dt>
-                <dd>{{ ca ? ca.Parent || '自签根' : kind === 'identity' ? 'root' : member?.Issuer }}</dd>
+                <dd>
+                  {{ ca ? ca.Parent || '自签根' : kind === 'identity' ? member?.IdentityIssuer : member?.Issuer }}
+                </dd>
                 <dt>有效至</dt>
                 <dd>{{ date(current.Expires) }}</dd>
                 <dt>序列号</dt>
@@ -823,7 +836,9 @@ function canSign(issuer: string) {
                   </small>
                   <NButton text type="primary" @click="openService(ca)">设置地址</NButton>
                 </dd>
-                <template v-if="ca.Parent">
+                <dt>本 CA 的 CRL 发布地址</dt>
+                <dd>{{ ca.DistributionPoint || '未配置' }}</dd>
+                <template v-if="ca.Cluster">
                   <dt>成员网段</dt>
                   <dd><ValueList :values="ca.Prefixes" /></dd>
                   <dt>可授权的下游网段</dt>
@@ -980,7 +995,8 @@ function canSign(issuer: string) {
             <tr v-for="v in [...history].reverse()" :key="v.Issuer + '/' + v.Serial">
               <td>
                 {{
-                  v.Serial === current.Serial && v.Issuer === (kind === 'identity' ? 'root' : member.Issuer)
+                  v.Serial === current.Serial &&
+                  v.Issuer === (kind === 'identity' ? member.IdentityIssuer : member.Issuer)
                     ? '当前版本'
                     : '历史版本'
                 }}
@@ -1077,7 +1093,7 @@ function canSign(issuer: string) {
       v-if="action === 'ca'"
       :issuers="inventory.Issuers"
       :busy="busy"
-      :initial-parent="ca?.Cluster && !ca.Issue ? ca.ID : undefined"
+      :initial-parent="ca && (ca.Cluster || ca.Role === 'identity-ca') && !ca.Issue ? ca.ID : undefined"
       @submit="saveCA"
       @cancel="returnTo()"
     />
@@ -1115,7 +1131,7 @@ function canSign(issuer: string) {
       :members="inventory.Members"
       :member="creating ? undefined : member"
       :initial-cluster="cluster?.ID"
-      :initial-issuer="ca && !ca.Issue && ca.Cluster ? ca.ID : undefined"
+      :initial-issuer="ca && !ca.Issue && !ca.Archived ? ca : undefined"
       :issuers="inventory.Issuers"
       :busy="busy"
       @address="openService"

@@ -50,24 +50,11 @@ type PathPolicy struct {
 	Effective  string `json:"effective,omitempty"`
 }
 
-// CRLStatus describes a subscription and its last accepted signed list.
-type CRLStatus struct {
-	Entries    int       `json:"entries"`
-	Issuer     string    `json:"issuer"`
-	URL        string    `json:"url"`
-	State      string    `json:"state"`
-	LastError  string    `json:"last_error,omitempty"`
-	Number     string    `json:"number,omitempty"`
-	Accepted   time.Time `json:"accepted,omitzero"`
-	NextUpdate time.Time `json:"next_update,omitzero"`
-	Pending    bool      `json:"pending"`
-}
-
 // Revocations summarizes the policies loaded by the running process.
 type Revocations struct {
-	DeniedPeers        int         `json:"denied_peers"`
-	DeniedCertificates int         `json:"denied_certificates"`
-	CRLs               []CRLStatus `json:"crls,omitempty"`
+	DeniedPeers        int                   `json:"denied_peers"`
+	DeniedCertificates int                   `json:"denied_certificates"`
+	CRLs               []waysplice.CRLStatus `json:"crls,omitempty"`
 }
 
 // RenewalStatus describes one configured leaf renewal.
@@ -87,7 +74,6 @@ type Report struct {
 	Unchanged []string        `json:"unchanged,omitempty"`
 	Failed    []string        `json:"failed,omitempty"`
 	Restart   []string        `json:"restart_required,omitempty"`
-	Started   int             `json:"crl_started,omitempty"`
-	Inflight  int             `json:"crl_inflight,omitempty"`
+
 	Revocations
 }

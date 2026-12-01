@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
@@ -65,11 +66,26 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	node, err := authority.IssueNode(csr, enrollment.PublicKeyHash, enrollment.NotBefore, enrollment.NotAfter)
+	identityKey, err := pki.GenerateKey("ed25519")
 	if err != nil {
 		return err
 	}
-	id, err := pki.VerifyNode(node, authority.Chain[0], x509.ExtKeyUsageServerAuth, time.Now())
+	identityCSR, err := pki.CreateCSR(identityKey, pkix.Name{CommonName: "Demo identity CA"})
+	if err != nil {
+		return err
+	}
+	root := authority.Chain[0]
+	authority.CRLURL = "https://pki.example/root.crl"
+	intermediate, err := authority.IssueCA(identityCSR, pki.CAProfile{Subject: identityCSR.Subject, NotBefore: root.NotBefore, NotAfter: root.NotAfter}, sha256.Sum256(identityCSR.RawSubjectPublicKeyInfo))
+	if err != nil {
+		return err
+	}
+	identityCA := pki.Issuer{Chain: []*x509.Certificate{intermediate, root}, Signer: identityKey, CRLURL: "https://pki.example/identity.crl"}
+	node, err := identityCA.IssueNode(csr, enrollment.PublicKeyHash, enrollment.NotBefore, enrollment.NotAfter)
+	if err != nil {
+		return err
+	}
+	id, _, err := pki.VerifyNode([]*x509.Certificate{node, intermediate}, root, x509.ExtKeyUsageServerAuth, time.Now())
 	if err != nil {
 		return err
 	}

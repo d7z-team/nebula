@@ -44,7 +44,7 @@ func TestIssuanceAndCMS(t *testing.T) {
 	profile.Scope = nil
 	profile.Subject = req.Subject
 	profile.MaxPathLen = 0
-	clusterIssuer := Issuer{[]*x509.Certificate{root}, key}
+	clusterIssuer := Issuer{Chain: []*x509.Certificate{root}, Signer: key}
 	approved := sha256.Sum256(req.RawSubjectPublicKeyInfo)
 	legacy := profile
 	legacy.SignatureAlgorithm = x509.ECDSAWithSHA1
@@ -52,7 +52,7 @@ func TestIssuanceAndCMS(t *testing.T) {
 	require.ErrorIs(t, err, x509.InsecureAlgorithmError(x509.ECDSAWithSHA1))
 	inter, err := clusterIssuer.IssueCA(req, profile, approved)
 	require.NoError(t, err)
-	issuer := Issuer{[]*x509.Certificate{inter, root}, interKey}
+	issuer := Issuer{Chain: []*x509.Certificate{inter, root}, Signer: interKey}
 	cluster, err := ReadClusterCA(root)
 	require.NoError(t, err)
 	roots := x509.NewCertPool()

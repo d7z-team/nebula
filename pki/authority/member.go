@@ -38,6 +38,7 @@ type renewalPermission struct {
 }
 
 type nodeIdentity struct {
+	IdentityIssuer   string
 	IdentityRenewal  renewalPermission
 	Name             string
 	Node, CSR        []byte
@@ -77,19 +78,19 @@ func (m memberRecord) saveMembership(tx *bolt.Tx, peer string) error {
 }
 
 type memberInput struct {
-	IdentityRenewal, GrantRenewal  *renewalPermission `json:",omitempty"`
-	NotAfter                       *time.Time         `json:"not_after"`
-	Name, Issuer, CSR, Fingerprint string
-	IPv4, IPv6                     netip.Addr
-	Routes                         []netip.Prefix
-	VIPs                           []netip.Addr
-	Settings                       deploycfg.Deployment
-	NodePEM, GrantPEM              string
-	Generate, IdentityOnly         bool
+	IdentityRenewal, GrantRenewal                  *renewalPermission `json:",omitempty"`
+	NotAfter                                       *time.Time         `json:"not_after"`
+	Name, Issuer, IdentityIssuer, CSR, Fingerprint string
+	IPv4, IPv6                                     netip.Addr
+	Routes                                         []netip.Prefix
+	VIPs                                           []netip.Addr
+	Settings                                       deploycfg.Deployment
+	NodePEM, GrantPEM                              string
+	Generate, IdentityOnly                         bool
 }
 
 func (m *memberRecord) setRenewal(store *issuerStore, role, peer string, policy renewalPermission, requireURL bool) error {
-	dst, issuer := &m.IdentityRenewal, "root"
+	dst, issuer := &m.IdentityRenewal, m.IdentityIssuer
 	switch role {
 	case "identity":
 	case "grant":
@@ -225,31 +226,38 @@ func enrollmentCSR(in memberInput, m memberRecord) (*x509.CertificateRequest, []
 	return csr, keyPEM, nil
 }
 
-func verifyNodeIdentity(store *issuerStore, der []byte, reissueExpired bool) (pki.PeerID, error) {
+func (store *issuerStore) verifyIdentity(issuerID string, der []byte, reissueExpired bool) (pki.PeerID, []*x509.Certificate, error) {
 	var peer pki.PeerID
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return peer, err
+		return peer, nil, err
 	}
-	root, err := store.path("root", cert)
+	issuer, err := store.path(issuerID, cert)
 	if err != nil {
-		return peer, err
+		return peer, nil, err
 	}
 	at := time.Now()
 	if reissueExpired {
 		if !at.After(cert.NotAfter) {
-			return peer, errors.New("identity has not expired")
+			return peer, nil, errors.New("identity has not expired")
 		}
 		// The old identity must have been valid at expiry. The issuer and CRL were checked as of today.
 		at = cert.NotAfter
 	}
+	chain := append([]*x509.Certificate{cert}, issuer.Chain...)
+	root := len(chain) - 1
 	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth} {
-		peer, err = pki.VerifyNode(cert, root.Chain[0], usage, at)
+		peer, _, err = pki.VerifyNode(chain[:root], chain[root], usage, at)
 		if err != nil {
-			return peer, err
+			return peer, nil, err
 		}
 	}
-	return peer, nil
+	return peer, chain, nil
+}
+
+// A leaf-only import uses the registered issuers. A supplied chain ends before the root.
+func matchIntermediates(supplied, issuers []*x509.Certificate) bool {
+	return len(supplied) == 0 || slices.EqualFunc(supplied, issuers[:len(issuers)-1], (*x509.Certificate).Equal)
 }
 
 type verifiedGrant struct {
@@ -260,7 +268,7 @@ type verifiedGrant struct {
 
 // activeGrant checks both credentials and their live issuer chains.
 func (m memberRecord) activeGrant(store *issuerStore) (verifiedGrant, error) {
-	peer, err := verifyNodeIdentity(store, m.Node, false)
+	peer, _, err := store.verifyIdentity(m.IdentityIssuer, m.Node, false)
 	if err != nil {
 		return verifiedGrant{}, err
 	}
@@ -313,7 +321,7 @@ type enrollment struct {
 func (store *issuerStore) enroll(in memberInput, peer, cluster, kind string) (*enrollment, error) {
 	tx := store.tx
 	now := time.Now().UTC().Truncate(time.Second)
-	m := memberRecord{nodeIdentity: nodeIdentity{Name: in.Name}, cluster: cluster}
+	m := memberRecord{nodeIdentity: nodeIdentity{Name: in.Name, IdentityIssuer: cmp.Or(in.IdentityIssuer, "root")}, cluster: cluster}
 	var err error
 	identityOnly := kind == "identity" || kind == "reissue"
 	if identityOnly && cluster != "" {
@@ -331,12 +339,12 @@ func (store *issuerStore) enroll(in memberInput, peer, cluster, kind string) (*e
 			return nil, errors.New("node identity is inactive")
 		}
 		if identityOnly {
-			if _, err = verifyNodeIdentity(store, m.Node, kind == "reissue"); err != nil {
+			if _, _, err = store.verifyIdentity(m.IdentityIssuer, m.Node, kind == "reissue"); err != nil {
 				return nil, err
 			}
 			if kind == "reissue" {
 				if in.CSR == "" && in.NodePEM == "" {
-					return nil, errors.New("expired identity requires a submitted same-key CSR and fingerprint or a new root-signed identity")
+					return nil, errors.New("expired identity requires a submitted same-key CSR and fingerprint or a new identity from its issuer")
 				}
 				kind = "identity"
 			}
@@ -382,24 +390,29 @@ func (store *issuerStore) enroll(in memberInput, peer, cluster, kind string) (*e
 		}
 		m.CSR = csr.Raw
 	}
+	var importedIntermediates []*x509.Certificate
 	if kind != "grant" {
 		var node *x509.Certificate
 		if in.NodePEM != "" {
-			node, err = parseSingleCertificate(in.NodePEM)
+			var imported []*x509.Certificate
+			imported, err = pki.ParseCertificatesPEM([]byte(in.NodePEM))
+			if err == nil {
+				node, importedIntermediates = imported[0], imported[1:]
+			}
 		} else {
-			root, e := store.path("root", nil)
+			issuer, e := store.path(m.IdentityIssuer, nil)
 			if e != nil {
 				return nil, e
 			}
-			root.Signer, e = store.signer("root")
+			issuer.Signer, e = store.signer(m.IdentityIssuer)
 			if e != nil {
 				return nil, e
 			}
-			end, e := expiry(now, now.AddDate(0, 3, 0), in.NotAfter, root.Chain)
+			end, e := expiry(now, now.AddDate(0, 3, 0), in.NotAfter, issuer.Chain)
 			if e != nil {
 				return nil, e
 			}
-			node, err = root.IssueNode(csr, sha256.Sum256(csr.RawSubjectPublicKeyInfo), now, end)
+			node, err = issuer.IssueNode(csr, sha256.Sum256(csr.RawSubjectPublicKeyInfo), now, end)
 		}
 		if err != nil {
 			return nil, err
@@ -418,7 +431,7 @@ func (store *issuerStore) enroll(in memberInput, peer, cluster, kind string) (*e
 			if bytes.Equal(old.Raw, node.Raw) {
 				return nil, errors.New("same identity version")
 			}
-			m.Identities = append(m.Identities, recordLeafVersion("root", old))
+			m.Identities = append(m.Identities, recordLeafVersion(m.IdentityIssuer, old))
 		}
 		if in.NodePEM != "" {
 			for _, v := range m.Identities {
@@ -443,9 +456,13 @@ func (store *issuerStore) enroll(in memberInput, peer, cluster, kind string) (*e
 		m.Grants = append(m.Grants, recordLeafVersion(m.Issuer, old))
 		id = previous.identity.ID
 	} else {
-		id, err = verifyNodeIdentity(store, m.Node, false)
+		var chain []*x509.Certificate
+		id, chain, err = store.verifyIdentity(m.IdentityIssuer, m.Node, false)
 		if err != nil {
 			return nil, err
+		}
+		if !matchIntermediates(importedIntermediates, chain[1:]) {
+			return nil, errors.New("identity issuer chain mismatch")
 		}
 	}
 	if peer == "" && tx.Bucket([]byte(identities)).Get([]byte(id.String())) != nil {
@@ -512,6 +529,9 @@ func (m *memberRecord) issueGrant(store *issuerStore, in memberInput, csr *x509.
 		chain, e := pki.ParseCertificatesPEM([]byte(in.GrantPEM))
 		if e != nil {
 			return e
+		}
+		if !matchIntermediates(chain[1:], ca.Chain) {
+			return errors.New("grant issuer chain mismatch")
 		}
 		grant = chain[0]
 	} else {
