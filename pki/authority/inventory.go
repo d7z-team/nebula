@@ -25,7 +25,10 @@ type certificateView struct {
 	SignedName, RevokedBy, RevokedSerial, RevokedCRL       string
 	Archived, CanIssue                                     bool
 }
+
 type issuerView struct {
+	ExtendedKeyUsage     []string
+	Limits               *signingLimits `json:",omitempty"`
 	CRLBytes, CRLEntries int
 	ExternalService      string
 	DistributionPoint    string
@@ -77,19 +80,34 @@ type inventory struct {
 	Pending                []withdrawal
 }
 
+func certificateUsages(c *x509.Certificate) []string {
+	var usages []string
+	for _, usage := range c.ExtKeyUsage {
+		usages = append(usages, usage.String())
+	}
+	for _, usage := range c.UnknownExtKeyUsage {
+		usages = append(usages, usage.String())
+	}
+	return usages
+}
+
 func (v *inventory) load(store *issuerStore) error {
 	tx := store.tx
 	*v = inventory{Issuers: []issuerView{}, Members: []memberSummary{}, Pending: []withdrawal{}}
 	v.AllowUnknownRevocation = tx.Bucket([]byte(settings)).Get([]byte("optionalCRL")) != nil
 	v.ServiceURL = string(tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
 	issues := map[string]string{}
+	limits := map[string]*signingLimits{}
 	err := tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
 		id := string(k)
 		if _, e := store.get(id); e != nil {
 			return e
 		}
-		if _, e := store.path(id, nil); e != nil {
+		if path, e := store.path(id, nil); e != nil {
 			issues[id] = e.Error()
+		} else {
+			bounds := chainSigningLimits(path.Chain)
+			limits[id] = &bounds
 		}
 		return nil
 	})
@@ -98,7 +116,11 @@ func (v *inventory) load(store *issuerStore) error {
 	}
 	records := store.loaded
 	describe := func(t target, name, issuer string, c *x509.Certificate, archived bool) certificateView {
-		row := certificateView{Role: t.Kind, Name: name, SignedName: c.Subject.CommonName, Subject: c.Subject.String(), Serial: c.SerialNumber.String(), Fingerprint: fmt.Sprintf("%x", sha256.Sum256(c.Raw)), Expires: c.NotAfter, Archived: archived, State: "active"}
+		row := certificateView{
+			Role: t.Kind, Name: name, SignedName: c.Subject.CommonName, Subject: c.Subject.String(),
+			Serial: c.SerialNumber.String(), Fingerprint: fmt.Sprintf("%x", sha256.Sum256(c.Raw)),
+			Expires: c.NotAfter, Archived: archived, State: "active",
+		}
 		child := c
 		for parent := issuer; parent != ""; parent = records[parent].Parent {
 			if _, ok := records[parent].revokedAt[child.SerialNumber.String()]; ok {
@@ -143,15 +165,12 @@ func (v *inventory) load(store *issuerStore) error {
 	activeCluster := false
 	for _, id := range slices.Sorted(maps.Keys(records)) {
 		a, c, list := records[id], records[id].cert, records[id].list
-		scope, _, e := pki.CertificateScope(c)
-		if e != nil {
-			return e
-		}
+		scope := a.effectiveScope
 		row := describe(target{Kind: "ca", ID: id}, cmp.Or(a.Alias, id), a.Parent, c, a.Archived)
 		row.Role = "site"
 		if id == "root" {
 			row.Role = "root"
-		} else if scope.Network == "" {
+		} else if slices.Contains(c.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
 			row.Role = "identity-ca"
 		} else if a.Parent == "root" {
 			row.Role = "cluster"
@@ -164,17 +183,20 @@ func (v *inventory) load(store *issuerStore) error {
 			row.Actions = append(row.Actions, "retire")
 		}
 		i := issuerView{
-			certificateView: row, ID: id, Parent: a.Parent, Network: scope.Network,
+			ExtendedKeyUsage: certificateUsages(c),
+			Limits:           limits[id],
+			certificateView:  row, ID: id, Parent: a.Parent, Network: scope.Network,
 			Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, DefaultStaticPeers: a.DefaultStaticPeers,
 			ExternalService: a.ExternalService, DistributionPoint: a.crlURL, ServiceURL: a.serviceURL,
 			Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate,
 			CRLBytes: len(list.Raw), CRLEntries: len(list.RevokedCertificateEntries),
 		}
 		if row.Role == "site" || row.Role == "cluster" {
-			i.Cluster, e = store.clusterOf(id)
-			if e != nil {
-				return e
+			cluster, err := store.clusterOf(id)
+			if err != nil {
+				return err
 			}
+			i.Cluster = cluster
 		}
 		i.KeyState = "ready"
 		if !row.CanIssue {

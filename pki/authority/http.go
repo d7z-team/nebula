@@ -110,6 +110,10 @@ func inspectCertificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		row := map[string]any{"Subject": c.Subject.String(), "Issuer": c.Issuer.String(), "PeerID": id, "Fingerprint": fmt.Sprintf("%x", sha256.Sum256(c.Raw)), "Serial": c.SerialNumber.String(), "From": c.NotBefore, "Until": c.NotAfter}
+		if c.IsCA {
+			row["ExtendedKeyUsage"] = certificateUsages(c)
+			row["MaxPathLen"] = c.MaxPathLen
+		}
 		if has {
 			row["Scope"] = scope
 		}

@@ -71,6 +71,7 @@ func TestClusterAllocation(t *testing.T) {
 	profile.MaxPathLen = 1
 	constrained, err := caTemplate(profile)
 	require.NoError(t, err)
+	constrained.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
 	_, hole, err := net.ParseCIDR("10.0.0.2/31")
 	require.NoError(t, err)
 	constrained.ExcludedIPRanges = []*net.IPNet{hole}

@@ -3,6 +3,8 @@ package authority
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -105,6 +107,105 @@ func (w workspaceTest) seed() {
 	w.Helper()
 	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
 	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}, Routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Pools: []netip.Prefix{netip.MustParsePrefix("10.13.0.192/27")}}, 201)
+}
+
+func TestIdentityCADelegation(t *testing.T) {
+	w := testWorkspace(t)
+	w.seed()
+	end := time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
+	w.call("POST", "issuers", authorityInput{ID: "devices", Parent: "root", IdentityCA: true, MaxPathLen: 1, NotAfter: &end}, 201)
+	child := authorityInput{ID: "region", Parent: "devices", IdentityCA: true, MaxPathLen: 1}
+	w.call("POST", "issuers", child, 400)
+	child.MaxPathLen = 0
+	w.call("POST", "issuers", child, 201)
+	certs, err := pki.ParseCertificatesPEM(w.call("GET", "issuers/region/ca.pem", nil, 200))
+	require.NoError(t, err)
+	require.True(t, certs[0].MaxPathLenZero)
+	w.call("POST", "issuers", authorityInput{ID: "lower", Parent: "region", IdentityCA: true}, 400)
+
+	// An external CA can outlive its parent and omit its own path length.
+	key, err := pki.GenerateKey("ed25519")
+	require.NoError(t, err)
+	template := *certs[0]
+	template.Subject = pkix.Name{CommonName: "imported"}
+	template.RawSubject, template.SubjectKeyId = nil, nil
+	template.SerialNumber = nil
+	template.NotAfter = end.Add(24 * time.Hour)
+	template.MaxPathLen, template.MaxPathLenZero = -1, false
+	var der, missingUsage []byte
+	require.NoError(t, w.db.View(func(tx *bolt.Tx) error {
+		store := w.issuers(tx)
+		parent, err := store.get("devices")
+		if err != nil {
+			return err
+		}
+		signer, err := store.signer("devices")
+		if err != nil {
+			return err
+		}
+		der, err = x509.CreateCertificate(rand.Reader, &template, parent.cert, key.Public(), signer)
+		if err != nil {
+			return err
+		}
+		template.ExtKeyUsage = nil
+		missingUsage, err = x509.CreateCertificate(rand.Reader, &template, parent.cert, key.Public(), signer)
+		return err
+	}))
+	encoded, err := marshalSigningKey(key, "")
+	require.NoError(t, err)
+	w.call("POST", "issuers", authorityInput{ID: "missing-usage", Parent: "devices", IdentityCA: true, Certificate: string(certificatePEM(missingUsage)), Key: string(encoded), FirstCRL: true}, 400)
+	w.call("POST", "issuers", authorityInput{ID: "imported", Parent: "devices", IdentityCA: true, Certificate: string(certificatePEM(der)), Key: string(encoded), FirstCRL: true}, 201)
+	view := w.view()
+	index := slices.IndexFunc(view.Issuers, func(i issuerView) bool { return i.ID == "imported" })
+	require.GreaterOrEqual(t, index, 0)
+	require.Equal(t, &signingLimits{Expires: end, RemainingCADepth: 0}, view.Issuers[index].Limits)
+	require.Equal(t, []string{"clientAuth", "serverAuth"}, view.Issuers[index].ExtendedKeyUsage)
+	in := memberInput{Name: "edge", IdentityIssuer: "imported", Generate: true, NotAfter: &template.NotAfter}
+	w.call("POST", "members?cluster=cluster", in, 400)
+	in.NotAfter = &end
+	w.call("POST", "members?cluster=cluster", in, 200)
+}
+
+func TestImportedSiteCAInheritance(t *testing.T) {
+	w := testWorkspace(t)
+	w.seed()
+	key, err := pki.GenerateKey("ed25519")
+	require.NoError(t, err)
+	csr, err := pki.CreateCSR(key, pkix.Name{CommonName: "Imported site"})
+	require.NoError(t, err)
+	var site *x509.Certificate
+	require.NoError(t, w.db.View(func(tx *bolt.Tx) error {
+		store := w.issuers(tx)
+		issuer, err := store.path("cluster", nil)
+		if err != nil {
+			return err
+		}
+		issuer.Signer, err = store.signer("cluster")
+		if err != nil {
+			return err
+		}
+		profile := pki.CAProfile{
+			Subject: csr.Subject, NotBefore: issuer.Chain[0].NotBefore, NotAfter: issuer.Chain[0].NotAfter, MaxPathLen: 1,
+			PermittedIPs: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/25"), netip.MustParsePrefix("fd13::/65")},
+		}
+		site, err = issuer.IssueCA(csr, profile, sha256.Sum256(csr.RawSubjectPublicKeyInfo))
+		return err
+	}))
+	_, scoped, err := pki.CertificateScope(site)
+	require.NoError(t, err)
+	require.False(t, scoped)
+	encoded, err := marshalSigningKey(key, "")
+	require.NoError(t, err)
+	w.call("POST", "issuers", authorityInput{ID: "imported-site", Parent: "cluster", Certificate: string(certificatePEM(site.Raw)), Key: string(encoded), FirstCRL: true}, 201)
+	v := w.view()
+	index := slices.IndexFunc(v.Issuers, func(i issuerView) bool { return i.ID == "imported-site" })
+	require.GreaterOrEqual(t, index, 0)
+	require.Equal(t, "site", v.Issuers[index].Role)
+	require.Equal(t, "lab", v.Issuers[index].Network)
+	require.Equal(t, []string{"codeSigning"}, v.Issuers[index].ExtendedKeyUsage)
+	require.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, v.Issuers[index].Routes)
+	w.call("POST", "issuers", authorityInput{ID: "child", Parent: "imported-site", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/26"), netip.MustParsePrefix("fd13::/66")}}, 201)
+	w.call("POST", "members?cluster=cluster", memberInput{Name: "edge", Issuer: "child", Generate: true, Routes: v.Issuers[index].Routes}, 200)
 }
 
 func TestRevokedSerialPages(t *testing.T) {

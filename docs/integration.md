@@ -134,7 +134,7 @@ opts.Transport.AllowAdvertiseEndpoint = func(c waysplice.EndpointCandidate) bool
 
 ## 热加载与宿主授权
 
-在 `pki.Issuer.CRLURL` 填写该 CA 的完整 HTTPS 名单地址，新签证书即携带标准分发点。`pki.VerifyNode(chain, root, usage, at)` 返回身份公钥指纹和验证通过的路径。Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `Issuer.IssueCA`、`IssueNode` 和 `IssueGrant` 签发凭据。CA 证书的签名算法可通过 `CAProfile.SignatureAlgorithm` 指定，零值由 Go 按签发密钥选择。[站点 CA 示例](../examples/pki/main.go)
+在 `pki.Issuer.CRLURL` 填写该 CA 的完整 HTTPS 名单地址，新签证书即携带标准分发点。`pki.VerifyNode(chain, root, usage, at)` 返回身份公钥指纹和验证通过的路径。Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `Issuer.IssueCA`、`IssueNode` 和 `IssueGrant` 签发凭据。`IssueCA` 按身份或授权分支自动设置严格的 EKU。`CAProfile.MaxPathLen` 的零值只允许签叶证书，正数允许相应层数的下级 CA。CA 证书的签名算法可通过 `CAProfile.SignatureAlgorithm` 指定，零值由 Go 按签发密钥选择。[站点 CA 示例](../examples/pki/main.go)
 
 用 `tls.LoadX509KeyPair` 将节点叶、普通身份中间证书和私钥读入 `LocalCertificates.Node`。用 `pki.ParseCertificatesPEM` 读取授权链，把每个证书的 `Raw` 按授权叶、站点 CA、集群 CA 的顺序放入 `LocalCertificates.Grant`。更新其中一项后，将整组材料传给 `node.ReloadCertificates(ctx, set)`。验证失败会保留原凭据。已经建立的连接按当次握手的身份和授权复查；`node.Paths()` 分别给出 `NodeSerial`、`GrantSerial` 和本端的对应序列号。
 

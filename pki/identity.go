@@ -197,8 +197,14 @@ func checkDelegation(child *Scope, ancestors []*x509.Certificate) (*x509.Certifi
 			if issuingCluster || clusterCA != nil {
 				return nil, errors.New("nested cluster CA")
 			}
+			if i+1 < len(ancestors) && (i+2 != len(ancestors) || ValidateRoot(ancestors[i+1]) != nil) {
+				return nil, errors.New("expected cluster CA directly below ordinary root")
+			}
 			clusterCA = c
 			for j, issuer := range ancestors[:i+1] {
+				if !hasExactEKUs(issuer, x509.ExtKeyUsageCodeSigning) {
+					return nil, errors.New("grant CA requires only the codeSigning extended key usage")
+				}
 				if err := checkDelegatedRanges(issuer, ancestors[j+1:], j < i); err != nil {
 					return nil, err
 				}

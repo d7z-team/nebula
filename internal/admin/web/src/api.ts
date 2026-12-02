@@ -19,6 +19,8 @@ export interface Credential {
   CanIssue: boolean
 }
 export interface Issuer extends Credential {
+  ExtendedKeyUsage: string[] | null
+  Limits?: { Expires: string; RemainingCADepth: number }
   CRLBytes: number
   CRLEntries: number
   ServiceURL: string
@@ -117,6 +119,7 @@ export interface Inventory {
 }
 export interface IssuerInput {
   IdentityCA?: boolean
+  MaxPathLen?: number
   DistributionPoint?: string
   ID: string
   Parent: string
@@ -152,6 +155,8 @@ export interface MemberInput {
   VIPs?: string[]
 }
 export interface Certificate {
+  ExtendedKeyUsage?: string[] | null
+  MaxPathLen?: number
   Subject: string
   Issuer: string
   Fingerprint: string
@@ -203,6 +208,11 @@ export async function send(path: string, data?: unknown, method = data === undef
   }
 }
 const operationMessages = new Map([
+  [
+    'identity CA requires only clientAuth and serverAuth usages and no network scope',
+    '身份 CA 须仅包含 clientAuth 和 serverAuth，且无网络范围。'
+  ],
+  ['grant CA requires only the codeSigning extended key usage', '集群和站点 CA 须仅包含 codeSigning 用途。'],
   ['CRL exceeds the 16 MiB DER limit', '吊销清单超过 16 MiB，本次变更未生效。请轮换签发者。'],
   ['expected one PEM CSR', '请上传一份 PEM 格式的签发申请文件（CSR）。'],
   ['supply the member CSR and approved SPKI fingerprint', '请上传签发申请文件，并填写已核对的公钥指纹。'],
@@ -211,10 +221,7 @@ const operationMessages = new Map([
   ['confirm the trusted root certificate SHA-256 fingerprint', '根证书指纹不匹配。请从可信来源重新核对。'],
   ['expected one PKCS#8 CA private key', '请选择 PKCS#8 PEM 格式的 CA 私钥。'],
   ['issuer key mismatch', '导入的私钥与 CA 证书不匹配。'],
-  [
-    'certificate role does not match the issuer hierarchy',
-    '证书类型与所选签发者层级不符。请检查根、集群或站点的选择。'
-  ],
+  ['certificate role does not match the issuer hierarchy', '证书用途与所选的身份、集群或站点层级不符。'],
   ['issuer has no free member address in this family', '当前签发者的网段中已无可用地址。'],
   ['issuer belongs to another cluster', '请选择目标集群内的签发者。'],
   ['node identity is archived', '节点身份已归档。'],

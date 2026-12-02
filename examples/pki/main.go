@@ -81,6 +81,7 @@ func run() error {
 		return err
 	}
 	identityCA := pki.Issuer{Chain: []*x509.Certificate{intermediate, root}, Signer: identityKey, CRLURL: "https://pki.example/identity.crl"}
+	fmt.Printf("Identity CA EKU=%v, pathLen=%d\n", intermediate.ExtKeyUsage, intermediate.MaxPathLen)
 	node, err := identityCA.IssueNode(csr, enrollment.PublicKeyHash, enrollment.NotBefore, enrollment.NotAfter)
 	if err != nil {
 		return err

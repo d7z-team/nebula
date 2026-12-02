@@ -97,7 +97,7 @@ type AuthOptions struct {
 	// TrustedEndpoints permits disclosure of the local grant on explicit outbound
 	// ConnectEndpoint calls to these physical addresses after TLS identity verification.
 	TrustedEndpoints []Endpoint
-	// RootCA is the ordinary, self-signed authority for node identities.
+	// RootCA is the ordinary, self-signed trust anchor for identity and grant chains.
 	RootCA *x509.Certificate
 	// ClusterCA pins the certificate defining this mesh under RootCA.
 	ClusterCA *x509.Certificate

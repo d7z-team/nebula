@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NAlert, NButton, NDescriptions, NDescriptionsItem, NSelect, NSpin, NTree, type TreeOption } from 'naive-ui'
+import { NAlert, NButton, NSelect, NSpin, NTree, type TreeOption } from 'naive-ui'
 import { ArrowLeft, Download, Eye, EyeOff, FileCode, Folder } from '@lucide/vue'
 import { computed, h, defineAsyncComponent, ref, watch } from 'vue'
 import ValueList from './ValueList.vue'
@@ -124,36 +124,51 @@ watch(
         <template v-else>
           <article class="cert" v-for="c in certs" :key="c.Fingerprint">
             <h3>{{ c.Subject || '节点身份证书' }}</h3>
-            <NDescriptions :column="1" size="small" bordered label-placement="left">
-              <NDescriptionsItem label="签发者">{{ c.Issuer }}</NDescriptionsItem>
-              <NDescriptionsItem label="证书指纹（SHA-256）">
+            <dl>
+              <dt>签发者</dt>
+              <dd>{{ c.Issuer }}</dd>
+              <dt>证书指纹（SHA-256）</dt>
+              <dd>
                 <code>{{ c.Fingerprint }}</code>
-              </NDescriptionsItem>
-              <NDescriptionsItem label="序列号">{{ c.Serial }}</NDescriptionsItem>
-              <NDescriptionsItem label="有效期">{{ date(c.From) }} — {{ date(c.Until) }}</NDescriptionsItem>
-              <NDescriptionsItem v-if="c.Addresses?.length" label="主地址">
-                <ValueList :values="c.Addresses" />
-              </NDescriptionsItem>
-              <NDescriptionsItem v-if="c.Prefixes?.length" label="签发网段">
-                <ValueList :values="c.Prefixes" />
-              </NDescriptionsItem>
+              </dd>
+              <dt>序列号</dt>
+              <dd>{{ c.Serial }}</dd>
+              <dt>有效期</dt>
+              <dd>{{ date(c.From) }} — {{ date(c.Until) }}</dd>
+              <template v-if="c.MaxPathLen !== undefined">
+                <dt>扩展密钥用途</dt>
+                <dd>
+                  <ValueList v-if="c.ExtendedKeyUsage?.length" :values="c.ExtendedKeyUsage" />
+                  <span v-else>未限制</span>
+                </dd>
+                <dt>可再委派的 CA 层数</dt>
+                <dd>{{ c.MaxPathLen < 0 ? '不限' : c.MaxPathLen }}</dd>
+              </template>
+              <template v-if="c.Addresses?.length">
+                <dt>主地址</dt>
+                <dd><ValueList :values="c.Addresses" /></dd>
+              </template>
+              <template v-if="c.Prefixes?.length">
+                <dt>签发网段</dt>
+                <dd><ValueList :values="c.Prefixes" /></dd>
+              </template>
               <template v-if="c.Scope">
-                <NDescriptionsItem label="网络">{{ c.Scope.Network }}</NDescriptionsItem>
+                <dt>网络</dt>
+                <dd>{{ c.Scope.Network }}</dd>
                 <template v-if="c.Scope.RoutedPrefixes?.length">
-                  <NDescriptionsItem :label="c.Prefixes?.length ? '可授权的下游网段' : '允许节点发布的网段'">
-                    <ValueList :values="c.Scope.RoutedPrefixes" />
-                  </NDescriptionsItem>
+                  <dt>{{ c.Prefixes?.length ? '可授权的下游网段' : '允许节点发布的网段' }}</dt>
+                  <dd><ValueList :values="c.Scope.RoutedPrefixes" /></dd>
                 </template>
                 <template v-if="c.Scope.AnycastPools?.length">
-                  <NDescriptionsItem label="任播地址池"><ValueList :values="c.Scope.AnycastPools" /></NDescriptionsItem>
+                  <dt>任播地址池</dt>
+                  <dd><ValueList :values="c.Scope.AnycastPools" /></dd>
                 </template>
                 <template v-if="c.Scope.AnycastIPs?.length">
-                  <NDescriptionsItem label="允许节点使用的任播地址">
-                    <ValueList :values="c.Scope.AnycastIPs" />
-                  </NDescriptionsItem>
+                  <dt>允许节点使用的任播地址</dt>
+                  <dd><ValueList :values="c.Scope.AnycastIPs" /></dd>
                 </template>
               </template>
-            </NDescriptions>
+            </dl>
           </article>
         </template>
       </section>

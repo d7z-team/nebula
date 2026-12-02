@@ -8,11 +8,12 @@ import NetworkList from './NetworkList.vue'
 import { networkErrors } from '../network-fields'
 
 import type { Issuer, IssuerInput } from '../api'
-const props = defineProps<{ issuers: Issuer[]; busy: boolean; initialParent?: string }>()
+const props = defineProps<{ issuers: Issuer[]; busy: boolean; initialParent?: Issuer }>()
 const emit = defineEmits<{ submit: [data: IssuerInput]; cancel: [] }>()
-const initialParent = props.issuers.find((ca) => ca.ID === props.initialParent)
+const initialParent = props.initialParent
 const role = ref<'root' | 'cluster' | 'site' | 'identity-ca'>(props.issuers.length ? 'cluster' : 'root')
-if (initialParent) role.value = initialParent.Role === 'identity-ca' ? 'identity-ca' : 'site'
+if (initialParent && initialParent.Role !== 'root')
+  role.value = initialParent.Role === 'identity-ca' ? 'identity-ca' : 'site'
 const idLabel = computed(
   () => ({ root: '根 CA 标识', cluster: '集群标识', site: '站点标识', 'identity-ca': '身份 CA 标识' })[role.value]
 )
@@ -27,14 +28,15 @@ const parentOptions = computed(() =>
         !i.Archived &&
         !i.Issue
     )
-    .map((i) => ({ value: i.ID, label: i.Name }))
+    .map((i) => ({ value: i.ID, label: i.Name, disabled: i.Limits?.RemainingCADepth === 0 }))
 )
 const importing = ref(false),
   expiry = ref<string | null>()
 const form = ref({
   ID: '',
   DistributionPoint: '',
-  Parent: props.initialParent || '',
+  Parent: '',
+  depth: '0',
   IPv4: '',
   IPv6: '',
   prefixes: [] as string[],
@@ -65,15 +67,22 @@ watch(
   },
   { immediate: true }
 )
-watch(role, () => {
-  form.value.Parent = selectParent.value
-    ? parentOptions.value.find((p) => p.value === props.initialParent)?.value || parentOptions.value[0]?.value || ''
-    : ''
-  form.value.ID = ''
-  form.value.Certificate = ''
-  form.value.Key = ''
-  form.value.CRL = ''
-})
+watch(
+  role,
+  () => {
+    const options = parentOptions.value
+    const available = options.filter((p) => !p.disabled)
+    const selected = options.find((p) => p.value === initialParent?.ID)
+    const fallback = role.value === 'identity-ca' ? 'root' : available.length === 1 ? available[0].value : ''
+    form.value.Parent = selectParent.value ? selected?.value || fallback : ''
+    form.value.depth = '0'
+    form.value.ID = ''
+    form.value.Certificate = ''
+    form.value.Key = ''
+    form.value.CRL = ''
+  },
+  { immediate: true }
+)
 const hasKey = computed(() => !importing.value || !!form.value.Key)
 const encryptedImport = computed(
   () => importing.value && form.value.Key.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----')
@@ -85,7 +94,22 @@ const errors = computed(() => {
   const site = role.value === 'site',
     cluster = role.value === 'cluster'
   const scope = !importing.value && (site || cluster)
+  const remaining = parent.value?.Limits?.RemainingCADepth
+  let depthIssue = ''
+  if (role.value === 'identity-ca' && !importing.value) {
+    const depth = Number(form.value.depth)
+    if (!/^\d+$/.test(form.value.depth) || !Number.isSafeInteger(depth)) depthIssue = '请输入非负整数。'
+    else if (remaining !== undefined && remaining > 0 && depth >= remaining)
+      depthIssue = '最多可再委派 ' + (remaining - 1) + ' 层。'
+  }
   return {
+    parent:
+      role.value !== 'root' && !parent.value
+        ? '请选择上级签发者。'
+        : remaining === 0
+          ? '此上级的 CA 委派层数已用尽。'
+          : '',
+    depth: depthIssue,
     password:
       hasKey.value &&
       !encryptedImport.value &&
@@ -119,13 +143,16 @@ const errors = computed(() => {
       : []
   }
 })
-const invalid = computed(() => Object.values(errors.value).flat().some(Boolean))
+const invalid = computed(
+  () => Object.values(errors.value).flat().some(Boolean) || (!importing.value && expiry.value === null)
+)
 function submit() {
   if (invalid.value) return
   const id = role.value === 'root' ? 'root' : form.value.ID.trim()
   const data: IssuerInput = {
     ID: id,
     IdentityCA: role.value === 'identity-ca',
+    MaxPathLen: role.value === 'identity-ca' && !importing.value ? Number(form.value.depth) : undefined,
     DistributionPoint: form.value.DistributionPoint.trim() || undefined,
     Parent: parent.value?.ID || '',
     Password: hasKey.value && form.value.password ? form.value.password : undefined,
@@ -188,10 +215,32 @@ function submit() {
             placeholder="beijing"
           />
         </NFormItem>
-        <NFormItem v-if="selectParent" label="上级签发者" :show-feedback="false">
-          <NSelect aria-label="上级签发者" v-model:value="form.Parent" :options="parentOptions" />
+        <NFormItem
+          v-if="selectParent"
+          label="上级签发者"
+          :feedback="errors.parent"
+          :show-feedback="!!errors.parent"
+          :validation-status="errors.parent ? 'error' : undefined"
+        >
+          <NSelect
+            aria-label="上级签发者"
+            v-model:value="form.Parent"
+            placeholder="选择上级签发者"
+            :options="parentOptions"
+          />
         </NFormItem>
       </div>
+      <NFormItem
+        v-if="role === 'identity-ca' && !importing"
+        label="可再委派的 CA 层数"
+        :feedback="errors.depth || '0 表示只签发节点证书。'"
+        :validation-status="errors.depth ? 'error' : undefined"
+      >
+        <NInput
+          v-model:value="form.depth"
+          :input-props="{ 'aria-label': '可再委派的 CA 层数', inputmode: 'numeric' }"
+        />
+      </NFormItem>
       <NFormItem label="本 CA 的 CRL 发布地址（可选）" :show-feedback="false">
         <NInput
           v-model:value="form.DistributionPoint"
@@ -282,7 +331,7 @@ function submit() {
       <ExpiryField
         v-if="!importing"
         :fallback="role === 'root' ? '十年' : '上级到期日'"
-        :limit="parent?.Expires"
+        :limit="parent?.Limits?.Expires"
         @change="(v) => (expiry = v)"
       />
     </div>
@@ -293,7 +342,6 @@ function submit() {
         :disabled="
           busy ||
           invalid ||
-          (!importing && expiry === null) ||
           (importing &&
             (!form.Certificate ||
               (!form.Key && role === 'root' && !form.Fingerprint.trim()) ||

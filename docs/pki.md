@@ -53,6 +53,10 @@ go build -o "$lab/waysplice" ./cmd/waysplice
 
 使用身份中间 CA 时，以普通上级签发 `issue -role ca` 并省略网络范围；签节点时 `-ca` 提供从身份签发者到普通根的完整 PEM 链。交付的 `node.pem` 按节点叶、直属中间 CA、其余中间 CA 排列。验证端单独安装根证书。[Go 示例](../examples/pki/main.go)
 
+中间 CA 在标准 `extendedKeyUsage` 扩展（OID `2.5.29.37`）中声明用途。身份 CA 必须恰好包含 `clientAuth`、`serverAuth`，集群和站点 CA 必须恰好包含 `codeSigning`。普通根省略 EKU，可签发两类分支。签发 API 按委派链自动设置用途，导入、TLS 和 CMS 验证均检查整条链上的用途。[RFC 5280 §4.2.1.12](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.12)
+
+`-path-len` 通过标准 `basicConstraints` 扩展设置允许的下级 CA 深度，默认 0，只允许叶证书。叶的具体类型由用途和项目证书格式共同校验。需要再委派一级时填 1。各级都受祖先深度约束。`pki inspect` 输出签入的 `extendedKeyUsage` 和 `pathLen`。[RFC 5280 §4.2.1.9](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.9)
+
 ## 签发范围
 
 | 证书 | 签发配置 | `waysplice pki inspect` |

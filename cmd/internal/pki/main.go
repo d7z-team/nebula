@@ -367,10 +367,12 @@ func inspect(b []byte, fingerprint bool) ([]byte, error) {
 	if c, e := x509.ParseCertificate(b); e == nil {
 		spki = c.RawSubjectPublicKeyInfo
 		detail = fmt.Sprintf("certificate subject=%s issuer=%s serial=%s expires=%s publicKey=%s signature=%s", c.Subject, c.Issuer, c.SerialNumber, c.NotAfter, c.PublicKeyAlgorithm, c.SignatureAlgorithm)
+		detail += fmt.Sprintf(" extendedKeyUsage=%v unknownExtendedKeyUsage=%v", c.ExtKeyUsage, c.UnknownExtKeyUsage)
 		if len(c.CRLDistributionPoints) > 0 {
 			detail += fmt.Sprintf(" crlDistributionPoints=%v", c.CRLDistributionPoints)
 		}
 		if c.IsCA {
+			detail += fmt.Sprintf(" pathLen=%d", c.MaxPathLen)
 			scope, present, err := pki.CertificateScope(c)
 			if err != nil {
 				return nil, err

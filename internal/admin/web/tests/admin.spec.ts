@@ -1,6 +1,6 @@
 // Exercise the shipped binary and UI in a real browser.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -61,7 +61,10 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     }
     const select = async (label: string, option: string) => {
       await page.locator('.n-select[aria-label="' + label + '"]').click()
-      await page.locator('.n-base-select-option').getByText(option, { exact: true }).click()
+      await page
+        .locator('.n-base-select-option:visible')
+        .filter({ has: page.getByText(option, { exact: true }) })
+        .click()
     }
     async function startPair(name: string) {
       await click('添加证书')
@@ -497,6 +500,7 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await page.goto(address + '/#/certificates?selected=ca/root')
     await click('添加签发者')
     await page.getByLabel('集群标识').fill('north')
+    await select('有效期限', '30 天')
     await page.getByLabel('成员 IPv4 网段').fill('10.13.0.0/24')
     await page.getByLabel('成员 IPv6 网段').fill('fd13::/64')
     await click('创建签发者')
@@ -520,8 +524,74 @@ test('issue, inspect, renew and revoke a member', async ({ page }) => {
     await page.getByLabel('任播地址池 1', { exact: true }).fill('invalid')
     await page.getByText('身份 CA', { exact: true }).click()
     await page.getByLabel('身份 CA 标识').fill('devices')
+    await page.getByLabel('可再委派的 CA 层数').fill('1')
+    await select('有效期限', '30 天')
     await click('创建签发者')
     await page.getByRole('heading', { name: /devices.*身份 CA/ }).waitFor()
+    await expect(page.getByText('clientAuth', { exact: true })).toBeVisible()
+    await expect(page.getByText('serverAuth', { exact: true })).toBeVisible()
+    await page.goto(address + '/#/certificates?selected=ca/root')
+    await click('添加签发者')
+    await issuerDialog.getByText('身份 CA', { exact: true }).click()
+    await expect(issuerDialog.getByLabel('上级签发者')).toContainText('root')
+    await click('取消')
+    await page.goto(address + '/#/certificates?selected=ca/devices')
+    await click('添加签发者')
+    await expect(issuerDialog.getByLabel('上级签发者')).toContainText('devices')
+    await page.getByLabel('身份 CA 标识').fill('region')
+    const depth = page.getByLabel('可再委派的 CA 层数')
+    await expect(depth).toHaveValue('0')
+    await depth.fill('1')
+    await expect(issuerDialog.getByRole('button', { name: '创建签发者' })).toBeDisabled()
+    await depth.fill('0')
+    await click('创建签发者')
+    await page.getByRole('heading', { name: /region.*身份 CA/ }).waitFor()
+    const regionExpiry = await page.getByText('有效至', { exact: true }).locator('+ dd').innerText()
+    await click('添加证书')
+    await page.getByText('签发部署凭据', { exact: true }).click()
+    await page.getByPlaceholder('edge-01').fill('regional-edge')
+    await select('目标集群', 'cluster')
+    await select('签发方式', '生成节点私钥并签发')
+    await select('有效期限', '90 天')
+    const issuePair = page.getByRole('button', { name: '签发并预览' })
+    await expect(page.getByText('签发上限', { exact: true }).locator('+ dd')).toHaveText(regionExpiry)
+    await expect(page.getByText('到期时间超过签发上限。')).toBeVisible()
+    await expect(issuePair).toBeDisabled()
+    await select('身份签发者', 'root')
+    await expect(issuePair).toBeEnabled()
+    await select('目标集群', 'north')
+    await expect(issuePair).toBeDisabled()
+    await select('身份签发者', 'region')
+    await select('有效期限', '默认 · 三个月，最长至签发链到期')
+    await issuePair.click()
+    await heading('部署包预览')
+    await page.getByRole('treeitem', { name: 'node.pem', exact: true }).click()
+    const regionCertificate = page
+      .locator('.cert')
+      .filter({ has: page.getByRole('heading', { name: 'CN=region', exact: true }) })
+    await expect(regionCertificate.getByText('clientAuth', { exact: true })).toBeVisible()
+    await expect(regionCertificate.getByText('serverAuth', { exact: true })).toBeVisible()
+    await page.setViewportSize({ width: 320, height: 720 })
+    await select('部署文件', 'pki/node.pem')
+    await page.keyboard.press('Escape')
+    const fingerprintCell = regionCertificate.getByText('证书指纹（SHA-256）', { exact: true }).locator('+ dd')
+    const fingerprintWidths = await fingerprintCell.evaluate((el) => [el.clientWidth, el.closest('dl')!.clientWidth])
+    expect(fingerprintWidths[0]).toBe(fingerprintWidths[1])
+    await page.setViewportSize({ width: 1280, height: 720 })
+    const regional = unzipSync(await download('导出 ZIP', 'regional-edge.zip'))
+    const identityChain = strFromU8(regional['pki/node.pem']).match(
+      /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g
+    )!
+    assert.equal(identityChain.length, 3)
+    for (const certificate of identityChain.slice(1)) {
+      assert.deepEqual(new X509Certificate(certificate).keyUsage?.sort(), ['1.3.6.1.5.5.7.3.1', '1.3.6.1.5.5.7.3.2'])
+    }
+    const grantChain = strFromU8(regional['pki/grant.pem']).match(
+      /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g
+    )!
+    assert.deepEqual(new X509Certificate(grantChain[1]).keyUsage, ['1.3.6.1.5.5.7.3.3'])
+    await click('关闭预览')
+    await page.goto(address + '/#/certificates?selected=ca/devices')
     // Exercise the enrollment instructions with a real request from the node CLI.
     const key = join(dir, 'new-node.key')
     const csr = join(dir, 'new-node.csr')

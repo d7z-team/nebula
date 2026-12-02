@@ -158,23 +158,48 @@ const nodeCommonName = "mesh node"
 
 var nodeUsage = append(slices.Clone(meshOID), 1)
 
-// ValidateRoot checks the profile of the ordinary, self-signed identity trust anchor.
+// ValidateRoot checks the ordinary, self-signed trust anchor for identity and grant chains.
 func ValidateRoot(root *x509.Certificate) error {
 	if root == nil || !root.IsCA || root.CheckSignatureFrom(root) != nil || !bytes.Equal(root.RawSubject, root.RawIssuer) || len(root.PermittedIPRanges)+len(root.ExcludedIPRanges) != 0 {
 		return errors.New("ordinary self-signed root required")
 	}
-	if _, present, err := CertificateScope(root); err != nil || present {
-		return errors.New("ordinary root must be free of mesh scope")
+	if _, present, err := CertificateScope(root); err != nil || present || !hasExactEKUs(root) {
+		return errors.New("ordinary root must be free of mesh scope and extended key usages")
 	}
 	return nil
 }
 
-func ordinaryCA(ca *x509.Certificate) bool {
-	_, scoped, err := CertificateScope(ca)
-	return ca.IsCA && err == nil && !scoped && len(ca.PermittedIPRanges)+len(ca.ExcludedIPRanges) == 0
+func hasExactEKUs(c *x509.Certificate, usages ...x509.ExtKeyUsage) bool {
+	if len(c.ExtKeyUsage) != len(usages) || len(c.UnknownExtKeyUsage) != 0 {
+		return false
+	}
+	for _, usage := range usages {
+		if !slices.Contains(c.ExtKeyUsage, usage) {
+			return false
+		}
+	}
+	return true
 }
 
-// VerifyNode returns identity paths to the pinned root through ordinary CAs.
+func isIdentityCA(ca *x509.Certificate) bool {
+	_, scoped, err := CertificateScope(ca)
+	return ca.IsCA && err == nil && !scoped && len(ca.PermittedIPRanges)+len(ca.ExcludedIPRanges) == 0 &&
+		hasExactEKUs(ca, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)
+}
+
+func validateIdentityIssuers(chain []*x509.Certificate) error {
+	if err := ValidateRoot(chain[len(chain)-1]); err != nil {
+		return err
+	}
+	for _, ca := range chain[:len(chain)-1] {
+		if !isIdentityCA(ca) {
+			return errors.New("identity CA requires only clientAuth and serverAuth usages and no network scope")
+		}
+	}
+	return nil
+}
+
+// VerifyNode returns identity paths to the pinned root through identity CAs.
 func VerifyNode(chain []*x509.Certificate, root *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) (PeerID, [][]*x509.Certificate, error) {
 	if len(chain) == 0 {
 		return PeerID{}, nil, errors.New("empty identity chain")
@@ -207,7 +232,7 @@ func VerifyNode(chain []*x509.Certificate, root *x509.Certificate, usage x509.Ex
 		if ca == nil || !ca.IsCA {
 			return PeerID{}, nil, errors.New("invalid identity intermediate")
 		}
-		if ordinaryCA(ca) {
+		if isIdentityCA(ca) {
 			intermediates.AddCert(ca)
 		}
 	}

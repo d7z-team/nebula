@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,8 +39,9 @@ type issuerStore struct {
 	unlocked *sync.Map
 }
 type parsedAuthority struct {
-	serviceURL string
-	crlURL     string
+	serviceURL     string
+	crlURL         string
+	effectiveScope pki.Scope
 	authority
 	cert      *x509.Certificate
 	list      *x509.RevocationList
@@ -71,14 +73,26 @@ func (s *issuerStore) get(id string) (*parsedAuthority, error) {
 		return nil, err
 	}
 	a := &parsedAuthority{authority: record, cert: cert, list: list, revokedAt: revocationTimes(list)}
+	scope, present, err := pki.CertificateScope(cert)
+	if err != nil {
+		return nil, err
+	}
+	var parent *parsedAuthority
+	if record.Parent != "" {
+		parent, err = s.get(record.Parent)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !present && record.Parent != "" {
+		scope = parent.effectiveScope
+		scope.Cluster = false
+	}
+	a.effectiveScope = scope
 	a.serviceURL = record.ExternalService
 	if s.tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
 		a.serviceURL = string(s.tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
 	} else if a.serviceURL == "" && a.Parent != "" && s.tx.Bucket([]byte(signers)).Get([]byte(a.Parent)) == nil {
-		parent, err := s.get(a.Parent)
-		if err != nil {
-			return nil, err
-		}
 		a.serviceURL = parent.serviceURL
 	}
 	a.crlURL = a.DistributionPoint
@@ -188,10 +202,34 @@ func (s *issuerStore) grantIssuer(id, clusterID string, grant *x509.Certificate)
 type authorityInput struct {
 	ID, Parent, Network, DistributionPoint       string
 	IdentityCA                                   bool
+	MaxPathLen                                   int `json:",omitempty"`
 	Prefixes, Routes, Pools                      []netip.Prefix
 	Certificate, Key, Password, CRL, Fingerprint string
 	FirstCRL                                     bool
 	NotAfter                                     *time.Time `json:"not_after"`
+}
+
+type signingLimits struct {
+	Expires          time.Time
+	RemainingCADepth int
+}
+
+// The chain runs from the selected issuer to its root. Each CA below a
+// constrained ancestor consumes one level of that ancestor's path length.
+func chainSigningLimits(chain []*x509.Certificate) signingLimits {
+	limits := signingLimits{Expires: chain[0].NotAfter, RemainingCADepth: -1}
+	for depth, cert := range chain {
+		if cert.NotAfter.Before(limits.Expires) {
+			limits.Expires = cert.NotAfter
+		}
+		if cert.MaxPathLenZero || cert.MaxPathLen > 0 {
+			remaining := cert.MaxPathLen - depth
+			if limits.RemainingCADepth < 0 || remaining < limits.RemainingCADepth {
+				limits.RemainingCADepth = remaining
+			}
+		}
+	}
+	return limits
 }
 
 // expiry resolves an explicit deadline or applies the bounded signing default.
@@ -223,6 +261,9 @@ func (store *issuerStore) addAuthority(in authorityInput) error {
 	var err error
 	if (in.ID == "root") != (in.Parent == "") {
 		return errors.New("only the ordinary root has no parent")
+	}
+	if in.MaxPathLen < 0 || in.MaxPathLen > 0 && (!in.IdentityCA || in.Parent == "" || in.Certificate != "") {
+		return errors.New("a delegation depth can only be set to a non-negative value when creating an identity CA")
 	}
 	if in.Parent != "" {
 		parent, err = store.path(in.Parent, nil)
@@ -349,16 +390,10 @@ func importCA(in authorityInput, parent pki.Issuer, now time.Time) (*x509.Certif
 	if cert.KeyUsage&x509.KeyUsageCRLSign == 0 {
 		return nil, errors.New("issuer requires CRL signing usage")
 	}
-	if in.IdentityCA {
-		for _, c := range chain {
-			if _, scoped, e := pki.CertificateScope(c); e != nil || scoped || len(c.PermittedIPRanges)+len(c.ExcludedIPRanges) > 0 {
-				return nil, errors.New("invalid identity issuer path")
-			}
-		}
-	}
 	if in.Parent != "" {
-		scope, present, err := pki.CertificateScope(cert)
-		if err != nil || (in.IdentityCA && present) || (!in.IdentityCA && (!present || scope.Cluster != (in.Parent == "root"))) {
+		scope, _, err := pki.CertificateScope(cert)
+		if err != nil || in.IdentityCA != slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth) ||
+			scope.Cluster != (in.Parent == "root" && !in.IdentityCA) {
 			return nil, errors.New("certificate role does not match the issuer hierarchy")
 		}
 	}
@@ -385,22 +420,28 @@ func createCA(key crypto.Signer, in authorityInput, parent pki.Issuer, now time.
 		return pki.CreateRoot(key, profile)
 	}
 
-	if in.Parent != "root" {
-		scope, _, err := pki.CertificateScope(parent.Chain[0])
-		if err != nil {
-			return nil, err
-		}
-		in.Network = scope.Network
-	}
-	if !in.IdentityCA {
-		profile.Scope = &pki.Scope{Cluster: in.Parent == "root", Network: in.Network, RoutedPrefixes: in.Routes, AnycastPools: in.Pools}
-	} else {
-		if _, scoped, e := pki.CertificateScope(parent.Chain[0]); e != nil || scoped || len(in.Prefixes)+len(in.Routes)+len(in.Pools) > 0 {
+	if in.IdentityCA {
+		if slices.Contains(parent.Chain[0].ExtKeyUsage, x509.ExtKeyUsageCodeSigning) || len(in.Prefixes)+len(in.Routes)+len(in.Pools) > 0 {
 			return nil, errors.New("identity CA requires an ordinary parent and no network scope")
 		}
-	}
-	if n := parent.Chain[0].MaxPathLen; n > 0 {
-		profile.MaxPathLen = n - 1
+		profile.MaxPathLen = in.MaxPathLen
+	} else {
+		if in.Parent != "root" {
+			for _, cert := range parent.Chain {
+				scope, present, err := pki.CertificateScope(cert)
+				if err != nil {
+					return nil, err
+				}
+				if present {
+					in.Network = scope.Network
+					break
+				}
+			}
+		}
+		profile.Scope = &pki.Scope{Cluster: in.Parent == "root", Network: in.Network, RoutedPrefixes: in.Routes, AnycastPools: in.Pools}
+		if depth := chainSigningLimits(parent.Chain).RemainingCADepth; depth > 0 {
+			profile.MaxPathLen = depth - 1
+		}
 	}
 	csr, err := pki.CreateCSR(key, profile.Subject)
 	if err != nil {

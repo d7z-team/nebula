@@ -123,6 +123,30 @@ func TestChaosIdentityIssuerWithdrawal(t *testing.T) {
 	for _, peer := range []*Node{target, healthy} {
 		require.NoError(t, gateway.ConnectPeer(t.Context(), peer.Addresses().IPv4))
 	}
+	invalidIssuer := *inter
+	invalidIssuer.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
+	invalidDER, err := x509.CreateCertificate(rand.Reader, &invalidIssuer, f.root.Chain[0], inter.PublicKey, f.root.Signer)
+	require.NoError(t, err)
+	invalid := f.opts[1].Auth.Certificates
+	invalid.Node.Certificate = [][]byte{invalid.Node.Certificate[0], invalidDER}
+	previous := target.cred.Load()
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- target.ReloadCertificates(t.Context(), invalid) }()
+	session := gateway.preferredSession(target.id, false)
+	require.NotNil(t, session)
+	pong, err := session.request(t.Context(), opPing, []byte("during reload"), 32)
+	require.NoError(t, err)
+	require.Equal(t, "during reload", string(pong))
+	require.Error(t, <-reloaded)
+	require.Same(t, previous, target.cred.Load())
+	nodeCSR, err := pki.CreateCSR(labKey(f.ips[1]), pkix.Name{})
+	require.NoError(t, err)
+	renewed, err := identityCA.IssueNode(nodeCSR, target.id, now, now.Add(time.Hour/2))
+	require.NoError(t, err)
+	replacement := f.opts[1].Auth.Certificates
+	replacement.Node.Certificate = [][]byte{renewed.Raw, inter.Raw}
+	require.NoError(t, target.ReloadCertificates(t.Context(), replacement))
+	require.Equal(t, renewed.SerialNumber, target.cred.Load().nodeChain[0].SerialNumber)
 	intro := target.localIntroduction(target.policy.Load()).record
 	_, _, err = gateway.verifyIntroduction(t.Context(), gateway.policy.Load(), intro, nil)
 	require.NoError(t, err)

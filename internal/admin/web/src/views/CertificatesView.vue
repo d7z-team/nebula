@@ -331,7 +331,8 @@ const editors = computed<Record<string, string | false | undefined>>(() => {
   const rootActive = root.value && !root.value.Issue
   const clusterActive = clusters.value.some((c) => !c.Issue && !c.Archived)
   return {
-    ca: (!root.value || rootActive) && '添加签发者',
+    ca:
+      (!root.value || inventory.value.Issuers.some((i) => i.Limits && i.Limits.RemainingCADepth !== 0)) && '添加签发者',
     'new-identity': rootActive && '登记或签发身份',
     'new-pair': rootActive && clusterActive && '签发部署凭据',
     policy: row && (kind.value === 'identity' || kind.value === 'grant') && '编辑自动续约',
@@ -828,6 +829,15 @@ function canSign(issuer: string) {
                     解锁私钥
                   </NButton>
                 </dd>
+                <dt>扩展密钥用途</dt>
+                <dd>
+                  <ValueList v-if="ca.ExtendedKeyUsage?.length" :values="ca.ExtendedKeyUsage" />
+                  <span v-else>未限制</span>
+                </dd>
+                <template v-if="ca.Limits">
+                  <dt>可再委派的 CA 层数</dt>
+                  <dd>{{ ca.Limits.RemainingCADepth < 0 ? '不限' : ca.Limits.RemainingCADepth }}</dd>
+                </template>
                 <dt>节点访问地址</dt>
                 <dd class="copy-field">
                   <code>{{ ca.ServiceURL || '未配置' }}</code>
@@ -1093,7 +1103,7 @@ function canSign(issuer: string) {
       v-if="action === 'ca'"
       :issuers="inventory.Issuers"
       :busy="busy"
-      :initial-parent="ca && (ca.Cluster || ca.Role === 'identity-ca') && !ca.Issue ? ca.ID : undefined"
+      :initial-parent="ca && !ca.Archived && !ca.Issue ? ca : undefined"
       @submit="saveCA"
       @cancel="returnTo()"
     />

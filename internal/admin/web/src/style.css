@@ -393,6 +393,7 @@ small {
 }
 .file-tree,
 .file-detail {
+  container-type: inline-size;
   min-width: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -408,15 +409,18 @@ small {
   gap: var(--field-gap);
   overflow-wrap: anywhere;
 }
-.file-detail .n-descriptions table {
-  table-layout: fixed;
-}
-.file-detail .n-descriptions th {
-  width: clamp(6rem, 20vw, 10rem);
-}
 .cert {
   display: grid;
   gap: 8px;
+}
+@container (max-width: 28rem) {
+  .cert dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .cert dd + dt {
+    margin-top: 8px;
+  }
 }
 .code-view {
   flex: 1;

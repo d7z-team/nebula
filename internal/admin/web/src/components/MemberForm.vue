@@ -62,12 +62,20 @@ const form = reactive({
   NodePEM: '',
   GrantPEM: ''
 })
-const issuer = computed(() => (identity ? form.IdentityIssuer : form.Issuer))
-const external = computed(
-  () =>
-    !props.issuers.find((c) => c.ID === issuer.value)?.CanIssue ||
-    (props.kind === 'pair' && !props.issuers.find((c) => c.ID === form.IdentityIssuer)?.CanIssue)
+const signer = computed(() => props.issuers.find((i) => i.ID === form.Issuer))
+const identityCA = computed(() => props.issuers.find((c) => c.ID === form.IdentityIssuer))
+const signingCAs = computed(() =>
+  identity ? [identityCA.value] : grant ? [signer.value] : [identityCA.value, signer.value]
 )
+const external = computed(() => signingCAs.value.some((ca) => !ca?.CanIssue))
+const expiryLimit = computed(() => {
+  let limit: string | undefined
+  for (const ca of signingCAs.value) {
+    const end = ca?.Limits?.Expires
+    if (end && (!limit || Date.parse(end) < Date.parse(limit))) limit = end
+  }
+  return limit
+})
 watch(
   external,
   (v) => {
@@ -85,8 +93,6 @@ const methods = computed(() =>
         { value: 'import', label: '导入已签发证书' }
       ]
 )
-const signer = computed(() => props.issuers.find((i) => i.ID === form.Issuer))
-const identityCA = computed(() => props.issuers.find((c) => c.ID === form.IdentityIssuer))
 const identityPolicy = ref<RenewalPermission>({ Enabled: false }),
   grantPolicy = ref<RenewalPermission>({ Enabled: false })
 const newIdentity = !known && (identity || props.kind === 'pair')
@@ -123,6 +129,7 @@ const errors = computed(() => ({
 const invalid = computed(
   () =>
     (!identity && (!cluster.value || !form.Issuer)) ||
+    (method.value !== 'import' && expiry.value === null) ||
     Object.values(errors.value).flat().some(Boolean) ||
     deploy.value?.invalid
 )
@@ -251,7 +258,7 @@ function submit() {
         v-if="method !== 'import'"
         fallback="三个月，最长至签发链到期"
         :current="identity ? member?.Identity.Expires : !readmit ? member?.Grant?.Expires : undefined"
-        :limit="issuers.find((i) => i.ID === issuer)?.Expires"
+        :limit="expiryLimit"
         @change="(v) => (expiry = v)"
       />
       <section v-if="newIdentity || newGrant" class="form">
@@ -298,8 +305,7 @@ function submit() {
           busy ||
           invalid ||
           (method === 'csr' && (!form.CSR || !form.Fingerprint.trim())) ||
-          (method === 'import' && ((!grant && !form.NodePEM) || (!identity && !form.GrantPEM))) ||
-          (method !== 'import' && expiry === null)
+          (method === 'import' && ((!grant && !form.NodePEM) || (!identity && !form.GrantPEM)))
         "
       >
         {{

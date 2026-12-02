@@ -61,6 +61,8 @@ defineProps<{ decision: Decision; change?: MemberInput; name: string }>()
         </tr>
       </RecordTable>
     </section>
-    <NAlert v-if="!change && decision.Target.Kind === 'identity'" type="warning">根身份吊销会影响其他集群。</NAlert>
+    <NAlert v-if="!change && decision.Target.Kind === 'identity'" type="warning">
+      身份吊销会影响该节点参与的各集群。
+    </NAlert>
   </div>
 </template>

@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -74,24 +75,7 @@ func TestIssuanceBoundaries(t *testing.T) {
 	require.Equal(t, enroll.Name, leaf.Subject.CommonName)
 	require.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, leaf.ExtKeyUsage)
 	require.False(t, leaf.IsCA)
-	t.Run("issuer usages", func(t *testing.T) {
-		template := *inter
-		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
-		der, err := x509.CreateCertificate(rand.Reader, &template, root, interKey.Public(), key)
-		require.NoError(t, err)
-		limited, err := x509.ParseCertificate(der)
-		require.NoError(t, err)
-		issuing := Issuer{Chain: []*x509.Certificate{limited, root}, Signer: interKey}
-		_, err = issuing.IssueGrant(req, enroll)
-		require.NoError(t, err)
-		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-		der, err = x509.CreateCertificate(rand.Reader, &template, root, interKey.Public(), key)
-		require.NoError(t, err)
-		issuing.Chain[0], err = x509.ParseCertificate(der)
-		require.NoError(t, err)
-		_, err = issuing.IssueGrant(req, enroll)
-		require.Error(t, err)
-	})
+	require.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, inter.ExtKeyUsage)
 	for _, tc := range []struct {
 		name   string
 		change func(*Enrollment)
@@ -150,6 +134,7 @@ func TestIssuanceBoundaries(t *testing.T) {
 			require.Error(t, err)
 			tmpl, err := caTemplate(site)
 			require.NoError(t, err)
+			tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
 			der, err := x509.CreateCertificate(rand.Reader, tmpl, root, interKey.Public(), key)
 			require.NoError(t, err)
 			external, err := x509.ParseCertificate(der)
@@ -396,6 +381,132 @@ func TestNodeAndGrantProof(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = VerifyObjectSignature(tampered, "private", "introduction")
 	require.Error(t, err)
+}
+
+func TestCAUsageConstraints(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	rootKey, err := GenerateKey("ed25519")
+	require.NoError(t, err)
+	profile := CAProfile{Subject: pkix.Name{CommonName: "Root"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), MaxPathLen: 2}
+	root, err := CreateRoot(rootKey, profile)
+	require.NoError(t, err)
+	authority := Issuer{Chain: []*x509.Certificate{root}, Signer: rootKey}
+	caKey, err := GenerateKey("ed25519")
+	require.NoError(t, err)
+	csr, err := CreateCSR(caKey, pkix.Name{})
+	require.NoError(t, err)
+	approved := sha256.Sum256(csr.RawSubjectPublicKeyInfo)
+	profile.Subject.CommonName, profile.MaxPathLen = "Identity CA", 1
+	identity, err := authority.IssueCA(csr, profile, approved)
+	require.NoError(t, err)
+	profile.Subject.CommonName = "Cluster CA"
+	profile.Scope = &Scope{Network: "lab", Cluster: true}
+	profile.PermittedIPs = []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}
+	cluster, err := authority.IssueCA(csr, profile, approved)
+	require.NoError(t, err)
+	nodeKey, err := GenerateKey("ed25519")
+	require.NoError(t, err)
+	req, err := CreateCSR(nodeKey, pkix.Name{})
+	require.NoError(t, err)
+	peer := PeerID(sha256.Sum256(req.RawSubjectPublicKeyInfo))
+	node, err := (Issuer{Chain: []*x509.Certificate{identity, root}, Signer: caKey}).IssueNode(req, peer, now, root.NotAfter)
+	require.NoError(t, err)
+	enrollment := Enrollment{Name: "edge", PublicKeyHash: peer, IPv4: netip.MustParseAddr("10.13.0.1"), IPv6: netip.MustParseAddr("fd13::1"), Scope: Scope{Network: "lab"}, NotBefore: now, NotAfter: root.NotAfter}
+	grant, err := (Issuer{Chain: []*x509.Certificate{cluster, root}, Signer: caKey}).IssueGrant(req, enrollment)
+	require.NoError(t, err)
+	rootTemplate := *root
+	rootTemplate.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
+	der, err := x509.CreateCertificate(rand.Reader, &rootTemplate, &rootTemplate, rootKey.Public(), rootKey)
+	require.NoError(t, err)
+	wrongRoot, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	_, err = (Issuer{Chain: []*x509.Certificate{cluster, wrongRoot}, Signer: caKey}).IssueGrant(req, enrollment)
+	require.Error(t, err, "grant issuance must enforce the root profile")
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+
+	for _, ca := range []*x509.Certificate{identity, cluster} {
+		t.Run(ca.Subject.CommonName, func(t *testing.T) {
+			otherUsages := identity.ExtKeyUsage
+			subProfile := CAProfile{Subject: pkix.Name{CommonName: "Leaf issuer"}, NotBefore: profile.NotBefore, NotAfter: profile.NotAfter}
+			if ca == identity {
+				otherUsages = cluster.ExtKeyUsage
+			} else {
+				subProfile.PermittedIPs = profile.PermittedIPs
+			}
+			subordinate, err := (Issuer{Chain: []*x509.Certificate{ca, root}, Signer: caKey}).IssueCA(csr, subProfile, approved)
+			require.NoError(t, err)
+			subIssuer := Issuer{Chain: []*x509.Certificate{subordinate, ca, root}, Signer: caKey}
+			var subLeaf *x509.Certificate
+			if ca == identity {
+				subLeaf, err = subIssuer.IssueNode(req, peer, now, root.NotAfter)
+			} else {
+				subLeaf, err = subIssuer.IssueGrant(req, enrollment)
+			}
+			require.NoError(t, err)
+			for _, tc := range []struct {
+				name    string
+				usages  []x509.ExtKeyUsage
+				unknown []asn1.ObjectIdentifier
+				valid   bool
+			}{
+				{"valid", ca.ExtKeyUsage, nil, true},
+				{"missing", nil, nil, false},
+				{"any", []x509.ExtKeyUsage{x509.ExtKeyUsageAny}, nil, false},
+				{"mixed", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageCodeSigning}, nil, false},
+				{"extra", append(slices.Clone(ca.ExtKeyUsage), x509.ExtKeyUsageOCSPSigning), nil, false},
+				{"unknown", ca.ExtKeyUsage, []asn1.ObjectIdentifier{{1, 2, 3, 4}}, false},
+				{"client-only", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, false},
+				{"other-role", otherUsages, nil, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					template := *ca
+					template.ExtKeyUsage, template.UnknownExtKeyUsage = tc.usages, tc.unknown
+					for _, extension := range ca.Extensions {
+						if extension.Id.Equal(meshOID) {
+							template.ExtraExtensions = append(template.ExtraExtensions, extension)
+						}
+					}
+					der, err := x509.CreateCertificate(rand.Reader, &template, root, caKey.Public(), rootKey)
+					require.NoError(t, err)
+					candidate, err := x509.ParseCertificate(der)
+					require.NoError(t, err)
+					issuing := Issuer{Chain: []*x509.Certificate{candidate, root}, Signer: caKey}
+					assertResult := require.Error
+					if tc.valid {
+						assertResult = require.NoError
+					}
+					assertResult(t, issuing.Validate(now), "issuer validation")
+					evidence := []*x509.Certificate{grant, cluster, node, identity}
+					if ca == identity {
+						_, err = issuing.IssueNode(req, peer, now, root.NotAfter)
+						assertResult(t, err, "identity issuance")
+						for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth} {
+							_, _, err = VerifyNode([]*x509.Certificate{node, candidate}, root, usage, now)
+							assertResult(t, err, "direct identity verification, usage %s", usage)
+							_, _, err = VerifyNode([]*x509.Certificate{subLeaf, subordinate, candidate}, root, usage, now)
+							assertResult(t, err, "delegated identity verification, usage %s", usage)
+						}
+						evidence[3] = candidate
+					} else {
+						_, err = issuing.IssueGrant(req, enrollment)
+						assertResult(t, err, "grant issuance")
+						pin, err := ReadClusterCA(candidate)
+						require.NoError(t, err)
+						_, err = VerifyGrant([]*x509.Certificate{grant, candidate}, roots, pin, peer, now)
+						assertResult(t, err, "direct grant verification")
+						_, err = VerifyGrant([]*x509.Certificate{subLeaf, subordinate, candidate}, roots, pin, peer, now)
+						assertResult(t, err, "delegated grant verification")
+						evidence[1] = candidate
+					}
+					pin, err := ReadClusterCA(evidence[1])
+					require.NoError(t, err)
+					_, _, _, err = VerifyObjectSigner(evidence, root, pin, now)
+					assertResult(t, err, "CMS signer verification")
+				})
+			}
+		})
+	}
 }
 
 func TestFullCRLSizeBoundary(t *testing.T) {

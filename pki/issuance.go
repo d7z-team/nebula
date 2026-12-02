@@ -25,6 +25,7 @@ type Issuer struct {
 
 // CAProfile specifies an issuing authority's validity, name and delegation limits.
 // MaxPathLen of zero permits leaf issuance only. Use -1 for an unconstrained depth.
+// IssueCA assigns TLS usages to identity CAs and codeSigning to mesh authorization CAs.
 type CAProfile struct {
 	Subject             pkix.Name
 	NotBefore, NotAfter time.Time
@@ -61,10 +62,10 @@ func (ca Issuer) authority(at time.Time) (*x509.Certificate, error) {
 	if ca.CRLURL != "" && !ValidCRLURL(ca.CRLURL) {
 		return nil, errors.New("invalid HTTPS CRL distribution point")
 	}
-	return validatePath(ca.Chain, at)
+	return validateIssuerPath(ca.Chain, at)
 }
 
-func validatePath(chain []*x509.Certificate, at time.Time) (*x509.Certificate, error) {
+func validateIssuerPath(chain []*x509.Certificate, at time.Time) (*x509.Certificate, error) {
 	if len(chain) == 0 {
 		return nil, errors.New("empty issuer chain")
 	}
@@ -92,7 +93,7 @@ func (ca Issuer) Validate(at time.Time) error {
 
 // ValidateIssuerChain verifies a public delegation path ending at the trusted root.
 func ValidateIssuerChain(chain []*x509.Certificate, at time.Time) error {
-	leaf, err := validatePath(chain, at)
+	leaf, err := validateIssuerPath(chain, at)
 	if err != nil {
 		return err
 	}
@@ -108,15 +109,10 @@ func ValidateIssuerChain(chain []*x509.Certificate, at time.Time) error {
 		return err
 	}
 	if cluster == nil {
-		for _, c := range chain {
-			if !ordinaryCA(c) {
-				return errors.New("invalid identity issuer path")
-			}
+		if err := validateIdentityIssuers(chain); err != nil {
+			return err
 		}
 	} else {
-		if cluster != chain[len(chain)-2] {
-			return errors.New("expected cluster CA directly below root")
-		}
 		if _, err = ReadClusterCA(cluster); err != nil {
 			return err
 		}
@@ -291,6 +287,14 @@ func (ca Issuer) IssueCA(csr *x509.CertificateRequest, p CAProfile, approvedKeyH
 	if err != nil {
 		return nil, err
 	}
+	if cluster != nil || p.Scope != nil && p.Scope.Cluster {
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
+	} else {
+		if err := validateIdentityIssuers(ca.Chain); err != nil {
+			return nil, err
+		}
+		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+	}
 	if err := checkDelegatedRanges(c, ca.Chain, cluster != nil); err != nil {
 		return nil, err
 	}
@@ -359,15 +363,10 @@ func (ca Issuer) IssueNode(csr *x509.CertificateRequest, approved [32]byte, star
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range ca.Chain {
-		if !ordinaryCA(c) {
-			return nil, errors.New("ordinary identity issuer required")
-		}
-	}
-	root := ca.Chain[len(ca.Chain)-1]
-	if err := ValidateRoot(root); err != nil {
+	if err := validateIdentityIssuers(ca.Chain); err != nil {
 		return nil, err
 	}
+	root := ca.Chain[len(ca.Chain)-1]
 	if err := verifyRequest(csr, approved); err != nil {
 		return nil, err
 	}
