@@ -162,17 +162,33 @@ wait_crl() {
 }
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=service -addext 'subjectAltName=IP:192.0.2.2' -keyout https.key -out https.pem
 export SSL_CERT_FILE="$lab/https.pem"
-ip netns exec b python3 -u -c 'import functools,http.server,ssl
-class Handler(http.server.SimpleHTTPRequestHandler):
- def end_headers(self):
+# Content validators distinguish CRLs published within the same second.
+cat > crl-server.py <<'PY'
+import hashlib,http.server,pathlib,ssl,sys
+class Handler(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  if self.path not in ("/root.crl","/cluster.crl"):
+   self.send_error(404)
+   return
+  data=pathlib.Path("public"+self.path).read_bytes()
+  tag='"'+hashlib.sha256(data).hexdigest()+'"'
+  unchanged=self.headers.get("If-None-Match")==tag
+  self.send_response(304 if unchanged else 200)
+  self.send_header("ETag",tag)
   self.send_header("Cache-Control","max-age=60")
-  super().end_headers()
-server=http.server.ThreadingHTTPServer(("192.0.2.2",8081),functools.partial(Handler,directory="public"))
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain("https.pem","https.key")
-server.socket=ctx.wrap_socket(server.socket,server_side=True)
+  self.send_header("Content-Type","application/pkix-crl")
+  self.send_header("Content-Length",str(len(data)))
+  self.end_headers()
+  if not unchanged: self.wfile.write(data)
+server=http.server.ThreadingHTTPServer((sys.argv[1],int(sys.argv[2])),Handler)
+if len(sys.argv)>3:
+ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ ctx.load_cert_chain("https.pem","https.key")
+ server.socket=ctx.wrap_socket(server.socket,server_side=True)
 print("ready")
-server.serve_forever()' > crl-http.log 2>&1 &
+server.serve_forever()
+PY
+ip netns exec b python3 -u crl-server.py 192.0.2.2 8081 tls > crl-http.log 2>&1 &
 wait_log crl-http '^ready'
 # Bring the contact online after the client has observed a failed attempt.
 start a
@@ -190,10 +206,7 @@ grep -Eq '^Preferred path: (tcp|udp) ' status.log
 ping_from b 10.13.0.3
 ping_from a 10.13.0.3
 ping_from a 10.13.0.200
-ip netns exec b python3 -u -c 'import functools,http.server
-server=http.server.ThreadingHTTPServer(("10.13.0.2",8082),functools.partial(http.server.SimpleHTTPRequestHandler,directory="public"))
-print("ready")
-server.serve_forever()' > crl-mesh.log 2>&1 &
+ip netns exec b python3 -u crl-server.py 10.13.0.2 8082 > crl-mesh.log 2>&1 &
 crl_mesh_pid=$!
 wait_log crl-mesh '^ready$'
 ip netns exec b python3 -u -c 'import socket
@@ -237,7 +250,6 @@ start a
 wait_log a '^connected .* at tcp://192[.]0[.]2[.]3:4242$'
 ping_from a 198.51.100.2
 ping_from a 10.13.0.2
-sleep 1
 publish cluster
 kill -HUP "$nodepid"
 wait_log a "^reload "
