@@ -55,18 +55,24 @@ path_policy:
 
 ## 证书服务
 
-签发者配置了 HTTPS CRL 地址时，子证书在标准 `cRLDistributionPoints` 扩展中携带该地址。根作为固定信任锚。首次使用身份链或授权链时，节点通过宿主网络取得各级名单，核验签发者、签名、时间、编号与序列号。[签发配置](pki.md#签发证书) · [服务端设置](admin.md#证书服务)
+签发者配置的多个 CRL URI 写入子证书的标准 `cRLDistributionPoints` 扩展。集群内使用数字 IP 的 HTTP 地址，外部使用 HTTPS。首次准入通过外部入口取得整链名单，核验签发者、签名、时间、编号与序列号；正常运行可复用已认证路径访问内网入口。根作为固定信任锚。[签发配置](pki.md#签发证书) · [服务端设置](admin.md#证书服务)
 
 ## 在线续约
 
-`pki.renew` 按角色指定续约服务的 HTTPS 基址，可含反向代理路径。仅配置已获准续约的角色。
+`pki.renew` 按角色指定有序的服务基址列表，可含反向代理路径。HTTP 仅通过当前集群访问数字 IP；HTTPS 使用宿主网络并正常验证服务端证书。仅配置已获准续约的角色。
 
 ```yaml
 pki:
   renew:
-    identity: https://identity.example.org/waysplice
-    grant: https://cluster.example.org/waysplice
+    identity:
+      - http://10.13.0.10:8080
+      - https://identity.example.org/waysplice
+    grant:
+      - http://[fd13::a]:8080
+      - https://cluster.example.org/waysplice
 ```
+
+按列表顺序尝试入口。默认强制模式下，两条证书链的每张非根证书及每个启用的续约角色都须有 HTTPS 恢复入口。内网不可用或 CRL 失效时通过外部入口恢复，HTTP 不回退到宿主网络。
 
 两张叶各自在有效期约三分之二时错峰续约，分别重试。节点须有权限替换对应 PEM 文件。更新基址后重启。[续约许可](admin.md#在线续约) · [恢复方法](serve.md#在线续约恢复)
 
@@ -78,4 +84,6 @@ pki:
 | `trust.deny_peers` | 空列表 | 按 PeerID 拒绝公钥及其同钥续签。 |
 | `trust.deny_certificates` | 空列表 | 每项为单张 PEM 文件的路径，按 DER 匹配身份链或授权链上的证书。 |
 
-名单仅在进程内按 HTTP 缓存规则复用。`max-age` 或 `Expires` 决定新鲜期，扣除响应年龄，且使用期限以签名的 `nextUpdate` 为上限。缓存需要复核时，请求指示代理向源站验证。签名仍有效且有 ETag 或 Last-Modified 时使用条件请求，304 可更新 HTTP 缓存期限。签名已到期时重新获取完整名单。`no-store` 使后续准入重新获取名单。吊销索引容量不足时，两种模式均拒绝依赖该签发者的准入，直到能够接纳有效名单。手动规则可热重载。[状态与复核](serve.md#证书吊销) · [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111)
+HTTP 入口仅在集群就绪且已有目标认证路径时使用。netstack 复用已有 gVisor 栈，Linux TUN 拨号绑定设备，宿主 VPN 可通过 `service.Options.DialMeshTCP` 提供受约束的拨号器。
+
+名单仅在进程内按 HTTP 缓存规则复用。`max-age` 或 `Expires` 决定新鲜期，扣除响应年龄，且使用期限以签名的 `nextUpdate` 为上限。缓存按 URL 隔离，编号及已知撤权按签发者统一维护。缓存需要复核时，请求指示代理向源站验证。签名仍有效且有 ETag 或 Last-Modified 时使用条件请求，304 可更新 HTTP 缓存期限。签名已到期时重新获取完整名单。`no-store` 使后续准入重新获取名单。吊销索引容量不足时，两种模式均拒绝依赖该签发者的准入，直到能够接纳有效名单。手动规则可热重载。[状态与复核](serve.md#证书吊销) · [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111)

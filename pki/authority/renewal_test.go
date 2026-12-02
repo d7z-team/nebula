@@ -73,6 +73,9 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	front := httptest.NewTLSServer(http.StripPrefix("/issuer", proxy))
 	defer front.Close()
 	base := front.URL + "/issuer"
+	mirror := httptest.NewTLSServer(http.StripPrefix("/issuer", w.CertificateHandler()))
+	defer mirror.Close()
+	bases := []string{"http://10.13.0.2:8080", base, mirror.URL + "/issuer"}
 	var parent pki.Issuer
 	var ca []pki.Issuer
 	now := time.Now().UTC().Truncate(time.Second)
@@ -90,8 +93,12 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 		if input.ID == "identity-ca" {
 			password = "test identity"
 		}
-		w.call("POST", "issuers", authorityInput{ID: input.ID, Parent: input.Parent, IdentityCA: input.IdentityCA, DistributionPoint: pkihttp.CRLURL(base, pkihttp.Fingerprint(cert.Raw)), Certificate: string(certificatePEM(cert.Raw)), Key: string(encoded), Password: password, FirstCRL: true}, 201)
-		parent = pki.Issuer{CRLURL: pkihttp.CRLURL(base, pkihttp.Fingerprint(cert.Raw)), Signer: key, Chain: append([]*x509.Certificate{cert}, parent.Chain...)}
+		points := make([]string, 0, len(bases))
+		for _, entry := range bases {
+			points = append(points, pkihttp.CRLURL(entry, pkihttp.Fingerprint(cert.Raw)))
+		}
+		w.call("POST", "issuers", authorityInput{ID: input.ID, Parent: input.Parent, IdentityCA: input.IdentityCA, DistributionPoints: points, Certificate: string(certificatePEM(cert.Raw)), Key: string(encoded), Password: password, FirstCRL: true}, 201)
+		parent = pki.Issuer{CRLURLs: points, Signer: key, Chain: append([]*x509.Certificate{cert}, parent.Chain...)}
 		ca = append(ca, parent)
 	}
 	key, err := pki.GenerateKey("ed25519")
@@ -144,7 +151,7 @@ func TestChaosRenewalThroughProxy(t *testing.T) {
 	require.Equal(t, 403, code)
 	memberPath := "members/" + peer.String()
 	horizon := now.Add(time.Hour)
-	w.call("PUT", "workspace/service", map[string]string{"URL": base}, 204)
+	w.call("PUT", "workspace/service", map[string]any{"URLs": bases}, 204)
 	permission := renewalPermission{Enabled: true, Until: &horizon}
 	w.call("PUT", memberPath+"/renewal/identity", permission, 204)
 	w.call("PUT", memberPath+"/renewal/grant?cluster=cluster", permission, 204)

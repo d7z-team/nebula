@@ -22,9 +22,9 @@ import (
 )
 
 type authority struct {
-	ExternalService    string   `json:",omitempty"`
+	ExternalServices   []string `json:",omitempty"`
 	DefaultStaticPeers []string `json:",omitempty"`
-	DistributionPoint  string   `json:",omitempty"`
+	DistributionPoints []string `json:",omitempty"`
 	Parent             string
 	Cert, CRL          []byte
 	Alias              string
@@ -39,8 +39,8 @@ type issuerStore struct {
 	unlocked *sync.Map
 }
 type parsedAuthority struct {
-	serviceURL     string
-	crlURL         string
+	serviceURLs    []string
+	crlURLs        []string
 	effectiveScope pki.Scope
 	authority
 	cert      *x509.Certificate
@@ -89,15 +89,21 @@ func (s *issuerStore) get(id string) (*parsedAuthority, error) {
 		scope.Cluster = false
 	}
 	a.effectiveScope = scope
-	a.serviceURL = record.ExternalService
+	a.serviceURLs = record.ExternalServices
 	if s.tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
-		a.serviceURL = string(s.tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
-	} else if a.serviceURL == "" && a.Parent != "" && s.tx.Bucket([]byte(signers)).Get([]byte(a.Parent)) == nil {
-		a.serviceURL = parent.serviceURL
+		if data := s.tx.Bucket([]byte(settings)).Get([]byte("serviceURLs")); data != nil {
+			if err := json.Unmarshal(data, &a.serviceURLs); err != nil {
+				return nil, err
+			}
+		}
+	} else if len(a.serviceURLs) == 0 && a.Parent != "" && s.tx.Bucket([]byte(signers)).Get([]byte(a.Parent)) == nil {
+		a.serviceURLs = parent.serviceURLs
 	}
-	a.crlURL = a.DistributionPoint
-	if a.crlURL == "" && a.serviceURL != "" {
-		a.crlURL = pkihttp.CRLURL(a.serviceURL, pkihttp.Fingerprint(record.Cert))
+	a.crlURLs = a.DistributionPoints
+	if len(a.crlURLs) == 0 {
+		for _, base := range a.serviceURLs {
+			a.crlURLs = append(a.crlURLs, pkihttp.CRLURL(base, pkihttp.Fingerprint(record.Cert)))
+		}
 	}
 	if s.loaded == nil {
 		s.loaded = make(map[string]*parsedAuthority)
@@ -171,11 +177,11 @@ func (s *issuerStore) path(id string, child *x509.Certificate) (pki.Issuer, erro
 		}
 		// An unpublished local issuer owns its withdrawal records. NextUpdate
 		// governs distributed lists and copies obtained from external issuers.
-		if !now.Before(a.list.NextUpdate) && (a.crlURL != "" || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
+		if !now.Before(a.list.NextUpdate) && (len(a.crlURLs) > 0 || s.tx.Bucket([]byte(signers)).Get([]byte(id)) == nil) {
 			return path, fmt.Errorf("refresh the expired %s CRL", id)
 		}
 		if len(path.Chain) == 0 {
-			path.CRLURL = a.crlURL
+			path.CRLURLs = a.crlURLs
 		}
 		path.Chain = append(path.Chain, a.cert)
 		child, id = a.cert, a.Parent
@@ -200,7 +206,8 @@ func (s *issuerStore) grantIssuer(id, clusterID string, grant *x509.Certificate)
 }
 
 type authorityInput struct {
-	ID, Parent, Network, DistributionPoint       string
+	ID, Parent, Network                          string
+	DistributionPoints                           []string
 	IdentityCA                                   bool
 	MaxPathLen                                   int `json:",omitempty"`
 	Prefixes, Routes, Pools                      []netip.Prefix
@@ -272,10 +279,16 @@ func (store *issuerStore) addAuthority(in authorityInput) error {
 		}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if in.DistributionPoint != "" && !pki.ValidCRLURL(in.DistributionPoint) {
-		return errors.New("invalid HTTPS CRL distribution point")
+	record := authority{Parent: in.Parent}
+	for _, point := range in.DistributionPoints {
+		point = strings.TrimSpace(point)
+		if !pki.ValidCRLURL(point) {
+			return errors.New("invalid CRL distribution point")
+		}
+		if !slices.Contains(record.DistributionPoints, point) {
+			record.DistributionPoints = append(record.DistributionPoints, point)
+		}
 	}
-	record := authority{Parent: in.Parent, DistributionPoint: in.DistributionPoint}
 	var signer crypto.Signer
 	var key []byte
 	var cert *x509.Certificate

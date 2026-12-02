@@ -3,15 +3,12 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"gopkg.d7z.net/waysplice"
@@ -27,9 +24,10 @@ var errRestoreCredentials = errors.New("could not restore active credentials aft
 
 type renewalJob struct {
 	localapi.RenewalStatus
-	base, path string
-	domain     []byte
-	leaf       *x509.Certificate
+	bases  []string
+	path   string
+	domain []byte
+	leaf   *x509.Certificate
 }
 
 func (j *renewalJob) schedule(set waysplice.LocalCertificates) {
@@ -43,33 +41,6 @@ func (j *renewalJob) schedule(set waysplice.LocalCertificates) {
 	j.NextAttempt = pkihttp.WindowStart(j.leaf).Add(lifetime / 32 / 256 * time.Duration(pkihttp.Digest(raw)[0]))
 	j.LastError = ""
 	j.State = "scheduled"
-}
-
-func (j *renewalJob) fetch(ctx context.Context, client *http.Client, set waysplice.LocalCertificates) ([]byte, error) {
-	base := strings.TrimRight(j.base, "/")
-	data, err := pkihttp.Post(ctx, client, base+"/v1/challenge", nil)
-	if err != nil {
-		return nil, err
-	}
-	var challenge string
-	if err = json.Unmarshal(data, &challenge); err != nil || challenge == "" {
-		return nil, errors.New("invalid issuer challenge")
-	}
-	node := set.Node.Certificate[0]
-	target := node
-	if j.Role == pkihttp.Grant {
-		target = set.Grant[0]
-	}
-	b := pkihttp.Binding{Role: j.Role, Authority: pkihttp.Digest(j.domain), Node: pkihttp.Digest(node), Target: pkihttp.Digest(target), Challenge: challenge}
-	csr, err := b.Sign(set.Node.PrivateKey.(crypto.Signer))
-	if err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(pkihttp.Request{Node: node, CSR: csr})
-	if err != nil {
-		return nil, err
-	}
-	return pkihttp.Post(ctx, client, base+"/v1/renew/"+j.Role, payload)
 }
 
 // install runs on the monitor along with manual reloads and revocation changes.

@@ -228,7 +228,7 @@ func TestServeCheckConfiguration(t *testing.T) {
 		{"static_peers: [tcp://127.0.0.1:0]", "static_peers"},
 		{"forwards: {host_to_mesh: [{protocol: udp, listen: '127.0.0.1:5300', target: '[fd13::2%eth0]:53'}]}", "invalid service"},
 		{"interface: {mode: kernel}", "unknown mode"},
-		{"pki: {renew: {identity: http://invalid.test}}", "pki.renew"},
+		{"pki: {renew: {identity: [http://invalid.test]}}", "pki.renew"},
 		{"transport: {lstn: {}}", "field lstn"},
 		{"static_peers: []\n---\n{}", "single YAML document"},
 		{"routes: {advertise: [192.0.2.0/24]}", "outside local grant"},

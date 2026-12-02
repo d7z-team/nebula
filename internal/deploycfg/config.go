@@ -16,11 +16,11 @@ import (
 
 // PKI selects the node credentials and optional online certificate service.
 type PKI struct {
-	RootCA string            `yaml:"root_ca,omitempty"`
-	Cert   string            `yaml:",omitempty"`
-	Key    string            `yaml:",omitempty"`
-	Grant  string            `yaml:",omitempty"`
-	Renew  map[string]string `yaml:",omitempty"`
+	RootCA string              `yaml:"root_ca,omitempty"`
+	Cert   string              `yaml:",omitempty"`
+	Key    string              `yaml:",omitempty"`
+	Grant  string              `yaml:",omitempty"`
+	Renew  map[string][]string `yaml:",omitempty"`
 }
 
 // File contains the settings emitted by the signing workspace.

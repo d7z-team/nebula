@@ -1,5 +1,20 @@
 import ipaddr from 'ipaddr.js'
 
+export function certificateURLIssue(raw: string, distributionPoint = false) {
+  const value = raw.trim()
+  if (!value) return ''
+  if (!/^https?:\/\/[^/?#@\\\s]+(?:[/?][^#]*)?$/.test(value) || !URL.canParse(value))
+    return '请填写完整的证书服务地址。'
+  const url = new URL(value)
+  if (!distributionPoint && url.search) return '服务基址不能包含查询参数。'
+  if (url.protocol === 'http:') {
+    const parsed = socketIP(url.hostname.replace(/^\[|\]$/g, ''), false)
+    if (!parsed || ['loopback', 'linkLocal', 'multicast', 'unspecified', 'broadcast'].includes(parsed.ip.range()))
+      return 'HTTP 须使用集群 IP。'
+  }
+  return ''
+}
+
 export type NetworkKind = 'prefix' | 'address' | 'group' | 'endpoint'
 interface Limits {
   family?: 'ipv4' | 'ipv6'

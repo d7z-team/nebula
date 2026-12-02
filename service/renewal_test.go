@@ -73,3 +73,14 @@ func TestRenewalRecoveryStatus(t *testing.T) {
 		require.Equal(t, originalSchedule, job.RenewalStatus)
 	}
 }
+
+func TestRenewalEndpointConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.yml")
+	require.NoError(t, os.WriteFile(path, []byte("pki:\n  renew:\n    identity:\n      - http://10.13.0.10:8080/\n      - https://identity.example/prefix/\n      - http://10.13.0.10:8080\n"), 0o600))
+	cfg, err := readSettings(path)
+	require.NoError(t, err)
+	require.Equal(t, []string{"http://10.13.0.10:8080", "https://identity.example/prefix"}, cfg.PKI.Renew["identity"])
+	require.NoError(t, os.WriteFile(path, []byte("pki: {renew: {identity: [http://10.13.0.10:8080]}}\n"), 0o600))
+	_, err = readSettings(path)
+	require.ErrorContains(t, err, "requires an HTTPS recovery service")
+}

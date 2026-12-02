@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -19,8 +20,8 @@ import (
 type Issuer struct {
 	Chain  []*x509.Certificate
 	Signer crypto.Signer
-	// CRLURL is the optional HTTPS distribution point written into issued certificates.
-	CRLURL string
+	// CRLURLs are the distribution points written into issued certificates, in preference order.
+	CRLURLs []string
 }
 
 // CAProfile specifies an issuing authority's validity, name and delegation limits.
@@ -49,18 +50,25 @@ type Enrollment struct {
 	NotBefore, NotAfter time.Time
 }
 
-// ValidCRLURL reports whether a certificate distribution point is an absolute HTTPS URI.
+// ValidCRLURL validates HTTPS and numeric-IP HTTP distribution points.
+// The HTTP transport must enforce the destination's mesh scope.
 func ValidCRLURL(point string) bool {
 	u, err := url.Parse(point)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	return u.Scheme == "https" || u.Scheme == "http" && err == nil && ip.IsGlobalUnicast() && !ip.Is4In6() && ip.Zone() == ""
 }
 
 func (ca Issuer) authority(at time.Time) (*x509.Certificate, error) {
 	if len(ca.Chain) == 0 || ca.Chain[0] == nil || !MatchesKey(ca.Signer, ca.Chain[0]) {
 		return nil, errors.New("issuer key mismatch")
 	}
-	if ca.CRLURL != "" && !ValidCRLURL(ca.CRLURL) {
-		return nil, errors.New("invalid HTTPS CRL distribution point")
+	for _, point := range ca.CRLURLs {
+		if !ValidCRLURL(point) {
+			return nil, errors.New("invalid CRL distribution point")
+		}
 	}
 	return validateIssuerPath(ca.Chain, at)
 }
@@ -134,8 +142,10 @@ func (ca Issuer) signCertificate(template, issuer *x509.Certificate, subjectKey 
 	if !template.NotAfter.After(template.NotBefore) || template.NotBefore.Before(issuer.NotBefore) || template.NotAfter.After(issuer.NotAfter) {
 		return nil, errors.New("invalid certificate interval")
 	}
-	if ca.CRLURL != "" {
-		template.CRLDistributionPoints = []string{ca.CRLURL}
+	for _, point := range ca.CRLURLs {
+		if !slices.Contains(template.CRLDistributionPoints, point) {
+			template.CRLDistributionPoints = append(template.CRLDistributionPoints, point)
+		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, issuer, subjectKey, ca.Signer)
 	if err != nil {

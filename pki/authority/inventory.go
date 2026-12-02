@@ -30,9 +30,10 @@ type issuerView struct {
 	ExtendedKeyUsage     []string
 	Limits               *signingLimits `json:",omitempty"`
 	CRLBytes, CRLEntries int
-	ExternalService      string
-	DistributionPoint    string
-	ServiceURL, KeyState string
+	ExternalServices     []string
+	DistributionPoints   []string
+	ServiceURLs          []string
+	KeyState             string
 	DefaultStaticPeers   []string `json:",omitempty"`
 	certificateView
 	ID, Parent, Cluster, Network, Number string
@@ -74,7 +75,7 @@ type memberDetails struct {
 }
 type inventory struct {
 	AllowUnknownRevocation bool
-	ServiceURL             string
+	ServiceURLs            []string
 	Issuers                []issuerView
 	Members                []memberSummary
 	Pending                []withdrawal
@@ -95,7 +96,11 @@ func (v *inventory) load(store *issuerStore) error {
 	tx := store.tx
 	*v = inventory{Issuers: []issuerView{}, Members: []memberSummary{}, Pending: []withdrawal{}}
 	v.AllowUnknownRevocation = tx.Bucket([]byte(settings)).Get([]byte("optionalCRL")) != nil
-	v.ServiceURL = string(tx.Bucket([]byte(settings)).Get([]byte("serviceURL")))
+	if data := tx.Bucket([]byte(settings)).Get([]byte("serviceURLs")); data != nil {
+		if err := json.Unmarshal(data, &v.ServiceURLs); err != nil {
+			return err
+		}
+	}
 	issues := map[string]string{}
 	limits := map[string]*signingLimits{}
 	err := tx.Bucket([]byte(authorities)).ForEach(func(k, _ []byte) error {
@@ -187,7 +192,7 @@ func (v *inventory) load(store *issuerStore) error {
 			Limits:           limits[id],
 			certificateView:  row, ID: id, Parent: a.Parent, Network: scope.Network,
 			Routes: scope.RoutedPrefixes, Pools: scope.AnycastPools, DefaultStaticPeers: a.DefaultStaticPeers,
-			ExternalService: a.ExternalService, DistributionPoint: a.crlURL, ServiceURL: a.serviceURL,
+			ExternalServices: a.ExternalServices, DistributionPoints: a.crlURLs, ServiceURLs: a.serviceURLs,
 			Number: list.Number.String(), From: list.ThisUpdate, NextUpdate: list.NextUpdate,
 			CRLBytes: len(list.Raw), CRLEntries: len(list.RevokedCertificateEntries),
 		}

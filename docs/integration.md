@@ -39,9 +39,11 @@ return svc.Wait()
 
 Android 宿主可包装 VPN 文件描述符，iOS 宿主可将 packet flow 桥接为整包读写。平台负责 VPN 授权、路由安装及物理网络选择。全隧道部署通过 `SocketControl` 在绑定或连接前将物理 UDP、TCP 和宿主侧续约、CRL（含 DNS）套接字排除在隧道外。使用该回调时，YAML 的 `transport.socket_mark` 留空。[接口契约](../service/service.go) · [双向收发与设备重启测试](../service/external_test.go)
 
+需要通过宿主 VPN 访问集群 HTTP 证书服务时，提供 `service.Options.DialMeshTCP`。该回调必须遵守 context，只经 VPN 拨号，失败时返回错误；物理网络的选择仍由 `SocketControl` 负责。省略时使用外部 HTTPS 入口。原生 TUN 和 netstack 模式自动提供集群拨号能力。
+
 ## 嵌入证书服务
 
-在签发端导入 `gopkg.d7z.net/waysplice/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的 HTTPS 入口。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，签发前设置带前缀的对外地址，续约角色使用相应 HTTPS 基址。
+在签发端导入 `gopkg.d7z.net/waysplice/pki/authority`。调用 `authority.Open(dir)` 独占签发工作目录，按需用 `ws.Unlock(id, password)` 解锁签发密钥。将 `ws.CertificateHandler()` 挂载到节点可达的集群 HTTP 或外部 HTTPS 入口。HTTP 必须由集群套接字承载，或经 TCP 映射终止在同机回环监听。采用路径前缀时，用 `http.StripPrefix` 或反代在转发时去掉前缀，签发前设置带前缀的对外地址，续约角色使用相应的基址列表。
 
 `ws.ManagementHandler(token, issuerAddress)` 验证 Bearer 凭据后提供签发、撤权和解锁。用 `crypto/rand` 生成 32 字节令牌，通过私有渠道交付其十六进制文本。第二个参数是节点证书服务的监听地址，未挂载时传空字符串。两个处理器共享工作目录及本进程中已解锁的签名器。获取 `CertificateHandler()` 时开始名单维护。关闭时先停止 HTTP 服务，等待在途请求结束，再调用 `ws.Close()`。[可运行的 HTTPS 示例](../examples/authority/main.go) · [命令行部署](admin.md#证书服务) · [证书服务协议](mesh.md#证书服务协议)
 
@@ -134,7 +136,29 @@ opts.Transport.AllowAdvertiseEndpoint = func(c waysplice.EndpointCandidate) bool
 
 ## 热加载与宿主授权
 
-在 `pki.Issuer.CRLURL` 填写该 CA 的完整 HTTPS 名单地址，新签证书即携带标准分发点。`pki.VerifyNode(chain, root, usage, at)` 返回身份公钥指纹和验证通过的路径。Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `Issuer.IssueCA`、`IssueNode` 和 `IssueGrant` 签发凭据。`IssueCA` 按身份或授权分支自动设置严格的 EKU。`CAProfile.MaxPathLen` 的零值只允许签叶证书，正数允许相应层数的下级 CA。CA 证书的签名算法可通过 `CAProfile.SignatureAlgorithm` 指定，零值由 Go 按签发密钥选择。[站点 CA 示例](../examples/pki/main.go)
+在 `pki.Issuer.CRLURLs` 填写该 CA 的完整名单 URI 列表，新签证书即携带标准分发点。`pki.VerifyNode(chain, root, usage, at)` 返回身份公钥指纹和验证通过的路径。Go 调用方可用 `pki.GenerateKey` 或提供已有的 `crypto.Signer`，用 `Issuer.IssueCA`、`IssueNode` 和 `IssueGrant` 签发凭据。`IssueCA` 按身份或授权分支自动设置严格的 EKU。`CAProfile.MaxPathLen` 的零值只允许签叶证书，正数允许相应层数的下级 CA。CA 证书的签名算法可通过 `CAProfile.SignatureAlgorithm` 指定，零值由 Go 按签发密钥选择。[站点 CA 示例](../examples/pki/main.go)
+
+集群 HTTP 的拨号能力通过 `Auth.DialMeshTCP` 提供。宿主负责确保返回的连接始终走集群，创建网络栈后再启动节点。证书客户端通过 `Node.DialCertificateTCP` 检查当前集群、就绪状态及已有认证路径，不为下载名单发起依赖该名单的新握手。
+
+```go
+var network *waysplicegvisor.Network
+opts.Auth.DialMeshTCP = func(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
+    return network.DialTCP(ctx, address)
+}
+node, err := waysplice.New(ctx, opts)
+if err != nil {
+    return err
+}
+defer node.Close()
+network, err = waysplicegvisor.NewNetwork(node, waysplicegvisor.Options{}, waysplice.RouteTable{})
+if err != nil {
+    return err
+}
+defer network.Close()
+if err := node.Start(); err != nil {
+    return err
+}
+```
 
 用 `tls.LoadX509KeyPair` 将节点叶、普通身份中间证书和私钥读入 `LocalCertificates.Node`。用 `pki.ParseCertificatesPEM` 读取授权链，把每个证书的 `Raw` 按授权叶、站点 CA、集群 CA 的顺序放入 `LocalCertificates.Grant`。更新其中一项后，将整组材料传给 `node.ReloadCertificates(ctx, set)`。验证失败会保留原凭据。已经建立的连接按当次握手的身份和授权复查；`node.Paths()` 分别给出 `NodeSerial`、`GrantSerial` 和本端的对应序列号。
 

@@ -11,9 +11,11 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"errors"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"gopkg.d7z.net/waysplice/pki"
 )
 
 const (
@@ -74,16 +76,19 @@ func (r Request) Verify(role string) (*x509.CertificateRequest, Binding, error) 
 	return csr, b, nil
 }
 
-// ValidateServiceURL accepts an HTTPS base including a reverse proxy's external prefix.
-func ValidateServiceURL(raw string) error {
-	if raw == "" {
-		return nil
+// NormalizeServiceURLs normalizes ordered bases, including a reverse proxy's external prefix.
+func NormalizeServiceURLs(urls []string) ([]string, error) {
+	var normalized []string
+	for _, raw := range urls {
+		base := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if !pki.ValidCRLURL(base) || strings.ContainsAny(base, "?#") {
+			return nil, errors.New("expected HTTPS or numeric mesh HTTP service URLs without credentials, query or fragment")
+		}
+		if !slices.Contains(normalized, base) {
+			normalized = append(normalized, base)
+		}
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
-		return errors.New("expected an HTTPS service URL without credentials, query or fragment")
-	}
-	return nil
+	return normalized, nil
 }
 
 func WindowStart(c *x509.Certificate) time.Time {

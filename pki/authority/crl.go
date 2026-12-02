@@ -3,6 +3,7 @@ package authority
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
@@ -103,11 +104,11 @@ func (store *issuerStore) publishCRL(id string, signer crypto.Signer, serials ..
 }
 
 func (ws *Workspace) maintainCRLs() {
-	client := pkihttp.NewClient(nil)
+	client := pkihttp.NewClient(pkihttp.ClientOptions{})
 	defer client.CloseIdleConnections()
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
-	cache := make(map[string]pkihttp.CRLCache)
+	cache := make(map[crlCacheKey]pkihttp.CRLCache)
 	for ws.ctx.Err() == nil {
 		ws.refreshCRLs(client, cache)
 		select {
@@ -126,10 +127,12 @@ func (ws *Workspace) requestCRLRefresh() {
 	}
 }
 
-func (ws *Workspace) refreshCRLs(client *http.Client, cache map[string]pkihttp.CRLCache) {
+type crlCacheKey struct{ issuer, url string }
+
+func (ws *Workspace) refreshCRLs(client *http.Client, cache map[crlCacheKey]pkihttp.CRLCache) {
 	var ids []string
 	type source struct {
-		url  string
+		urls []string
 		next time.Time
 	}
 	external := make(map[string]source)
@@ -144,8 +147,8 @@ func (ws *Workspace) refreshCRLs(client *http.Client, cache map[string]pkihttp.C
 				return nil
 			}
 			if tx.Bucket([]byte(signers)).Get(k) == nil {
-				if a.crlURL != "" {
-					external[string(k)] = source{a.crlURL, a.list.NextUpdate}
+				if len(a.crlURLs) > 0 {
+					external[string(k)] = source{a.crlURLs, a.list.NextUpdate}
 				}
 				return nil
 			}
@@ -178,32 +181,55 @@ func (ws *Workspace) refreshCRLs(client *http.Client, cache map[string]pkihttp.C
 		}
 	}
 
-	for id := range cache {
-		if _, ok := external[id]; !ok {
-			delete(cache, id)
+	for key := range cache {
+		if !slices.Contains(external[key.issuer].urls, key.url) {
+			delete(cache, key)
 		}
 	}
 	for id, src := range external {
 		if ws.ctx.Err() != nil {
 			return
 		}
-		data, next, err := pkihttp.DownloadCRL(ws.ctx, client, src.url, cache[id], src.next)
-		if err == nil && data != nil {
-			err = ws.db.Update(func(tx *bolt.Tx) error {
-				a, err := ws.issuers(tx).get(id)
-				if err != nil {
-					return err
+		ctx, cancel := context.WithTimeout(ws.ctx, 15*time.Second)
+		var lastErr error
+		for i, point := range src.urls {
+			key := crlCacheKey{id, point}
+			attempt, stop := pkihttp.AttemptContext(ctx, len(src.urls)-i)
+			data, next, err := pkihttp.DownloadCRL(attempt, client, point, cache[key], src.next)
+			stop()
+			changed := false
+			if err == nil && data != nil {
+				err = ws.db.Update(func(tx *bolt.Tx) error {
+					a, err := ws.issuers(tx).get(id)
+					if err != nil {
+						return err
+					}
+					if !slices.Equal(a.crlURLs, src.urls) || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
+						return errors.New("CRL sources changed while downloading")
+					}
+					changed = !bytes.Equal(a.CRL, data)
+					return a.acceptCRL(tx, id, data)
+				})
+			}
+			lastErr = err
+			if err == nil {
+				if changed {
+					for previous := range cache {
+						if previous.issuer == id {
+							delete(cache, previous)
+						}
+					}
 				}
-				if a.crlURL != src.url || a.Archived || tx.Bucket([]byte(signers)).Get([]byte(id)) != nil {
-					return nil
-				}
-				return a.acceptCRL(tx, id, data)
-			})
+				cache[key] = next
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
 		}
-		if err == nil {
-			cache[id] = next
-		} else if ws.ctx.Err() == nil {
-			slog.Warn("sync external CRL", "issuer", id, "error", err)
+		cancel()
+		if lastErr != nil && ws.ctx.Err() == nil {
+			slog.Warn("sync external CRL", "issuer", id, "error", lastErr)
 		}
 	}
 }

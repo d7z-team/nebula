@@ -7,6 +7,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -124,7 +126,7 @@ func (n *Node) chainDeadline(ctx context.Context, check ChainCheck, paths [][]*x
 			end = earlierDeadline(c.NotAfter, end)
 		}
 		if n.crls == nil {
-			if !n.o.Auth.AllowUnknownRevocation && slices.ContainsFunc(path[:len(path)-1], func(cert *x509.Certificate) bool { return len(pkihttp.DistributionPoints(cert)) == 0 }) {
+			if !n.o.Auth.AllowUnknownRevocation && slices.ContainsFunc(path[:len(path)-1], func(cert *x509.Certificate) bool { return !pkihttp.HasRecoveryPoint(cert) }) {
 				denied = errors.New("missing HTTPS CRL distribution point")
 				continue
 			}
@@ -157,6 +159,37 @@ func (n *Node) chainDeadline(ctx context.Context, check ChainCheck, paths [][]*x
 		return time.Time{}, errors.Join(ErrPathPolicy, denied, ctx.Err())
 	}
 	return best, ctx.Err()
+}
+
+// DialCertificateTCP uses an existing authorized path for a certificate HTTP service.
+// Requiring a usable path avoids waiting for bootstrap authentication during CRL fetching.
+func (n *Node) DialCertificateTCP(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	p := n.policy.Load()
+	connected := false
+	if n.state == running && address.IsValid() && address.Port() != 0 &&
+		p.cluster.Contains(address.Addr()) && n.ready(p) && n.o.Auth.DialMeshTCP != nil {
+		identity := n.cred.Load().identity
+		source := identity.IPv4
+		if address.Addr().Is6() {
+			source = identity.IPv6
+		}
+		packet := innerPacket{source: source, destination: address.Addr()}
+		for _, paths := range n.peers {
+			if n.preferredSessionLocked(paths, false, &packet) != nil {
+				connected = true
+				break
+			}
+		}
+	}
+	n.mu.Unlock()
+	if !connected {
+		return nil, pkihttp.ErrMeshUnavailable
+	}
+	return n.o.Auth.DialMeshTCP(ctx, address)
 }
 
 func (n *Node) credentialDeadline(ctx context.Context, p *topologyView, c *credentials) (time.Time, error) {

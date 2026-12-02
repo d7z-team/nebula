@@ -90,6 +90,9 @@ type ProbeOptions struct {
 
 // AuthOptions sets the node's trust anchors, local credentials and chain policy.
 type AuthOptions struct {
+	// DialMeshTCP connects certificate HTTP requests through the authenticated mesh only.
+	// The host must never fall back to physical networking. Nil disables mesh HTTP.
+	DialMeshTCP func(context.Context, netip.AddrPort) (net.Conn, error)
 	// AllowUnknownRevocation permits a verified certificate when its CRL is unavailable.
 	AllowUnknownRevocation bool
 	// TrustedEntrypoints identifies approved first contacts in this cluster by public key.
@@ -416,7 +419,7 @@ func New(parent context.Context, o Options) (*Node, error) {
 			}
 		}
 	}
-	n.crls = pkihttp.NewVerifier(pkihttp.NewClient(o.Transport.DialTCP))
+	n.crls = pkihttp.NewVerifier(pkihttp.NewClient(pkihttp.ClientOptions{HostDial: o.Transport.DialTCP, MeshDial: n.DialCertificateTCP, RootCA: o.Auth.RootCA}))
 	n.cred.Store(c)
 	n.policy.Store(view)
 	n.shaper.setRate(n.ctx, view.members[n.id].BytesPerSecond)

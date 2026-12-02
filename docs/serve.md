@@ -1,6 +1,6 @@
 # 运行节点
 
-从 Admin 导出的 ZIP 解压后即可作为节点部署目录。通过 CSR 签发时，把原节点私钥放到 `pki/node.key`。手动部署需安装 `pki/root.pem`、`pki/node.pem`、`pki/node.key` 和 `pki/grant.pem`。授权文件从授权叶开始，经站点 CA 到集群 CA 为止。默认强制模式使用两条链上各证书签入的 HTTPS CRL 地址。先校验，再启动。[证书服务配置](serve-config.md#证书服务) · [最小配置](../examples/config/minimal.yml)
+从 Admin 导出的 ZIP 解压后即可作为节点部署目录。通过 CSR 签发时，把原节点私钥放到 `pki/node.key`。手动部署需安装 `pki/root.pem`、`pki/node.pem`、`pki/node.key` 和 `pki/grant.pem`。授权文件从授权叶开始，经站点 CA 到集群 CA 为止。默认强制模式从两条链上各证书签入的地址取得 CRL，冷启动和内网不可用时使用外部 HTTPS 入口。先校验，再启动。[证书服务配置](serve-config.md#证书服务) · [最小配置](../examples/config/minimal.yml)
 
 ```sh
 waysplice serve -check -c node.yml
@@ -221,7 +221,7 @@ reload applied=["credentials"] unchanged=["path_policy" "trust" "trust.policy"] 
 
 ### 在线续约恢复
 
-`pki.renew` 中的每个角色各有一项状态。Linux 上启用管理接口后用 `waysplice status --json` 查看 `renewals`，嵌入应用可从 `Service.Status` 读取同一组结果。修复原因后，运行中的服务会在 `next_attempt` 重试；也可重载以立即重新检查续约窗口。手动换证并重载后，服务按新凭据安排续约，忽略旧凭据仍在途的续约结果。
+`pki.renew` 中的每个角色各有一项状态，包含最近尝试的入口 URL。Linux 上启用管理接口后用 `waysplice status --json` 查看 `renewals`，嵌入应用可从 `Service.Status` 读取同一组结果。修复原因后，运行中的服务会在 `next_attempt` 重试；也可重载以立即重新检查续约窗口。手动换证并重载后，服务按新凭据安排续约，忽略旧凭据仍在途的续约结果。
 
 | 状态 | 处理 |
 | --- | --- |
@@ -251,4 +251,4 @@ trust:
 
 进程启动时，从证书分发点取得自身身份链和授权链的 CRL。默认强制模式下，分发不可达时本机保持未就绪，管理接口可用于排查。遇到新对端或签名介绍时，按其实际证书链验证，新站点自动使用证书上的地址。新鲜且签名仍有效的响应可用于多次配对。需要重新验证而分发失败时，拒绝依赖该状态的配对。
 
-节点约每五分钟复核活动凭据，并受证书和名单期限约束。发现有效撤销后复核会话及介绍。本机名单恢复后自动恢复就绪。重启会重新取证。用 `waysplice status` 查看每个签发者的 `state`、`number`、`next_update` 和 `last_error`。立即复核可发送 SIGHUP 或调用 `POST /reload`。[缓存与模式](serve-config.md#吊销) · [发布名单](admin.md#让验证节点收到新名单)
+节点约每五分钟复核活动凭据，并受证书和名单期限约束。发现有效撤销后复核会话及介绍。本机名单恢复后自动恢复就绪。重启会重新取证。用 `waysplice status` 查看每个签发者的入口 URL、`state`、`number`、`next_update` 和 `last_error`。立即复核可发送 SIGHUP 或调用 `POST /reload`。[缓存与模式](serve-config.md#吊销) · [发布名单](admin.md#让验证节点收到新名单)

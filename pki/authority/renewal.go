@@ -57,8 +57,8 @@ func (c *challengeSet) consume(token string) bool {
 	return time.Now().Before(end)
 }
 
-// CertificateHandler returns the node-facing API. Mount it behind HTTPS, including when TLS
-// terminates at a reverse proxy. Request authentication uses the signed CSR.
+// CertificateHandler serves signed renewals and CRLs over mesh HTTP or external HTTPS.
+// A mesh forwarding backend must terminate on the same host's loopback interface.
 func (ws *Workspace) CertificateHandler() http.Handler {
 	ws.online.Do(func() { ws.workers.Go(ws.maintainCRLs) })
 	mux := http.NewServeMux()
@@ -213,7 +213,7 @@ func (s *issuerStore) renew(csr *x509.CertificateRequest, b pkihttp.Binding, nod
 	if now.Before(pkihttp.WindowStart(current)) {
 		return issuedChainPEM(chain), nil
 	}
-	ca := pki.Issuer{Chain: chain[1:], CRLURL: s.loaded[issuer].crlURL}
+	ca := pki.Issuer{Chain: chain[1:], CRLURLs: s.loaded[issuer].crlURLs}
 	end := now.Add(current.NotAfter.Sub(current.NotBefore))
 	if policy.Until != nil && policy.Until.Before(end) {
 		end = *policy.Until

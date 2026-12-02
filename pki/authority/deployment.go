@@ -58,13 +58,13 @@ func (m memberRecord) deploymentPlan(store *issuerStore) (deployment, error) {
 	if plan.required {
 		for _, path := range [][]*x509.Certificate{plan.nodeChain, plan.grant.chain} {
 			for _, c := range path[:len(path)-1] {
-				if len(pkihttp.DistributionPoints(c)) == 0 {
+				if !pkihttp.HasRecoveryPoint(c) {
 					return plan, fmt.Errorf("%s: missing HTTPS CRL distribution point", c.Subject)
 				}
 			}
 		}
 	}
-	plan.pki.Renew = make(map[string]string)
+	plan.pki.Renew = make(map[string][]string)
 	for _, renewal := range []struct {
 		role, issuer string
 		enabled      bool
@@ -79,10 +79,13 @@ func (m memberRecord) deploymentPlan(store *issuerStore) (deployment, error) {
 		if err != nil {
 			return plan, err
 		}
-		if ca.serviceURL == "" {
+		if len(ca.serviceURLs) == 0 {
 			return plan, fmt.Errorf("no renewal service for %s", renewal.issuer)
 		}
-		plan.pki.Renew[renewal.role] = ca.serviceURL
+		if plan.required && !pkihttp.HasHTTPS(ca.serviceURLs) {
+			return plan, fmt.Errorf("%s: missing HTTPS renewal recovery service", renewal.issuer)
+		}
+		plan.pki.Renew[renewal.role] = ca.serviceURLs
 	}
 	cluster := plan.grant.cluster
 	defaults, err := store.get(m.cluster)

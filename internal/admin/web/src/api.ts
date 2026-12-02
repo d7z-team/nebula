@@ -23,9 +23,9 @@ export interface Issuer extends Credential {
   Limits?: { Expires: string; RemainingCADepth: number }
   CRLBytes: number
   CRLEntries: number
-  ServiceURL: string
-  ExternalService: string
-  DistributionPoint: string
+  ServiceURLs: string[] | null
+  ExternalServices: string[] | null
+  DistributionPoints: string[] | null
   KeyState: 'ready' | 'locked' | 'external'
   DefaultStaticPeers?: string[]
   Deployments: Target[] | null
@@ -112,7 +112,7 @@ export type Member = MemberSummary &
   }
 export interface Inventory {
   AllowUnknownRevocation: boolean
-  ServiceURL: string
+  ServiceURLs: string[] | null
   Issuers: Issuer[]
   Members: MemberSummary[]
   Pending: Decision[]
@@ -120,7 +120,7 @@ export interface Inventory {
 export interface IssuerInput {
   IdentityCA?: boolean
   MaxPathLen?: number
-  DistributionPoint?: string
+  DistributionPoints?: string[]
   ID: string
   Parent: string
   not_after?: string
@@ -237,6 +237,8 @@ export function operationError(error: unknown) {
   if (translated) return translated
   const missingPoint = /^(.+): missing HTTPS CRL distribution point$/.exec(detail)
   if (missingPoint) return missingPoint[1] + ' 缺少 HTTPS 吊销分发点，请补签证书。'
+  const missingRecovery = /^(.+): missing HTTPS renewal recovery service$/.exec(detail)
+  if (missingRecovery) return missingRecovery[1] + ' 缺少 HTTPS 续约恢复入口，请设置证书服务地址。'
   const expired = /^refresh the expired (.+) CRL$/.exec(detail)
   if (expired) return expired[1] + ' 的吊销清单已过期，请更新后重试。'
   const address = /^unavailable member address (.+)$/.exec(detail)

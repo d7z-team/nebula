@@ -112,7 +112,7 @@ func (m *memberRecord) setRenewal(store *issuerStore, role, peer string, policy 
 	if err != nil {
 		return err
 	}
-	if requireURL && a.serviceURL == "" {
+	if requireURL && len(a.serviceURLs) == 0 {
 		return fmt.Errorf("%s: configure the certificate service URL", issuer)
 	}
 	if policy.Until != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 
 	"gopkg.d7z.net/waysplice"
 	"gopkg.d7z.net/waysplice/internal/ipdevice"
+	"gopkg.d7z.net/waysplice/internal/pkihttp"
 	"gopkg.d7z.net/waysplice/service/internal/localsocket"
 	"gopkg.d7z.net/waysplice/service/localapi"
 	"gopkg.d7z.net/waysplice/waysplicegvisor"
@@ -22,6 +24,9 @@ import (
 
 // Options connects a deployment to its host. The zero value uses the system network.
 type Options struct {
+	// DialMeshTCP connects through the host VPN only, without physical fallback.
+	// Native TUN and netstack modes provide their own mesh dialer.
+	DialMeshTCP func(context.Context, netip.AddrPort) (net.Conn, error)
 	SocketPath  string
 	Diagnostics io.Writer
 	// OpenInterface creates the device for external mode. Each Read or Write transfers
@@ -145,6 +150,13 @@ func (c *config) prepare(ctx context.Context, check bool) (*waysplice.Node, *tru
 		return nil, nil, err
 	}
 	c.opts.Auth.CheckChain = revoked.check
+	c.meshDial = opts.DialMeshTCP
+	c.opts.Auth.DialMeshTCP = func(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
+		if c.meshDial == nil {
+			return nil, pkihttp.ErrMeshUnavailable
+		}
+		return c.meshDial(ctx, address)
+	}
 	node, err := c.newNode(ctx, check)
 	if err != nil {
 		return nil, nil, err
@@ -172,6 +184,7 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 			return err
 		}
 		defer device.Close()
+		c.meshDial = device.DialTCP
 		tasks = append(tasks, func() error { return device.Run(ctx) })
 	case "external":
 		mtu, err := node.LinkMTU(c.Interface.MTU)
@@ -206,6 +219,7 @@ func (s *Service) run(c *config, ready chan struct{}) error {
 			return err
 		}
 		defer network.Close()
+		c.meshDial = network.DialTCP
 	}
 	var bound []io.Closer
 	defer func() {

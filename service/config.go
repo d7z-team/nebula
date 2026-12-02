@@ -3,12 +3,15 @@ package service
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +52,7 @@ type config struct {
 	cluster  pki.Cluster
 	opts     waysplice.Options
 	bindings []deploycfg.Binding
+	meshDial func(context.Context, netip.AddrPort) (net.Conn, error)
 }
 
 func readChain(path string) ([]*x509.Certificate, error) {
@@ -135,10 +139,15 @@ func readSettings(path string) (*settings, error) {
 	c.PKI.Key = pkiPath(c.PKI.Key, "node.key")
 	c.PKI.Grant = pkiPath(c.PKI.Grant, "grant.pem")
 
-	for role, base := range c.PKI.Renew {
-		if (role != pkihttp.Identity && role != pkihttp.Grant) || base == "" || pkihttp.ValidateServiceURL(base) != nil {
-			return nil, fmt.Errorf("pki.renew: invalid role or HTTPS service for %q", role)
+	for role, bases := range c.PKI.Renew {
+		urls, err := pkihttp.NormalizeServiceURLs(bases)
+		if (role != pkihttp.Identity && role != pkihttp.Grant) || len(urls) == 0 || err != nil {
+			return nil, fmt.Errorf("pki.renew: invalid role or certificate services for %q", role)
 		}
+		if c.Revocation.IsRequired() && !pkihttp.HasHTTPS(urls) {
+			return nil, fmt.Errorf("pki.renew: %s requires an HTTPS recovery service", role)
+		}
+		c.PKI.Renew[role] = urls
 	}
 	c.Interface.Mode = cmp.Or(c.Interface.Mode, deploycfg.DefaultMode)
 

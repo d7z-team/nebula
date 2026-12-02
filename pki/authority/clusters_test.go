@@ -23,7 +23,7 @@ import (
 func TestChaosClusterMembershipIsolation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := testWorkspace(t)
-		w.call("PUT", "workspace/service", map[string]string{"URL": "https://pki.example.org/mesh"}, 204)
+		w.call("PUT", "workspace/service", map[string]any{"URLs": []string{"https://pki.example.org/mesh"}}, 204)
 		w.seed()
 		rangePair := []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}
 		w.call("POST", "issuers", authorityInput{ID: "west", Parent: "root", Network: "west", Prefixes: rangePair}, 201)

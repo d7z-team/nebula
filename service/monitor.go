@@ -12,8 +12,8 @@ import (
 )
 
 func (c *config) monitor(ctx context.Context, node *waysplice.Node, r *trustPolicy, requests <-chan managementRequest) error {
-	host := pkihttp.NewClient(c.hostDialer().DialContext)
-	defer host.CloseIdleConnections()
+	client := pkihttp.NewClient(pkihttp.ClientOptions{HostDial: c.hostDialer().DialContext, MeshDial: node.DialCertificateTCP, RootCA: c.opts.Auth.RootCA})
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -21,10 +21,10 @@ func (c *config) monitor(ctx context.Context, node *waysplice.Node, r *trustPoli
 	var jobs []*renewalJob
 	auth := &c.opts.Auth
 	for _, j := range []*renewalJob{
-		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Identity}, base: c.PKI.Renew[pkihttp.Identity], path: c.PKI.Cert, domain: auth.RootCA.Raw},
-		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Grant}, base: c.PKI.Renew[pkihttp.Grant], path: c.PKI.Grant, domain: auth.ClusterCA.Raw},
+		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Identity}, bases: c.PKI.Renew[pkihttp.Identity], path: c.PKI.Cert, domain: auth.RootCA.Raw},
+		{RenewalStatus: localapi.RenewalStatus{Role: pkihttp.Grant}, bases: c.PKI.Renew[pkihttp.Grant], path: c.PKI.Grant, domain: auth.ClusterCA.Raw},
 	} {
-		if j.base != "" {
+		if len(j.bases) > 0 {
 			j.schedule(auth.Certificates)
 			jobs = append(jobs, j)
 		}
@@ -32,6 +32,7 @@ func (c *config) monitor(ctx context.Context, node *waysplice.Node, r *trustPoli
 	type renewalResult struct {
 		requested waysplice.LocalCertificates
 		data      []byte
+		url       string
 		err       error
 	}
 	renewed := make(chan renewalResult)
@@ -53,14 +54,20 @@ func (c *config) monitor(ctx context.Context, node *waysplice.Node, r *trustPoli
 			next.NextAttempt = time.Time{}
 			job, set := next, auth.Certificates
 			wg.Go(func() {
-				data, err := job.fetch(ctx, host, set)
+				target := set.Node.Certificate[0]
+				if job.Role == pkihttp.Grant {
+					target = set.Grant[0]
+				}
+				binding := pkihttp.Binding{Role: job.Role, Authority: pkihttp.Digest(job.domain), Target: pkihttp.Digest(target)}
+				data, url, err := pkihttp.Renew(ctx, client, job.bases, binding, set.Node)
 				select {
-				case renewed <- renewalResult{set, data, err}:
+				case renewed <- renewalResult{set, data, url, err}:
 				case <-ctx.Done():
 				}
 			})
 		case res := <-renewed:
 			next.Pending = false
+			next.URL = res.url
 			if err := next.finish(ctx, c, node, res.requested, res.data, res.err); errors.Is(err, errRestoreCredentials) {
 				return err
 			}

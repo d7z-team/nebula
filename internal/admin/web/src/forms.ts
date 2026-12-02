@@ -23,7 +23,7 @@ export function saveFile(blob: Blob, name: string) {
 
 export function renewalIssue(policy: RenewalPermission, issuer?: Issuer, requireAddress = true) {
   if (!policy.Enabled) return ''
-  if (requireAddress && !issuer?.ServiceURL) return '缺少证书服务地址'
+  if (requireAddress && !issuer?.ServiceURLs?.length) return '缺少证书服务地址'
   if (policy.Until && Date.parse(policy.Until) <= Date.now()) return '请选择未来的时间。'
   return ''
 }

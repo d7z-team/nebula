@@ -35,7 +35,7 @@ pki keygen -out root.key
 pki root -name "Test Root" -key root.key -path-len 2 -out root.pem
 pki keygen -out ca.key
 pki request -key ca.key -out ca.csr
-pki issue -role ca -crl-url https://192.0.2.2:8081/root.crl -name "Test Cluster" -cluster -network lab -path-len 1 -permit-ips '10.13.0.0/24,fd13::/64' -anycast-pools '10.13.0.192/27' -ca root.pem -ca-key root.key -in ca.csr -approved-key "$(pki inspect -in ca.key -fingerprint)" -out cluster.pem
+pki issue -role ca -crl-url http://10.13.0.2:8082/root.crl -crl-url https://192.0.2.2:8081/root.crl -name "Test Cluster" -cluster -network lab -path-len 1 -permit-ips '10.13.0.0/24,fd13::/64' -anycast-pools '10.13.0.192/27' -ca root.pem -ca-key root.key -in ca.csr -approved-key "$(pki inspect -in ca.key -fingerprint)" -out cluster.pem
 i=0
 for ns in a b site exit; do
   i=$((i+1))
@@ -51,11 +51,11 @@ for ns in a b site exit; do
   pki request -key "$key" -out "$ns.csr"
   id=$(pki inspect -in "$key" -fingerprint)
   echo "$id" > "$ns.id"
-  pki issue -role node -crl-url https://192.0.2.2:8081/root.crl -ca root.pem -ca-key root.key -in "$ns.csr" -approved-key "$id" -out "$ns/pki/node.pem"
+  pki issue -role node -crl-url http://10.13.0.2:8082/root.crl -crl-url https://192.0.2.2:8081/root.crl -ca root.pem -ca-key root.key -in "$ns.csr" -approved-key "$id" -out "$ns/pki/node.pem"
   routes=()
   if [[ $ns == site ]]; then routes=(-routes '172.30.0.0/24,2001:db8:42::/64' -anycast-ips '10.13.0.200'); fi
   if [[ $ns == exit ]]; then routes=(-routes '0.0.0.0/0,::/0'); fi
-  pki issue -role grant -crl-url https://192.0.2.2:8081/cluster.crl -ipv4 "10.13.0.$i" -ipv6 "fd13::$i" "${routes[@]}" -ca cluster.pem -ca-key ca.key -in "$ns.csr" -approved-key "$id" -out "$ns.leaf"
+  pki issue -role grant -crl-url http://10.13.0.2:8082/cluster.crl -crl-url https://192.0.2.2:8081/cluster.crl -ipv4 "10.13.0.$i" -ipv6 "fd13::$i" "${routes[@]}" -ca cluster.pem -ca-key ca.key -in "$ns.csr" -approved-key "$id" -out "$ns.leaf"
   cat "$ns.leaf" cluster.pem > "$ns/pki/grant.pem"
   cat > "$ns/node.yml" <<YAML
 interface: {mode: tun}
@@ -151,6 +151,15 @@ publish() {
 }
 publish root
 publish cluster
+wait_crl() {
+  for attempt in {1..100}; do
+    ip netns exec a "$binary" status > status.log
+    if grep -Eq "$1" status.log; then return; fi
+    sleep .1
+  done
+  cat status.log >&2
+  return 1
+}
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=service -addext 'subjectAltName=IP:192.0.2.2' -keyout https.key -out https.pem
 export SSL_CERT_FILE="$lab/https.pem"
 ip netns exec b python3 -u -c 'import functools,http.server,ssl
@@ -181,6 +190,12 @@ grep -Eq '^Preferred path: (tcp|udp) ' status.log
 ping_from b 10.13.0.3
 ping_from a 10.13.0.3
 ping_from a 10.13.0.200
+ip netns exec b python3 -u -c 'import functools,http.server
+server=http.server.ThreadingHTTPServer(("10.13.0.2",8082),functools.partial(http.server.SimpleHTTPRequestHandler,directory="public"))
+print("ready")
+server.serve_forever()' > crl-mesh.log 2>&1 &
+crl_mesh_pid=$!
+wait_log crl-mesh '^ready$'
 ip netns exec b python3 -u -c 'import socket
 s=socket.socket(socket.AF_INET6);s.bind(("fd13::2",8080));s.listen();print("ready")
 c,_=s.accept()
@@ -207,7 +222,7 @@ echo invalid > a/pki/grant.pem
 kill -HUP "$apid"
 wait_log a '^reload .*failed=\["credentials: .*ready=true'
 ping_from a fd13::2
-pki issue -role grant -crl-url https://192.0.2.2:8081/cluster.crl -ipv4 10.13.0.1 -ipv6 fd13::1 -ca cluster.pem -ca-key ca.key -in a.csr -approved-key "$(cat a.id)" -out renewed.leaf
+pki issue -role grant -crl-url http://10.13.0.2:8082/cluster.crl -crl-url https://192.0.2.2:8081/cluster.crl -ipv4 10.13.0.1 -ipv6 fd13::1 -ca cluster.pem -ca-key ca.key -in a.csr -approved-key "$(cat a.id)" -out renewed.leaf
 cat renewed.leaf cluster.pem > a/pki/grant.pem
 kill -HUP "$apid"
 wait_log a '^reload applied=\["credentials"\].*failed=\[\].*ready=true'
@@ -221,11 +236,18 @@ if ip -n a link show waysplice0 2>/dev/null; then exit 1; fi
 start a
 wait_log a '^connected .* at tcp://192[.]0[.]2[.]3:4242$'
 ping_from a 198.51.100.2
+ping_from a 10.13.0.2
 sleep 1
 publish cluster
 kill -HUP "$nodepid"
 wait_log a "^reload "
-ip netns exec a "$binary" status > status.log
-grep -Eq "^CRL https://192[.]0[.]2[.]2:8081/cluster[.]crl .*state=valid .*number=2 " status.log
+wait_crl "^CRL http://10[.]13[.]0[.]2:8082/cluster[.]crl .*state=valid .*number=2 "
+grep -q '10[.]13[.]0[.]1 ' crl-mesh.log
+kill "$crl_mesh_pid"
+wait "$crl_mesh_pid" || true
+publish cluster
+kill -HUP "$nodepid"
+wait_log a "^reload "
+wait_crl "^CRL https://192[.]0[.]2[.]2:8081/cluster[.]crl .*state=valid .*number=3 "
 grep -q '192[.]0[.]2[.]1 ' crl-http.log
-echo "Linux TUN: host HTTPS CRL polling, cold IPv6 TCP, dual-stack site/default routes, marked TCP/UDP, reload and cleanup passed"
+echo "Linux TUN: mesh HTTP and external HTTPS CRL recovery, cold IPv6 TCP, dual-stack site/default routes, marked TCP/UDP, reload and cleanup passed"

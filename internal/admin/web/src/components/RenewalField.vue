@@ -3,6 +3,7 @@ import { watch } from 'vue'
 import { NButton, NDatePicker, NFormItem, NSwitch } from 'naive-ui'
 import type { Issuer, RenewalPermission } from '../api'
 import { renewalIssue } from '../forms'
+import ValueList from './ValueList.vue'
 const props = defineProps<{ issuer: Issuer; label: string }>()
 const policy = defineModel<RenewalPermission>({ required: true })
 defineEmits<{ address: [issuer: Issuer] }>()
@@ -24,10 +25,12 @@ watch(
       />
     </div>
     <div v-if="policy.Enabled" class="renewal-source">
-      <span>{{ issuer.Name }} · {{ issuer.CanIssue ? '本机签发' : '向外部服务申请' }}</span>
-      <code v-if="issuer.ServiceURL">{{ issuer.ServiceURL }}</code>
+      <div class="section-heading">
+        <span>{{ issuer.Name }} · {{ issuer.CanIssue ? '本机签发' : '向外部服务申请' }}</span>
+        <NButton text type="primary" @click="$emit('address', issuer)">设置地址</NButton>
+      </div>
+      <ValueList v-if="issuer.ServiceURLs?.length" :values="issuer.ServiceURLs" />
       <span v-else>缺少证书服务地址</span>
-      <NButton text type="primary" @click="$emit('address', issuer)">设置地址</NButton>
     </div>
     <NFormItem
       v-if="policy.Enabled && issuer.CanIssue"
@@ -51,10 +54,8 @@ watch(
   gap: 0.45rem;
 }
 .renewal-source {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem 0.75rem;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 0.35rem;
   overflow-wrap: anywhere;
 }
 </style>

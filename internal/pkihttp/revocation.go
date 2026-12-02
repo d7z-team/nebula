@@ -96,6 +96,14 @@ func DistributionPoints(cert *x509.Certificate) []string {
 	return points
 }
 
+func HasRecoveryPoint(cert *x509.Certificate) bool {
+	return HasHTTPS(DistributionPoints(cert))
+}
+
+func HasHTTPS(urls []string) bool {
+	return slices.ContainsFunc(urls, func(point string) bool { return strings.HasPrefix(point, "https://") && pki.ValidCRLURL(point) })
+}
+
 // Recheck requests validation of stored responses on explicit policy reload.
 func (v *Verifier) Recheck() {
 	v.mu.Lock()
@@ -163,8 +171,11 @@ func (v *Verifier) checkCertificate(ctx context.Context, cert, issuer *x509.Cert
 		return time.Time{}, ErrRevoked
 	}
 	var lastErr error
-	for _, point := range DistributionPoints(cert) {
-		list, err := v.get(ctx, key, issuer, point)
+	points := DistributionPoints(cert)
+	for i, point := range points {
+		attempt, cancel := AttemptContext(ctx, len(points)-i)
+		list, err := v.get(attempt, key, issuer, point)
+		cancel()
 		if err == nil {
 			if list.revoked[serial] {
 				return time.Time{}, ErrRevoked

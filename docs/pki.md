@@ -49,7 +49,7 @@ go build -o "$lab/waysplice" ./cmd/waysplice
 
 `root` 和 `issue -role ca` 可用 `-signature-algorithm` 指定 CA 证书的签名算法，省略时由 Go 按签发密钥选择。例如 RSA 签发者可选 `SHA256-RSAPSS`。`waysplice pki inspect -in ca.pem` 输出证书本身的公钥类型 `publicKey` 和签发时的签名算法 `signature`。
 
-签发任意子证书时，`issue -crl-url https://pki.example.org/root.crl` 通过 Go 的 `x509.Certificate.CRLDistributionPoints` 写入非关键的 `cRLDistributionPoints` 扩展（OID `2.5.29.31`）。分发点的 `fullName` 中填写可直接取得直属签发者完整 CRL 的 HTTPS URI。签发下一级证书应换用这一级签发者自己的 URI。严格部署须在签第一张下级 CA 前确定根名单地址。更改地址需要重签相应证书。[RFC 5280 §4.2.1.13](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.13)
+签发任意子证书时，可重复传入 `-crl-url http://10.13.0.10:8080/root.crl -crl-url https://pki.example.org/root.crl` 通过 Go 的 `x509.Certificate.CRLDistributionPoints` 写入非关键的 `cRLDistributionPoints` 扩展（OID `2.5.29.31`）。分发点的 `fullName` 中填写可直接取得直属签发者完整 CRL 的 HTTP 或 HTTPS URI。签发下一级证书应换用这一级签发者自己的 URI。HTTP 地址必须使用数字 IP，运行时只走所属集群的认证路径。强制部署的每张非根证书须包含一个外部 HTTPS 恢复地址，签第一张下级 CA 前即确定根名单入口。更改地址需要重签相应证书。[RFC 5280 §4.2.1.13](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.13)
 
 使用身份中间 CA 时，以普通上级签发 `issue -role ca` 并省略网络范围；签节点时 `-ca` 提供从身份签发者到普通根的完整 PEM 链。交付的 `node.pem` 按节点叶、直属中间 CA、其余中间 CA 排列。验证端单独安装根证书。[Go 示例](../examples/pki/main.go)
 

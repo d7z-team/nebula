@@ -3,7 +3,7 @@ import { operationError, json, request, type Inventory } from './api'
 
 export const inventory = shallowRef<Inventory>({
   AllowUnknownRevocation: false,
-  ServiceURL: '',
+  ServiceURLs: [],
   Issuers: [],
   Members: [],
   Pending: []

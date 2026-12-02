@@ -75,6 +75,17 @@ func TestCRLResponseCache(t *testing.T) {
 			}
 		})
 	}
+	slow := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer slow.Close()
+	var fallbackHits atomic.Int32
+	fallback := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fallbackHits.Add(1); _, _ = w.Write(der) }))
+	defer fallback.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	timed := NewVerifier(fallback.Client())
+	_, err = timed.Check(ctx, []*x509.Certificate{{SerialNumber: big.NewInt(1), CRLDistributionPoints: []string{slow.URL, fallback.URL}}, ca}, false)
+	require.NoError(t, err, "a stalled mirror must leave time for the recovery endpoint")
+	require.EqualValues(t, 1, fallbackHits.Load())
 	var downloads, revalidated atomic.Int32
 	mirrors := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		downloads.Add(1)

@@ -67,9 +67,9 @@ func TestOfflinePKI(t *testing.T) {
 	identityDetails := command("inspect", "-in", "identity-chain.pem")
 	require.Contains(t, identityDetails, "extendedKeyUsage=[clientAuth serverAuth]")
 	require.Contains(t, identityDetails, "pathLen=0")
-	node := command("issue", "-role", "node", "-in", "node.csr", "-approved-key", hash, "-ca", "identity-chain.pem", "-ca-key", "identity.key", "-crl-url", "https://pki.example/identity.crl")
+	node := command("issue", "-role", "node", "-in", "node.csr", "-approved-key", hash, "-ca", "identity-chain.pem", "-ca-key", "identity.key", "-crl-url", "http://10.13.0.10:8080/identity.crl", "-crl-url", "https://pki.example/identity.crl")
 	require.NoError(t, os.WriteFile("node.pem", []byte(node+intermediate), 0o600))
-	require.Contains(t, command("inspect", "-in", "node.pem"), "crlDistributionPoints=[https://pki.example/identity.crl]")
+	require.Contains(t, command("inspect", "-in", "node.pem"), "crlDistributionPoints=[http://10.13.0.10:8080/identity.crl https://pki.example/identity.crl]")
 	command("verify", "-peer", hash, "-root", "ca.pem", "-in", "node.pem")
 	leaf := command("issue", "-role", "grant", "-in", "node.csr", "-name", "node", "-approved-key", hash, "-ca", "site-chain.pem", "-ca-key", "site.key",
 		"-anycast-ips", "10.0.0.130,10.0.0.131", "-routes", "192.0.2.0/25", "-ipv4", "10.0.0.1", "-ipv6", "fd42::1")

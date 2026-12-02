@@ -329,11 +329,12 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 	})
 	mux.HandleFunc("PUT /api/workspace/service", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			URL                    string
+			URLs                   []string
 			AllowUnknownRevocation bool
 		}
 		update(w, r, &in, http.StatusNoContent, func(tx *bolt.Tx) error {
-			if err := pkihttp.ValidateServiceURL(in.URL); err != nil {
+			urls, err := pkihttp.NormalizeServiceURLs(in.URLs)
+			if err != nil {
 				return err
 			}
 			b := tx.Bucket([]byte(settings))
@@ -345,13 +346,14 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 				return err
 			}
 			tx.OnCommit(ws.requestCRLRefresh)
-			return b.Put([]byte("serviceURL"), []byte(in.URL))
+			return put(tx, settings, "serviceURLs", urls)
 		})
 	})
 	mux.HandleFunc("PUT /api/issuers/{id}/service", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ URL string }
+		var in struct{ URLs []string }
 		update(w, r, &in, 204, func(tx *bolt.Tx) error {
-			if err := pkihttp.ValidateServiceURL(in.URL); err != nil {
+			urls, err := pkihttp.NormalizeServiceURLs(in.URLs)
+			if err != nil {
 				return err
 			}
 			id := r.PathValue("id")
@@ -363,7 +365,7 @@ func (ws *Workspace) ManagementHandler(token [32]byte, issuerAddress string) htt
 				return errors.New("local issuers use the workspace certificate service")
 			}
 			tx.OnCommit(ws.requestCRLRefresh)
-			a.ExternalService = in.URL
+			a.ExternalServices = urls
 			return put(tx, authorities, id, a)
 		})
 	})

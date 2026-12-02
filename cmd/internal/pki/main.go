@@ -83,7 +83,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	fs := flag.NewFlagSet("waysplice pki "+op, flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	var key, caFile, caKey, src, dst, alg, name, role, approved, rootFile, pin string
-	var crlURL string
+	var crlURLs []string
 	var peer pki.PeerID
 	var v4, v6 netip.Addr
 	var scope pki.Scope
@@ -107,7 +107,13 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 	case "issue":
 		fs.StringVar(&role, "role", "node", "node, grant or ca")
 		fs.StringVar(&caFile, "ca", "", "issuing CA PEM chain")
-		fs.StringVar(&crlURL, "crl-url", "", "issuer HTTPS CRL distribution point")
+		fs.Func("crl-url", "issuer CRL URI; repeat for multiple entrypoints", func(point string) error {
+			if !pki.ValidCRLURL(point) {
+				return fmt.Errorf("invalid CRL distribution point %q", point)
+			}
+			crlURLs = append(crlURLs, point)
+			return nil
+		})
 		fs.StringVar(&caKey, "ca-key", "", "issuing CA key")
 		fs.StringVar(&name, "name", "", "approved subject common name")
 		fs.StringVar(&approved, "approved-key", "", "approved SHA-256 SPKI in hex")
@@ -226,7 +232,7 @@ func Run(args []string, in io.Reader, out, diagnostics io.Writer) error {
 		if e != nil {
 			return e
 		}
-		ca := pki.Issuer{Chain: chain, Signer: k, CRLURL: crlURL}
+		ca := pki.Issuer{Chain: chain, Signer: k, CRLURLs: crlURLs}
 		if profile.NotAfter.After(chain[0].NotAfter) {
 			profile.NotAfter = chain[0].NotAfter
 		}

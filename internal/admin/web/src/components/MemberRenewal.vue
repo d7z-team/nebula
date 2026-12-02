@@ -5,6 +5,7 @@ import { request, type Issuer, type Member, type RenewalPermission } from '../ap
 import { act, busy, inventory, sync } from '../workspace'
 import { date, renewalIssue } from '../forms'
 import RenewalField from './RenewalField.vue'
+import ValueList from './ValueList.vue'
 const props = defineProps<{
   member: Member
   role: string
@@ -64,7 +65,7 @@ async function editPolicy() {
     message = row.issuer.CanIssue
       ? '自动续约已关闭。证书有效至 ' + date(row.leaf?.Expires) + '。'
       : '下次部署将停止向外部服务申请续约。安装新配置后重启。'
-  else if (!row.issuer.ServiceURL) message = '已保存续约设置。配置证书服务地址后，重新导出部署包。'
+  else if (!row.issuer.ServiceURLs?.length) message = '已保存续约设置。配置证书服务地址后，重新导出部署包。'
   else if (row.policy.Enabled && row.issuer.CanIssue) message = '续约许可已在签发端生效。'
   else message = '请重新导出部署包，安装配置后重启节点。'
   emit('saved', message)
@@ -89,7 +90,10 @@ async function editPolicy() {
         <dt>{{ row.label }}</dt>
         <dd>
           {{ permissionLabel(row.policy, row.issuer) }}
-          <span v-if="row.policy.Enabled" class="cell-line">{{ row.issuer?.ServiceURL || '缺少地址' }}</span>
+          <template v-if="row.policy.Enabled">
+            <ValueList v-if="row.issuer?.ServiceURLs?.length" :values="row.issuer.ServiceURLs" />
+            <span v-else class="cell-line">缺少地址</span>
+          </template>
         </dd>
       </template>
     </dl>

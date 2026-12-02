@@ -36,7 +36,7 @@ func (c *config) restartFields(next *settings) []string {
 			fields = append(fields, name)
 		}
 	}
-	changed("pki.renew", !maps.Equal(c.PKI.Renew, next.PKI.Renew))
+	changed("pki.renew", !maps.EqualFunc(c.PKI.Renew, next.PKI.Renew, slices.Equal[[]string]))
 	changed("management", c.host.SocketPath == "" && c.Management != next.Management)
 	changed("pki.root_ca", c.PKI.RootCA != next.PKI.RootCA)
 	changed("pki.cert", c.PKI.Cert != next.PKI.Cert)

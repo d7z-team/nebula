@@ -22,9 +22,10 @@ go test -race ./pki/authority ./internal/admin ./service/... ./cmd/waysplice
 | --- | --- |
 | 准入、缓存与重载 | 使用 HTTPS 验证新鲜期、条件请求、签名期限，以及下载中断或吊销索引满载后的恢复。三节点混沌场景在通信中拒绝用途错误的 CA 换证，确认保留原凭据并可恢复正常续签，随后复核撤销身份中间 CA，检查健康路径和签名介绍。[HTTP 缓存](../internal/pkihttp/revocation_test.go) · [撤权测试](../revocation_integration_test.go) · [重载](../service/reload_test.go) |
 | 证书签发与撤权 | 核对多集群授权、换址时的部署规则冲突和重复确认回执。外部名单齐备后完成交接，归档保留当时的有效入口。[工作目录](../pki/authority/admin_test.go) · [多集群](../pki/authority/clusters_test.go) · [生命周期](../pki/authority/lifecycle_test.go) |
-| 在线续约 | 从普通中间 CA 签发的身份启动。HTTPS 反代丢失已签身份响应时，客户端继续更新授权，并重试取回同一身份。重启核对两张叶的期限，并确认跨越续签的撤权预览覆盖新旧序列号。[端到端用例](../pki/authority/renewal_test.go) |
+| 在线续约 | 多入口从普通中间 CA 签发的身份启动。HTTPS 反代丢失已签身份响应时，客户端切换入口取回同一身份，并继续更新授权。重启核对两张叶的期限，并确认跨越续签的撤权预览覆盖新旧序列号。[端到端用例](../pki/authority/renewal_test.go) |
 | CA 私钥解锁 | 核对 OpenSSL 双向读写。签名器锁定时，管理 API 返回 423 和待解锁的签发者。解锁后重试原请求，核对失败事务已回滚，并验证并发确认只更新一次 CRL。[密钥与事务测试](../pki/authority/signing_key_test.go) |
 | 本机管理 | 核对 Unix 套接字权限和异常退出后的恢复。双进程测试查询节点状态，部署验收通过同一管理接口验证热重载和中继排空。[监听测试](../service/internal/localsocket/socket_linux_test.go) · [命令](../cmd/waysplice/main_test.go) · [部署验收](../pki/authority/admin_test.go) |
+| 集群证书服务 | 验证冷启动通过 HTTPS 准入，已有认证路径后使用 HTTP，内网和 CRL 复核失败后通过外部恢复，再回到内网。HTTP 隔离检查宿主拨号器、重定向及请求取消后的拨号清理，并在网关拥有默认路由授权时检查集群边界及已有路径限制。[真实集群恢复](../e2e/certificate_services_test.go) · [传输隔离](../internal/pkihttp/client_test.go) |
 | 浏览器 | 在同一页面重启面板并重新登录，延迟送达旧请求的 401 后继续签发。验证 CA 委派、续签、撤权、重新入群、CRL 查询和文件往返，以及窄屏下的证书预览、部署编辑和导出。[浏览器验收](../internal/admin/web/tests/admin.spec.ts) |
 
 ### 前端开发与构建
@@ -63,7 +64,7 @@ npm test
 
 ## Linux 原生 TUN
 
-在有 `/dev/net/tun`、iproute2、util-linux、ping、OpenSSL、Python 3 和网络命名空间权限的 Linux 上运行。脚本在独立网络和挂载命名空间内启动四个节点和两个下游网络，验证冷发现、双栈站点与默认路由、换证期间同一业务 TCP 连接的收发、外层重连、全隧道下宿主 HTTPS 证书服务的轮询和设备清理。[部署说明](serve.md#linux-主机与站点网关)
+在有 `/dev/net/tun`、iproute2、util-linux、ping、OpenSSL、Python 3 和网络命名空间权限的 Linux 上运行。脚本在独立网络和挂载命名空间内启动四个节点和两个下游网络，验证冷发现、双栈站点与默认路由、换证期间同一业务 TCP 连接的收发、外层重连、全隧道下设备绑定的集群 HTTP、宿主 HTTPS 恢复和设备清理。[部署说明](serve.md#linux-主机与站点网关)
 
 ```sh
 go build -o /tmp/waysplice ./cmd/waysplice

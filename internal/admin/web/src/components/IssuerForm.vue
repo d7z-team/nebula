@@ -5,7 +5,7 @@ import ExpiryField from './ExpiryField.vue'
 import CredentialFile from './CredentialFile.vue'
 import { fingerprintIssue, nameIssue } from '../forms'
 import NetworkList from './NetworkList.vue'
-import { networkErrors } from '../network-fields'
+import { certificateURLIssue, networkErrors } from '../network-fields'
 
 import type { Issuer, IssuerInput } from '../api'
 const props = defineProps<{ issuers: Issuer[]; busy: boolean; initialParent?: Issuer }>()
@@ -34,7 +34,7 @@ const importing = ref(false),
   expiry = ref<string | null>()
 const form = ref({
   ID: '',
-  DistributionPoint: '',
+  DistributionPoints: [] as string[],
   Parent: '',
   depth: '0',
   IPv4: '',
@@ -110,6 +110,7 @@ const errors = computed(() => {
           ? '此上级的 CA 委派层数已用尽。'
           : '',
     depth: depthIssue,
+    distributionPoints: form.value.DistributionPoints.map((url) => certificateURLIssue(url, true)),
     password:
       hasKey.value &&
       !encryptedImport.value &&
@@ -153,7 +154,7 @@ function submit() {
     ID: id,
     IdentityCA: role.value === 'identity-ca',
     MaxPathLen: role.value === 'identity-ca' && !importing.value ? Number(form.value.depth) : undefined,
-    DistributionPoint: form.value.DistributionPoint.trim() || undefined,
+    DistributionPoints: form.value.DistributionPoints.map((v) => v.trim()).filter(Boolean),
     Parent: parent.value?.ID || '',
     Password: hasKey.value && form.value.password ? form.value.password : undefined,
     not_after: importing.value ? undefined : (expiry.value ?? undefined)
@@ -241,13 +242,12 @@ function submit() {
           :input-props="{ 'aria-label': '可再委派的 CA 层数', inputmode: 'numeric' }"
         />
       </NFormItem>
-      <NFormItem label="本 CA 的 CRL 发布地址（可选）" :show-feedback="false">
-        <NInput
-          v-model:value="form.DistributionPoint"
-          :input-props="{ 'aria-label': '本 CA 的 CRL 发布地址', spellcheck: false }"
-          placeholder="https://pki.example.org/issuer.crl"
-        />
-      </NFormItem>
+      <NetworkList
+        label="本 CA 的 CRL 发布地址（可选）"
+        placeholder="http://10.13.0.10:8080/issuer.crl 或 https://pki.example.org/issuer.crl"
+        v-model="form.DistributionPoints"
+        :errors="errors.distributionPoints"
+      />
       <template v-if="importing">
         <CredentialFile label="CA 证书（PEM）" v-model="form.Certificate" />
         <CredentialFile label="CA 私钥（可选，PKCS#8 PEM）" v-model="form.Key" />

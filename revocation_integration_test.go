@@ -46,23 +46,23 @@ func TestChaosIdentityIssuerWithdrawal(t *testing.T) {
 		w.Header().Set("Cache-Control", "private, max-age=60")
 		_, _ = w.Write(res.der)
 	}))
-	f.root.CRLURL = server.URL + "/root"
+	f.root.CRLURLs = []string{server.URL + "/root"}
 	now := time.Now().UTC().Truncate(time.Second)
 	cluster := *f.ca
 	cluster.ExtraExtensions = f.ca.Extensions
-	cluster.CRLDistributionPoints = []string{f.root.CRLURL}
+	cluster.CRLDistributionPoints = f.root.CRLURLs
 	der, err := x509.CreateCertificate(rand.Reader, &cluster, f.root.Chain[0], f.key.Public(), f.root.Signer)
 	require.NoError(t, err)
 	f.ca, err = x509.ParseCertificate(der)
 	require.NoError(t, err)
-	grantCA := pki.Issuer{Chain: []*x509.Certificate{f.ca, f.root.Chain[0]}, Signer: f.key, CRLURL: server.URL + "/cluster"}
+	grantCA := pki.Issuer{Chain: []*x509.Certificate{f.ca, f.root.Chain[0]}, Signer: f.key, CRLURLs: []string{server.URL + "/cluster"}}
 	key, err := pki.GenerateKey("ed25519")
 	require.NoError(t, err)
 	csr, err := pki.CreateCSR(key, pkix.Name{})
 	require.NoError(t, err)
 	inter, err := f.root.IssueCA(csr, pki.CAProfile{Subject: pkix.Name{CommonName: "identity intermediate"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}, sha256.Sum256(csr.RawSubjectPublicKeyInfo))
 	require.NoError(t, err)
-	identityCA := pki.Issuer{Chain: []*x509.Certificate{inter, f.root.Chain[0]}, Signer: key, CRLURL: server.URL + "/identity"}
+	identityCA := pki.Issuer{Chain: []*x509.Certificate{inter, f.root.Chain[0]}, Signer: key, CRLURLs: []string{server.URL + "/identity"}}
 	publish := func(path string, ca pki.Issuer, number int64, revoked *big.Int, wait <-chan struct{}) {
 		list := &x509.RevocationList{Number: big.NewInt(number), ThisUpdate: now, NextUpdate: now.Add(time.Hour)}
 		if revoked != nil {

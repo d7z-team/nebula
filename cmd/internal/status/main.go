@@ -27,6 +27,9 @@ func format(s localapi.Snapshot) string {
 	fmt.Fprintf(&b, "Node expires: %s  Grant expires: %s\n", s.Node.NodeExpires.UTC().Format(time.RFC3339), s.Node.GrantExpires.UTC().Format(time.RFC3339))
 	for _, r := range s.Renewals {
 		fmt.Fprintf(&b, "Renewal %s: state=%s pending=%t", r.Role, r.State, r.Pending)
+		if r.URL != "" {
+			fmt.Fprintf(&b, " url=%s", r.URL)
+		}
 		if !r.NextAttempt.IsZero() {
 			fmt.Fprintf(&b, " next_attempt=%s", r.NextAttempt.UTC().Format(time.RFC3339))
 		}

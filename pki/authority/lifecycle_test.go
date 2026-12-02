@@ -178,8 +178,8 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	}))
 	rootURL := "https://identity.example/renewal"
 	const grantURL = "https://cluster.example/renewal"
-	local.call("PUT", "workspace/service", map[string]any{"URL": grantURL, "AllowUnknownRevocation": true}, 204)
-	local.call("PUT", "issuers/root/service", map[string]string{"URL": rootURL}, 204)
+	local.call("PUT", "workspace/service", map[string]any{"URLs": []string{grantURL}, "AllowUnknownRevocation": true}, 204)
+	local.call("PUT", "issuers/root/service", map[string]any{"URLs": []string{rootURL}}, 204)
 	policy := &renewalPermission{Enabled: true}
 	local.call("POST", "members", memberInput{Name: "edge", IdentityOnly: true, NodePEM: string(original["pki/node.pem"]), IdentityRenewal: policy}, 204)
 	require.Empty(t, local.view().Members[0].Memberships)
@@ -196,14 +196,14 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	first := unzip(t, local.call("GET", path+"/bundle?cluster=cluster", nil, 200))
 	var config deploycfg.File
 	require.NoError(t, yaml.Unmarshal(first["node.yml"], &config))
-	require.Equal(t, map[string]string{"grant": grantURL, "identity": rootURL}, config.PKI.Renew)
-	local.call("PUT", "workspace/service", map[string]string{"URL": ""}, 204)
+	require.Equal(t, map[string][]string{"grant": {grantURL}, "identity": {rootURL}}, config.PKI.Renew)
+	local.call("PUT", "workspace/service", map[string]any{"URLs": []string{}}, 204)
 	details := local.details(existing.Peer)
 	require.True(t, details.GrantRenewal.Enabled)
 	require.NotEmpty(t, details.ExportIssue)
 	local.call("POST", path+"/grant?cluster=cluster", memberInput{}, 204)
 	local.call("GET", path+"/bundle?cluster=cluster", nil, 400)
-	local.call("PUT", "workspace/service", map[string]any{"URL": grantURL, "AllowUnknownRevocation": true}, 204)
+	local.call("PUT", "workspace/service", map[string]any{"URLs": []string{grantURL}, "AllowUnknownRevocation": true}, 204)
 	second := unzip(t, local.call("GET", path+"/bundle?cluster=cluster", nil, 200))
 	require.Equal(t, first["pki/node.pem"], second["pki/node.pem"])
 	require.NotEqual(t, first["pki/grant.pem"], second["pki/grant.pem"])
@@ -243,11 +243,11 @@ func TestOfflineRootAndExternalWithdrawal(t *testing.T) {
 	current := testutil.HTTPS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(final) }))
 	defer current.Close()
 	source := func(url string) {
-		local.call("PUT", "issuers/root/service", map[string]any{"URL": url}, 204)
+		local.call("PUT", "issuers/root/service", map[string]any{"URLs": []string{url}}, 204)
 	}
 	source(old.URL)
 	done := make(chan struct{})
-	go func() { defer close(done); local.refreshCRLs(old.Client(), make(map[string]pkihttp.CRLCache)) }()
+	go func() { defer close(done); local.refreshCRLs(old.Client(), make(map[crlCacheKey]pkihttp.CRLCache)) }()
 	<-started
 	source(current.URL)
 	close(release)
@@ -453,7 +453,7 @@ func TestReadmissionPreservesIdentityAndWithdrawnGrant(t *testing.T) {
 
 func TestClusterDefaultsAndDeploymentSources(t *testing.T) {
 	w := testWorkspace(t)
-	w.call("PUT", "workspace/service", map[string]string{"URL": "https://pki.example"}, 204)
+	w.call("PUT", "workspace/service", map[string]any{"URLs": []string{"https://pki.example"}}, 204)
 	w.seed()
 	const shared = "tcp://[2001:db8::1]:443"
 	local := []string{"tcp://[2001:0db8::1]:443", "udp://[2001:db8::1]:443"}

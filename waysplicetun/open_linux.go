@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"syscall"
 
 	"gopkg.d7z.net/waysplice"
 	"gopkg.d7z.net/waysplice/internal/ipdevice"
@@ -87,5 +88,13 @@ func Open(n *waysplice.Node, o Options) (*Device, error) {
 		return nil, err
 	}
 	installed = true
-	return &Device{device}, nil
+	dialer := &net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {
+		var bindErr error
+		err := raw.Control(func(fd uintptr) { bindErr = unix.BindToDevice(int(fd), req.Name()) })
+		if err != nil {
+			return err
+		}
+		return bindErr
+	}}
+	return &Device{device: device, dialer: dialer}, nil
 }

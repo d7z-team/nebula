@@ -258,8 +258,8 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "run", "n.sock")
 	distribution := testutil.HTTPS(t, http.StripPrefix("/pki", w.CertificateHandler()))
-	serviceURL := distribution.URL + "/pki"
-	w.call("PUT", "workspace/service", map[string]string{"URL": serviceURL}, 204)
+	serviceURLs := distribution.URL + "/pki"
+	w.call("PUT", "workspace/service", map[string]any{"URLs": []string{serviceURLs}}, 204)
 	for _, body := range []string{`{"ID":"root"}`, `{"ID":"cluster","Parent":"root","Network":"lab","Prefixes":["10.13.0.0/24","fd13::/64"],"Routes":["192.0.2.0/24"]}`, `{"ID":"site","Parent":"cluster","Prefixes":["10.13.0.32/28","fd13::20/124"]}`} {
 		w.request("POST", "issuers", body, 201)
 	}
@@ -280,7 +280,7 @@ func TestSignedDeploymentLifecycle(t *testing.T) {
 	var cfg deploycfg.File
 	require.NoError(t, yaml.Unmarshal(files["node.yml"], &cfg))
 	require.Equal(t, in.Settings, cfg.Deployment)
-	require.Equal(t, map[string]string{"grant": serviceURL, "identity": serviceURL}, cfg.PKI.Renew)
+	require.Equal(t, map[string][]string{"grant": {serviceURLs}, "identity": {serviceURLs}}, cfg.PKI.Renew)
 	require.ElementsMatch(t, []string{"node.yml", "pki/node.pem", "pki/node.key", "pki/grant.pem", "pki/root.pem"}, slices.Collect(maps.Keys(files)))
 	for name, data := range files {
 		path := filepath.Join(dir, name)
@@ -400,14 +400,14 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 	h := db.ManagementHandler(testToken, "")
 	const originalURL = "https://one.example/issuer"
 	const nextURL = "https://two.example/issuer"
-	require.Equal(t, 204, panelRequest(h, "PUT", "workspace/service", `{"URL":"`+originalURL+`"}`).Code)
+	require.Equal(t, 204, panelRequest(h, "PUT", "workspace/service", `{"URLs":["`+originalURL+`"]}`).Code)
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"root","Password":"takeover-root"}`).Code)
 	require.Equal(t, 201, panelRequest(h, "POST", "issuers", `{"ID":"cluster","Parent":"root","Network":"test","Prefixes":["10.0.0.0/28","fd00::/124"]}`).Code)
 	const count = 8
 	var wg sync.WaitGroup
 	issued := make(chan *httptest.ResponseRecorder, count)
 	updated := make(chan int, 1)
-	wg.Go(func() { updated <- panelRequest(h, "PUT", "workspace/service", `{"URL":"`+nextURL+`"}`).Code })
+	wg.Go(func() { updated <- panelRequest(h, "PUT", "workspace/service", `{"URLs":["`+nextURL+`"]}`).Code })
 	for range count {
 		wg.Go(func() {
 			issued <- panelRequest(h, "POST", "members?cluster=cluster", `{"Generate":true,"Name":"worker","IdentityRenewal":{"Enabled":true},"GrantRenewal":{"Enabled":true}}`)
@@ -420,7 +420,7 @@ func TestWorkspaceAllocationAndTakeover(t *testing.T) {
 		require.Equal(t, 200, response.Code)
 		var config deploycfg.File
 		require.NoError(t, yaml.Unmarshal(unzip(t, response.Body.Bytes())["node.yml"], &config))
-		require.Contains(t, []string{originalURL, nextURL}, config.PKI.Renew["identity"])
+		require.Contains(t, [][]string{{originalURL}, {nextURL}}, config.PKI.Renew["identity"])
 		require.Equal(t, config.PKI.Renew["grant"], config.PKI.Renew["identity"])
 	}
 
@@ -563,4 +563,43 @@ func TestDelegatedGrantValidityAndHistory(t *testing.T) {
 	require.Equal(t, end, detail.Grants[0].Until)
 	require.Equal(t, certs[0].SerialNumber.String(), detail.Identities[0].Serial)
 	require.Equal(t, "10.13.0.16", v.Members[0].Memberships[0].Addresses.IPv4.String())
+}
+
+func TestCertificateServiceEntrypoints(t *testing.T) {
+	w := testWorkspace(t)
+	bases := []string{"http://10.13.0.10:8080", "https://pki.example/prefix"}
+	w.call("PUT", "workspace/service", map[string]any{"URLs": append(slices.Clone(bases), bases[0])}, 204)
+	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
+	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}}, 201)
+	require.Equal(t, bases, w.view().ServiceURLs)
+	policy := &renewalPermission{Enabled: true}
+	files := unzip(t, w.call("POST", "members?cluster=cluster", memberInput{Name: "worker", Generate: true, IdentityRenewal: policy, GrantRenewal: policy}, 200))
+	var deployment deploycfg.File
+	require.NoError(t, yaml.Unmarshal(files["node.yml"], &deployment))
+	require.Equal(t, map[string][]string{"identity": bases, "grant": bases}, deployment.PKI.Renew)
+	for _, path := range []string{"pki/node.pem", "pki/grant.pem"} {
+		chain, err := pki.ParseCertificatesPEM(files[path])
+		require.NoError(t, err)
+		for _, cert := range chain {
+			require.Len(t, cert.CRLDistributionPoints, 2)
+			require.True(t, strings.HasPrefix(cert.CRLDistributionPoints[0], bases[0]+"/v1/crls/"))
+			require.True(t, strings.HasPrefix(cert.CRLDistributionPoints[1], bases[1]+"/v1/crls/"))
+		}
+	}
+	points := []string{"http://10.13.0.10:8080/device.crl", "https://pki.example/device.crl"}
+	w.call("POST", "issuers", authorityInput{ID: "devices", Parent: "root", IdentityCA: true, DistributionPoints: append(slices.Clone(points), points[0])}, 201)
+	view := w.view()
+	index := slices.IndexFunc(view.Issuers, func(i issuerView) bool { return i.ID == "devices" })
+	require.GreaterOrEqual(t, index, 0)
+	require.Equal(t, points, view.Issuers[index].DistributionPoints)
+}
+
+func TestStrictDeploymentRequiresRecoveryEntrypoints(t *testing.T) {
+	w := testWorkspace(t)
+	w.call("PUT", "workspace/service", map[string]any{"URLs": []string{"http://10.13.0.10:8080"}}, 204)
+	w.call("POST", "issuers", authorityInput{ID: "root"}, 201)
+	w.call("POST", "issuers", authorityInput{ID: "cluster", Parent: "root", Network: "lab", Prefixes: []netip.Prefix{netip.MustParsePrefix("10.13.0.0/24"), netip.MustParsePrefix("fd13::/64")}}, 201)
+	response := w.call("POST", "members?cluster=cluster", memberInput{Name: "worker", Generate: true}, 400)
+	require.Contains(t, string(response), "missing HTTPS CRL distribution point")
+	require.Empty(t, w.view().Members)
 }

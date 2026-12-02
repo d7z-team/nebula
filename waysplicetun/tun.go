@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 
@@ -53,7 +54,15 @@ func (o Options) ValidateRoutes(prefixes []netip.Prefix) error {
 }
 
 // Device owns its nonpersistent interface, routes and node IP port.
-type Device struct{ device *ipdevice.Device }
+type Device struct {
+	device *ipdevice.Device
+	dialer *net.Dialer
+}
+
+// DialTCP connects through this TUN device without physical fallback.
+func (d *Device) DialTCP(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
+	return d.dialer.DialContext(ctx, "tcp", address.String())
+}
 
 // Run transfers datagrams until cancellation, Close or a device error.
 func (d *Device) Run(ctx context.Context) error { return d.device.Run(ctx) }

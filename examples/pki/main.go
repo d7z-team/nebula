@@ -75,12 +75,12 @@ func run() error {
 		return err
 	}
 	root := authority.Chain[0]
-	authority.CRLURL = "https://pki.example/root.crl"
+	authority.CRLURLs = []string{"http://10.13.0.10:8080/root.crl", "https://pki.example/root.crl"}
 	intermediate, err := authority.IssueCA(identityCSR, pki.CAProfile{Subject: identityCSR.Subject, NotBefore: root.NotBefore, NotAfter: root.NotAfter}, sha256.Sum256(identityCSR.RawSubjectPublicKeyInfo))
 	if err != nil {
 		return err
 	}
-	identityCA := pki.Issuer{Chain: []*x509.Certificate{intermediate, root}, Signer: identityKey, CRLURL: "https://pki.example/identity.crl"}
+	identityCA := pki.Issuer{Chain: []*x509.Certificate{intermediate, root}, Signer: identityKey, CRLURLs: []string{"http://10.13.0.10:8080/identity.crl", "https://pki.example/identity.crl"}}
 	fmt.Printf("Identity CA EKU=%v, pathLen=%d\n", intermediate.ExtKeyUsage, intermediate.MaxPathLen)
 	node, err := identityCA.IssueNode(csr, enrollment.PublicKeyHash, enrollment.NotBefore, enrollment.NotAfter)
 	if err != nil {

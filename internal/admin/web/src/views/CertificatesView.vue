@@ -838,16 +838,22 @@ function canSign(issuer: string) {
                   <dt>可再委派的 CA 层数</dt>
                   <dd>{{ ca.Limits.RemainingCADepth < 0 ? '不限' : ca.Limits.RemainingCADepth }}</dd>
                 </template>
-                <dt>节点访问地址</dt>
-                <dd class="copy-field">
-                  <code>{{ ca.ServiceURL || '未配置' }}</code>
-                  <small v-if="ca.ServiceURL">
-                    {{ ca.CanIssue ? '来自工作目录' : ca.ExternalService ? '外部服务' : '继承上级 CA' }}
-                  </small>
-                  <NButton text type="primary" @click="openService(ca)">设置地址</NButton>
+                <dt class="service-address">节点访问地址</dt>
+                <dd class="service-address">
+                  <ValueList v-if="ca.ServiceURLs?.length" :values="ca.ServiceURLs" />
+                  <span v-else>未配置</span>
+                  <div class="copy-field">
+                    <small v-if="ca.ServiceURLs?.length">
+                      {{ ca.CanIssue ? '来自工作目录' : ca.ExternalServices?.length ? '外部服务' : '继承上级 CA' }}
+                    </small>
+                    <NButton text type="primary" @click="openService(ca)">设置地址</NButton>
+                  </div>
                 </dd>
-                <dt>本 CA 的 CRL 发布地址</dt>
-                <dd>{{ ca.DistributionPoint || '未配置' }}</dd>
+                <dt class="service-address">本 CA 的 CRL 发布地址</dt>
+                <dd class="service-address">
+                  <ValueList v-if="ca.DistributionPoints?.length" :values="ca.DistributionPoints" />
+                  <span v-else>未配置</span>
+                </dd>
                 <template v-if="ca.Cluster">
                   <dt>成员网段</dt>
                   <dd><ValueList :values="ca.Prefixes" /></dd>
@@ -1156,3 +1162,9 @@ function canSign(issuer: string) {
     @close="closeService"
   />
 </template>
+
+<style scoped>
+.service-address {
+  grid-column: 1 / -1;
+}
+</style>
